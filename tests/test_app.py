@@ -20,12 +20,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
+from matplotlib.backend_bases import MouseEvent  # noqa: E402
+from matplotlib.backends.backend_qtagg import NavigationToolbar2QT  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import five_bar  # noqa: E402
 from five_bar import app as app_module  # noqa: E402
 from five_bar import evaluator, kinematics, optimizer  # noqa: E402
-from five_bar.app import MainWindow, build_animation_frames  # noqa: E402
+from five_bar.app import (  # noqa: E402
+    MainWindow,
+    animation_envelope,
+    build_animation_frames,
+)
 from five_bar.evaluator import evaluate_design  # noqa: E402
 from five_bar.io import (  # noqa: E402
     export_csv,
@@ -342,6 +348,273 @@ def test_gui_runs_the_core_not_its_own_math(window, monkeypatch) -> None:
     assert isinstance(params, MechanismParams)
     assert isinstance(path, TaskPath)
     assert isinstance(config, EvalConfig)
+
+
+# --------------------------------------------------------------------------
+# Animation view and navigation
+# --------------------------------------------------------------------------
+
+
+def test_animation_envelope_covers_the_whole_mechanism() -> None:
+    # The envelope holds the pivots, the knees, the feet, and the target path.
+    path = sample_paths()[0]
+    report = evaluate_design(REFERENCE, path, EvalConfig())
+    frames = build_animation_frames(REFERENCE, report)
+    targets = np.asarray(report.p_target, dtype=np.float64).reshape(-1, 2)
+
+    envelope = animation_envelope(frames, REFERENCE, targets)
+
+    assert envelope.x_min <= 0.0
+    assert envelope.x_max >= REFERENCE.d
+    assert envelope.y_min <= float(np.min(targets[:, 1]))
+    assert envelope.y_max >= 0.0
+    # Every valid frame of the motion is inside the box.
+    for frame in frames:
+        if not frame.valid:
+            continue
+        assert envelope.x_min <= frame.knee_e[0] <= envelope.x_max
+        assert envelope.x_min <= frame.knee_f[0] <= envelope.x_max
+        assert envelope.y_min <= frame.foot[1] <= envelope.y_max
+
+
+def test_animation_envelope_limits_carry_a_fifteen_percent_margin() -> None:
+    # The limits leave a margin of 15 percent of the span on every side.
+    envelope = animation_envelope([], REFERENCE, np.array([[50.0, -120.0]]))
+
+    x_min, x_max, y_min, y_max = envelope.limits(0.15)
+    span_x = envelope.x_max - envelope.x_min
+    span_y = envelope.y_max - envelope.y_min
+
+    assert x_min == pytest.approx(envelope.x_min - 0.15 * span_x)
+    assert x_max == pytest.approx(envelope.x_max + 0.15 * span_x)
+    assert y_min == pytest.approx(envelope.y_min - 0.15 * span_y)
+    assert y_max == pytest.approx(envelope.y_max + 0.15 * span_y)
+
+
+@pytest.mark.gui
+def test_gui_animation_axes_span_the_whole_mechanism(window) -> None:
+    # The bug: the axes stayed at the empty-data default of about
+    # [-0.03, 0.03] mm, so the mechanism was nowhere to be seen.
+    window.d_spin.setValue(120.0)
+    window.a_spin.setValue(90.0)
+    window.b_spin.setValue(60.0)
+
+    window.analyze_button.click()
+
+    axes = window.animation_view.axes
+    x_min, x_max = axes.get_xlim()
+    y_min, y_max = axes.get_ylim()
+
+    assert x_max - x_min > 120.0, f"the x span {x_max - x_min} does not cover d"
+    assert y_min < -100.0, f"the y span starts at {y_min}"
+    assert y_max > 0.0
+    assert not (-0.05 < x_min < 0.05 and -0.05 < x_max < 0.05)
+    assert axes.get_aspect() == 1.0
+
+
+@pytest.mark.gui
+def test_gui_animation_axes_are_fitted_at_startup(window) -> None:
+    # The design and the path are loaded into the animation at startup.
+    axes = window.animation_view.axes
+    x_min, x_max = axes.get_xlim()
+    y_min, y_max = axes.get_ylim()
+
+    assert x_max - x_min > 120.0
+    assert y_min < -100.0
+    assert y_max > 0.0
+
+
+@pytest.mark.gui
+def test_gui_animation_draws_the_target_foot_path(window) -> None:
+    # The leg has to be seen tracing the loop it is asked to follow.
+    window.analyze_button.click()
+
+    report = window._analysis
+    assert report is not None
+    drawn = np.asarray(window.animation_view.target_line.get_xydata())
+
+    assert drawn.shape[0] > 1
+    targets = np.asarray(report.p_target, dtype=np.float64).reshape(-1, 2)
+    assert np.allclose(drawn[: targets.shape[0]], targets)
+
+
+@pytest.mark.gui
+def test_gui_navigation_toolbars_are_attached(window) -> None:
+    # The toolbar gives the user pan, box zoom, home, and save.
+    assert isinstance(window.animation_view.toolbar, NavigationToolbar2QT)
+
+    window.analyze_button.click()
+    for page in (
+        window.mechanism_page,
+        window.margins_page,
+        window.violations_page,
+    ):
+        assert page.findChildren(NavigationToolbar2QT), "the page has no toolbar"
+
+    assert window.compare() is True
+    assert window.comparison_page.findChildren(NavigationToolbar2QT)
+
+
+@pytest.mark.gui
+def test_gui_animation_tick_keeps_the_manual_view(window) -> None:
+    # A tick of the animation must not undo a pan or a zoom of the user.
+    window.analyze_button.click()
+    axes = window.animation_view.axes
+    axes.set_xlim(-400.0, 400.0)
+    axes.set_ylim(-300.0, 300.0)
+
+    window._on_animation_tick()
+
+    assert axes.get_xlim() == (-400.0, 400.0)
+    assert axes.get_ylim() == (-300.0, 300.0)
+
+
+@pytest.mark.gui
+def test_gui_fit_button_restores_the_fitted_view(window) -> None:
+    window.analyze_button.click()
+    axes = window.animation_view.axes
+    fitted = (axes.get_xlim(), axes.get_ylim())
+
+    axes.set_xlim(-400.0, 400.0)
+    window.animation_fit_button.click()
+
+    assert axes.get_xlim() == fitted[0]
+    assert axes.get_ylim() == fitted[1]
+
+
+@pytest.mark.gui
+def test_gui_toolbar_home_restores_the_fitted_view(window) -> None:
+    window.analyze_button.click()
+    axes = window.animation_view.axes
+    fitted = axes.get_xlim()
+
+    axes.set_xlim(-400.0, 400.0)
+    window.animation_view.toolbar.home()
+
+    assert axes.get_xlim() == pytest.approx(fitted)
+
+
+@pytest.mark.gui
+def test_gui_scroll_wheel_zooms_about_the_cursor(window) -> None:
+    window.analyze_button.click()
+    view = window.animation_view
+    axes = view.axes
+    before = axes.get_xlim()
+
+    event = MouseEvent("scroll_event", view.canvas, 300, 300, step=1)
+    assert event.inaxes is axes
+    cursor_x = event.xdata
+    view.canvas.callbacks.process("scroll_event", event)
+
+    after = axes.get_xlim()
+    assert after[1] - after[0] < before[1] - before[0], "the wheel did not zoom in"
+    # The data point under the cursor stays under the cursor.
+    zoomed_x = axes.transData.inverted().transform((300.0, 300.0))[0]
+    assert zoomed_x == pytest.approx(cursor_x)
+
+
+@pytest.mark.gui
+def test_gui_left_drag_pans_the_animation(window) -> None:
+    window.analyze_button.click()
+    view = window.animation_view
+    axes = view.axes
+    before = axes.get_xlim()
+
+    press = MouseEvent("button_press_event", view.canvas, 300, 300, button=1)
+    view.canvas.callbacks.process("button_press_event", press)
+    motion = MouseEvent("motion_notify_event", view.canvas, 360, 300)
+    view.canvas.callbacks.process("motion_notify_event", motion)
+
+    after = axes.get_xlim()
+    assert after[0] < before[0], "dragging right did not move the view"
+    assert after[1] - after[0] == pytest.approx(before[1] - before[0])
+
+
+@pytest.mark.gui
+def test_gui_frame_slider_scrubs_the_motion(window) -> None:
+    window.analyze_button.click()
+
+    window.animation_slider.setValue(500)
+
+    assert window._phase == pytest.approx(0.5)
+    assert window.animation_timer.isActive() is False
+
+
+@pytest.mark.gui
+def test_gui_animation_draws_the_five_bars_without_a_phantom_link(window) -> None:
+    # The bug: the proximal links were one polyline A -> E -> B -> F, so the
+    # figure showed a bar from the left knee to the right pivot that the
+    # mechanism does not have.
+    window.analyze_button.click()
+    view = window.animation_view
+    params = window._analysis_params
+    frame = window._frames[0]
+    view.update(params, frame)
+
+    pivot_a = np.asarray(params.base_left, dtype=np.float64)
+    pivot_b = np.asarray(params.base_right, dtype=np.float64)
+    knee_e = np.asarray(frame.knee_e, dtype=np.float64)
+    knee_f = np.asarray(frame.knee_f, dtype=np.float64)
+    foot = np.asarray(frame.foot, dtype=np.float64)
+
+    def ends(artist):
+        points = np.asarray(artist.get_xydata(), dtype=np.float64).reshape(-1, 2)
+        return points[0], points[-1]
+
+    # Every bar is drawn by its own artist, with its own two ends.
+    assert ends(view.chassis_line)[0] == pytest.approx(pivot_a)
+    assert ends(view.chassis_line)[1] == pytest.approx(pivot_b)
+    assert ends(view.left_proximal_line)[0] == pytest.approx(pivot_a)
+    assert ends(view.left_proximal_line)[1] == pytest.approx(knee_e)
+    assert ends(view.left_distal_line)[0] == pytest.approx(knee_e)
+    assert ends(view.left_distal_line)[1] == pytest.approx(foot)
+    assert ends(view.right_proximal_line)[0] == pytest.approx(pivot_b)
+    assert ends(view.right_proximal_line)[1] == pytest.approx(knee_f)
+    assert ends(view.right_distal_line)[0] == pytest.approx(knee_f)
+    assert ends(view.right_distal_line)[1] == pytest.approx(foot)
+
+    # No artist joins the left knee to the right pivot.
+    for artist in view.axes.lines:
+        points = np.asarray(artist.get_xydata(), dtype=np.float64).reshape(-1, 2)
+        for start, end in zip(points[:-1], points[1:]):
+            joins = (np.allclose(start, knee_e) and np.allclose(end, pivot_b)) or (
+                np.allclose(start, pivot_b) and np.allclose(end, knee_e)
+            )
+            assert not joins, "a phantom link joins the knee to the pivot"
+
+
+@pytest.mark.gui
+def test_gui_animation_marks_the_joints_and_leaves_a_trail(window) -> None:
+    window.analyze_button.click()
+    view = window.animation_view
+    params = window._analysis_params
+    frame = window._frames[0]
+    view.update(params, frame)
+
+    motors = np.asarray(view.motor_markers.get_xydata(), dtype=np.float64)
+    assert motors.shape == (2, 2)
+    assert motors[0] == pytest.approx(np.asarray(params.base_left))
+    assert motors[1] == pytest.approx(np.asarray(params.base_right))
+    assert np.asarray(view.left_knee_marker.get_xydata())[0] == pytest.approx(
+        frame.knee_e
+    )
+    assert np.asarray(view.right_knee_marker.get_xydata())[0] == pytest.approx(
+        frame.knee_f
+    )
+    assert np.asarray(view.foot_marker.get_xydata())[0] == pytest.approx(frame.foot)
+
+    # The two chains never share a colour, so they never merge when they cross.
+    assert view.left_proximal_line.get_color() != view.right_proximal_line.get_color()
+    assert view.left_distal_line.get_color() != view.right_distal_line.get_color()
+
+    # The foot leaves a short trail, and a new trajectory starts a clean one.
+    trail = np.asarray(view.trace_line.get_xydata(), dtype=np.float64)
+    assert trail.shape[0] == 1
+    window._on_animation_tick()
+    trail = np.asarray(view.trace_line.get_xydata(), dtype=np.float64)
+    assert trail.shape[0] == 2
+    window.analyze_button.click()
+    assert len(view.trace_line.get_xydata()) == 0
 
 
 # --------------------------------------------------------------------------

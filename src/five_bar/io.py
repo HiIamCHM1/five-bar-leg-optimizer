@@ -26,6 +26,7 @@ from typing import Any
 
 import numpy as np
 
+from .packaging import MotorMount, PackagedReport, PackagingBox
 from .types import OptimizationResult, PathEvalReport, TaskPath
 
 __all__ = [
@@ -377,20 +378,86 @@ def _json_safe(value: Any) -> Any:
 # --------------------------------------------------------------------------
 
 
-def result_to_dict(result: Any) -> dict[str, Any]:
+def _packaging_payload(
+    box: PackagingBox | None,
+    mount: MotorMount | None,
+    packaged_report: PackagedReport | None,
+) -> dict[str, Any] | None:
+    """The packaging section of the JSON payload.
+
+    Parameters
+    ----------
+    box : PackagingBox or None
+        The packaging box. None leaves the section out.
+    mount : MotorMount or None
+        The chassis motor placement inside the box.
+    packaged_report : PackagedReport or None
+        The envelope verdict, when one was produced.
+
+    Returns
+    -------
+    dict[str, Any] or None
+        The section, or None when no box was supplied.
+    """
+    if box is None:
+        return None
+    payload: dict[str, Any] = {
+        "width_mm": float(box.width_mm),
+        "height_mm": float(box.height_mm),
+        "wall_clearance_mm": float(box.wall_clearance_mm),
+        "safe_box_mm": [
+            float(box.x_min),
+            float(box.x_max),
+            float(box.y_min),
+            float(box.y_max),
+        ],
+        "cell_mm": [float(box.cell_width_mm), float(box.cell_height_mm)],
+        "grid_label": box.grid_label,
+        "box_is_valid": bool(box.is_valid),
+    }
+    if mount is not None:
+        payload["motor_a_mm"] = [float(mount.motor_a[0]), float(mount.motor_a[1])]
+        payload["motor_b_mm"] = [float(mount.motor_b[0]), float(mount.motor_b[1])]
+        payload["base_spacing_mm"] = float(mount.distance)
+    if packaged_report is not None:
+        payload["envelope_violation_mm"] = float(packaged_report.envelope_violation)
+        payload["envelope_ok"] = not packaged_report.out_of_box
+        payload["feasible"] = bool(packaged_report.feasible)
+        payload["rejection_reasons"] = list(packaged_report.rejection_reasons)
+        payload["violations"] = {
+            str(key): float(value) for key, value in packaged_report.violations.items()
+        }
+    return payload
+
+
+def result_to_dict(
+    result: Any,
+    box: PackagingBox | None = None,
+    mount: MotorMount | None = None,
+    packaged_report: PackagedReport | None = None,
+) -> dict[str, Any]:
     """Build the JSON payload of an optimization result.
 
     The payload holds the design vector, the objective, both verdicts, the
     feasibility flag, the sorted rejection reasons, the violation terms, the
     runtime, the evaluation count, the reconstruction residuals, the observed
     margins, the per-seed summary, and the per-sample motion data. Angles are
-    in degrees. Non-finite numbers become ``null``.
+    in degrees. Non-finite numbers become ``null``. When a packaging box is
+    supplied the payload carries a ``"packaging"`` section with the box
+    dimensions, the wall clearance, the motor placement, and the envelope
+    verdict.
 
     Parameters
     ----------
     result : OptimizationResult or PathEvalReport
         The result to describe. A bare report carries no design vector, so
         the design fields are ``null``.
+    box : PackagingBox or None
+        The packaging box, when the design was checked against one.
+    mount : MotorMount or None
+        The chassis motor placement inside the box.
+    packaged_report : PackagedReport or None
+        The envelope verdict of the design.
 
     Returns
     -------
@@ -467,6 +534,10 @@ def result_to_dict(result: Any) -> dict[str, Any]:
         "samples": samples,
     }
 
+    packaging = _packaging_payload(box, mount, packaged_report)
+    if packaging is not None:
+        payload["packaging"] = packaging
+
     if optimization is not None:
         x = np.asarray(optimization.x, dtype=np.float64).reshape(-1)
         payload["design"] = {
@@ -516,10 +587,18 @@ def result_to_dict(result: Any) -> dict[str, Any]:
     return _json_safe(payload)
 
 
-def export_json(result: Any, path: str | Path) -> Path:
+def export_json(
+    result: Any,
+    path: str | Path,
+    box: PackagingBox | None = None,
+    mount: MotorMount | None = None,
+    packaged_report: PackagedReport | None = None,
+) -> Path:
     """Write an optimization result as standard JSON.
 
     Angles go out in degrees, and every non-finite number becomes ``null``.
+    When a packaging box is supplied the file carries the box dimensions,
+    the wall clearance, the motor placement, and the envelope verdict.
 
     Parameters
     ----------
@@ -527,13 +606,21 @@ def export_json(result: Any, path: str | Path) -> Path:
         The result to write.
     path : str or Path
         The target file. Missing parent directories are created.
+    box : PackagingBox or None
+        The packaging box, when the design was checked against one.
+    mount : MotorMount or None
+        The chassis motor placement inside the box.
+    packaged_report : PackagedReport or None
+        The envelope verdict of the design.
 
     Returns
     -------
     Path
         The file that was written.
     """
-    payload = result_to_dict(result)
+    payload = result_to_dict(
+        result, box=box, mount=mount, packaged_report=packaged_report
+    )
     file_path = Path(path)
     if file_path.parent != Path(""):
         file_path.parent.mkdir(parents=True, exist_ok=True)

@@ -132,6 +132,56 @@ def test_plot_penalties_renders_violation_terms(report) -> None:
     assert sum(1 for value in three_terms.violations.values() if value > 0.0) == 3
 
 
+def _knees(params: MechanismParams, rep: PathEvalReport) -> tuple:
+    """The two knee positions of a design at the first valid sample."""
+    from five_bar.kinematics import forward_kinematics
+
+    valid = np.flatnonzero(np.asarray(rep.valid, dtype=bool))
+    index = int(valid[0]) if valid.size else 0
+    root = forward_kinematics(
+        rep.q[index], params, branch=int(rep.sigma_fk[index])
+    )
+    assert root.E is not None and root.F is not None
+    return np.asarray(root.E), np.asarray(root.F)
+
+
+def _segments(line) -> list:
+    """The drawn segments of a line, as pairs of points."""
+    points = np.asarray(line.get_xydata(), dtype=np.float64).reshape(-1, 2)
+    return list(zip(points[:-1], points[1:]))
+
+
+def test_plot_mechanism_draws_no_phantom_knee_to_knee_bar(report) -> None:
+    # The mechanism has five bars, and the knees are not joined to each other.
+    knee_e, knee_f = _knees(REFERENCE, report)
+
+    figure = plot_mechanism(REFERENCE, report.q[0], report.p[0], SQUARE)
+
+    for line in figure.axes[0].get_lines():
+        for start, end in _segments(line):
+            joins = (np.allclose(start, knee_e) and np.allclose(end, knee_f)) or (
+                np.allclose(start, knee_f) and np.allclose(end, knee_e)
+            )
+            assert not joins, "the knee to knee line is not a bar of the mechanism"
+
+
+def test_plot_comparison_draws_no_phantom_knee_to_knee_bar(report) -> None:
+    other = evaluate_design(OPTIMIZED, SQUARE, CONFIG)
+    knees = [_knees(REFERENCE, report), _knees(OPTIMIZED, other)]
+
+    figure = plot_comparison(REFERENCE, report, OPTIMIZED, other)
+
+    for line in figure.axes[0].get_lines():
+        for start, end in _segments(line):
+            for knee_e, knee_f in knees:
+                joins = (np.allclose(start, knee_e) and np.allclose(end, knee_f)) or (
+                    np.allclose(start, knee_f) and np.allclose(end, knee_e)
+                )
+                assert not joins, (
+                    "the knee to knee line is not a bar of the mechanism"
+                )
+
+
 def test_diagnostics_do_not_call_show(monkeypatch, report) -> None:
     calls: list[int] = []
 

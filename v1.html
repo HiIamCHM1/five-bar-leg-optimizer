@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Five-Bar Sidebar Visual X-Ray</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --card: #0b1120;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --blue: #38bdf8;
+    --orange: #fb923c;
+    --green: #4ade80;
+    --amber: #fbbf24;
+    --red: #f87171;
+  }
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    display: grid; grid-template-columns: 380px 1fr; height: 100vh; overflow: hidden;
+  }
+  .sidebar {
+    background: var(--panel); border-right: 1px solid var(--border);
+    padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  }
+  .group {
+    border: 1px solid var(--border); border-radius: 7px; padding: 9px 10px;
+    background: rgba(15, 23, 42, 0.5); display: flex; flex-direction: column; gap: 5px;
+  }
+  .group-title {
+    font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.05em; color: var(--blue); margin-bottom: 2px;
+  }
+  .item {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 5px 7px; border-radius: 5px; font-size: 12.5px;
+    border: 1px solid transparent; cursor: pointer; transition: 0.12s;
+  }
+  .item:hover, .item.active {
+    background: rgba(56, 189, 248, 0.14); border-color: var(--blue);
+  }
+  .item input[type="number"], .item select {
+    width: 115px; background: var(--card); color: var(--text);
+    border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; font-size: 12px;
+  }
+  .readout {
+    background: var(--card); border: 1px solid var(--border); border-radius: 7px;
+    padding: 9px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px; line-height: 1.55;
+  }
+  .r-line {
+    padding: 2px 5px; border-radius: 4px; cursor: pointer; border: 1px solid transparent;
+  }
+  .r-line:hover { background: rgba(251, 191, 36, 0.15); border-color: var(--amber); }
+  .right { position: relative; display: flex; flex-direction: column; height: 100vh; }
+  .banner {
+    background: #111827; border-bottom: 1px solid var(--border);
+    padding: 12px 18px; min-height: 74px; display: flex; flex-direction: column; justify-content: center;
+  }
+  .banner-title { font-size: 14px; font-weight: 700; color: var(--amber); margin-bottom: 3px; }
+  .banner-desc { font-size: 13px; color: #e2e8f0; line-height: 1.4; }
+  canvas { flex: 1; width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+
+<div class="sidebar">
+  <div style="font-size:13px;font-weight:700;color:#fff;">
+    Hover any sidebar row to visualize it &rarr;
+  </div>
+
+  <!-- GROUP 1: TASK PATH -->
+  <div class="group">
+    <div class="group-title">Task path</div>
+    <div class="item" data-focus="path">
+      <span>built-in example</span>
+      <select id="inpPath">
+        <option value="square">square-12mm</option>
+        <option value="triangle">triangle-closed</option>
+        <option value="sweep">open-sweep</option>
+      </select>
+    </div>
+    <div class="item" data-focus="closed">
+      <span>path type (Closed path)</span>
+      <input type="checkbox" id="inpClosed" checked>
+    </div>
+  </div>
+
+  <!-- GROUP 2: DESIGN -->
+  <div class="group">
+    <div class="group-title">Design</div>
+    <div class="item" data-focus="d">
+      <span>d [mm]</span>
+      <input type="number" id="inpD" value="126" min="40" max="260" step="2">
+    </div>
+    <div class="item" data-focus="a">
+      <span>a [mm]</span>
+      <input type="number" id="inpA" value="90" min="30" max="200" step="2">
+    </div>
+    <div class="item" data-focus="b">
+      <span>b [mm]</span>
+      <input type="number" id="inpB" value="60" min="20" max="150" step="2">
+    </div>
+    <div class="item" data-focus="mode">
+      <span>working mode</span>
+      <select id="inpMode">
+        <option value="-1,1">O outward (-1, +1)</option>
+        <option value="1,-1">X inward (+1, -1)</option>
+        <option value="-1,-1">&lt;&lt; left (-1, -1)</option>
+        <option value="1,1">&gt;&gt; right (+1, +1)</option>
+      </select>
+    </div>
+    <div class="item" data-focus="limits">
+      <span>joint limits (low / high)</span>
+      <span style="font-size:11.5px;color:var(--muted)">[-145&deg;, -35&deg;] preview</span>
+    </div>
+    <div class="item" data-focus="mu1">
+      <span>mu1 threshold</span>
+      <input type="number" id="inpMu1" value="0.05" min="0.01" max="0.5" step="0.02">
+    </div>
+    <div class="item" data-focus="mu2">
+      <span>mu2 threshold</span>
+      <input type="number" id="inpMu2" value="0.05" min="0.01" max="0.5" step="0.02">
+    </div>
+    <div class="item" data-focus="spacing">
+      <span>sample spacing [mm]</span>
+      <input type="number" id="inpSpacing" value="5.0" min="1.0" max="15.0" step="1.0">
+    </div>
+  </div>
+
+  <!-- GROUP 3: BOUNDS -->
+  <div class="group">
+    <div class="group-title">Bounds</div>
+    <div class="item" data-focus="bounds">
+      <span>d: [60, 260] | a: [40, 200] | b: [20, 120]</span>
+      <span style="color:var(--blue);font-size:11px;">3D Box</span>
+    </div>
+  </div>
+
+  <!-- GROUP 4: OPTIMIZATION -->
+  <div class="group">
+    <div class="group-title">Optimization</div>
+    <div class="item" data-focus="swarm">
+      <span>seeds: 2 | gen: 30 | pop: 12</span>
+      <span style="color:var(--green);font-size:11px;">2,232 evals</span>
+    </div>
+    <div class="item" data-focus="baseline">
+      <span>baseline d/a/b [120, 90, 60]</span>
+      <span style="color:var(--muted);font-size:11px;">L=300 mm</span>
+    </div>
+  </div>
+
+  <!-- BOTTOM DIAGNOSTIC STRIP -->
+  <div class="readout">
+    <div class="r-line" data-focus="obj" id="rdObj">objective: 300.000 mm (2a+2b)</div>
+    <div class="r-line" data-focus="margins" id="rdMargins">observed: mu1 = 0.572, mu2 = 0.691</div>
+    <div class="r-line" data-focus="residuals">residuals: fk = 4.32e-14, loop = 2.13e-14 mm</div>
+    <div class="r-line" data-focus="angles" id="rdAngles">angles [deg]: q1 = -87.0, q2 = -106.3</div>
+  </div>
+</div>
+
+<div class="right">
+  <div class="banner">
+    <div class="banner-title" id="bTitle">Hover over any control on the left sidebar!</div>
+    <div class="banner-desc" id="bDesc">
+      Pre-loaded with your exact screenshot numbers (d = 126, a = 90, b = 60, square-12mm). Move your mouse over any row on the left to highlight what it controls geometrically.
+    </div>
+  </div>
+  <canvas id="cv"></canvas>
+</div>
+
+<script>
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+
+const EXPLANATIONS = {
+  path: ['built-in example (Target Foot Trajectory)', 'Ordered 2D (x, y) coordinates in mm relative to left motor A(0,0). The optimizer keeps this path fixed in space and searches for the shortest links that can trace every sample.'],
+  closed: ['path type: Closed path', 'When checked, adds the closing segment from the last vertex back to vertex 0 AND checks that motor angles (q1, q2) do not jump across the N-1 -> 0 loop boundary.'],
+  d: ['d [mm] — Chassis Motor Spacing', 'Horizontal distance from left motor A(0,0) to right motor B(d,0). Because d is fixed robot frame (not a moving leg link), changing d changes workspace overlap without adding to objective L = 2a + 2b!'],
+  a: ['a [mm] — Proximal (Motor-Driven) Link Length', 'Length of the two solid upper bars (A->E in blue, B->F in orange). Contributes 2*a to the total moving-link length objective L = 2a + 2b.'],
+  b: ['b [mm] — Distal (Passive) Link Length', 'Length of the two dashed lower bars meeting at Foot P (E->P and F->P). Contributes 2*b to the objective L = 2a + 2b.'],
+  mode: ['working mode (sigma_L, sigma_R)', 'Selects 1 of the 4 elbow-bend combinations! Faint ghosts show the other 3 modes at the exact same foot point P. Notice how O=(-1,+1) pushes both knees outward away from the center.'],
+  limits: ['joint limits [deg] (Actuated Motor Stops)', 'Optional min/max angle window [q_min, q_max] applied ONLY to actuated base angles q1 and q2 (shown as green pie sectors around A and B).'],
+  mu1: ['mu1 threshold — Type-1 IK Boundary Guard', 'mu1 = min(|sin(phi1 - q1)|, |sin(phi2 - q2)|). Measures how far each arm is from locking straight out (a+b) or folding flat (|a-b|). Red rings show the forbidden outer reach boundary!'],
+  mu2: ['mu2 threshold — Type-2 FK Parallel-Link Guard', 'mu2 = |sin(phi2 - phi1)|. Measures the sine of the angle gamma between the two dashed distal links at Foot P. If gamma -> 0° or 180° (knees & foot collinear), the foot loses vertical stiffness!'],
+  spacing: ['sample spacing [mm] — Arc-Length Discretization', 'Places cyan check-dots every h mm along the path. Remember: after optimization finishes, the winner is automatically re-checked at 5x denser spacing (h / 5) to catch missed corners!'],
+  bounds: ['Bounds — Allowed Search Box [d, a, b]', 'Defines the min/max search limits for Differential Evolution, AND sets L_max = 2*a_upper + 2*b_upper = 640 mm so any infeasible penalty (> 1640) strictly loses to any valid leg.'],
+  swarm: ['seeds / generations / population — Differential Evolution Budget', 'SciPy spawns (population * 3) = 36 candidate legs per generation across 30 generations * 2 independent random seeds = 2,232 total candidate evaluations!'],
+  baseline: ['baseline d / a / b — Reference Leg for Comparison', 'Your starting reference leg [120, 90, 60] (shown as the gray ghost leg) with L_base = 300 mm. Used to compute length saved: improvement = L_base - L_opt.'],
+  obj: ['objective: L = 2a + 2b [mm]', 'Sum of the 4 moving bars: a + a + b + b = 2a + 2b. When feasible, smaller is better; when infeasible, switches to smooth penalty >= L_max + 1000.'],
+  margins: ['observed margins: obs_mu1_min & obs_mu2_min', 'The worst (minimum) mu1 and mu2 seen across all sampled dots on the path. Both must stay >= their thresholds (0.05) for FEASIBLE.'],
+  residuals: ['residuals [mm]: fk & loop closure', 'Numerical verification check! Runs Forward Kinematics on tracked (q1, q2) and verifies ||P_fk - P_target|| (~1e-14 mm = machine precision zero).'],
+  angles: ['joint angles [deg]: q1 & q2', 'Motor angles measured counter-clockwise from +X (0° points right along A->B, -90° points straight down). Shown as yellow/cyan angle arcs at A and B!']
+};
+
+let focusKey = null;
+let animT = 0;
+
+function getPathVertices(kind) {
+  if (kind === 'square') {
+    return [[54, -124], [66, -124], [66, -112], [54, -112]];
+  } else if (kind === 'triangle') {
+    return [[52, -112], [68, -112], [60, -126]];
+  }
+  return [[35, -120], [60, -108], [85, -120]];
+}
+
+function resample(verts, closed, h) {
+  const pts = verts.map(v => ({ x: v[0], y: v[1] }));
+  const segs = [];
+  const cnt = closed ? pts.length : pts.length - 1;
+  let total = 0;
+  for (let i = 0; i < cnt; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    segs.push({ a, b, start: total, len });
+    total += len;
+  }
+  const out = [];
+  const maxS = closed ? total - 1e-6 : total;
+  for (let s = 0; s <= maxS + 1e-7; s += h) {
+    const clamped = Math.min(s, total);
+    let seg = segs[segs.length - 1];
+    for (const sg of segs) {
+      if (clamped <= sg.start + sg.len + 1e-9) { seg = sg; break; }
+    }
+    const u = seg.len > 0 ? (clamped - seg.start) / seg.len : 0;
+    out.push({ x: seg.a.x + u * (seg.b.x - seg.a.x), y: seg.a.y + u * (seg.b.y - seg.a.y) });
+  }
+  if (!closed) {
+    const last = pts[pts.length - 1];
+    if (Math.hypot(out[out.length - 1].x - last.x, out[out.length - 1].y - last.y) > 1e-5) {
+      out.push(last);
+    }
+  }
+  return out;
+}
+
+function solveKnee(hx, hy, a, px, py, b, sigma) {
+  const dx = px - hx, dy = py - hy;
+  const L = Math.hypot(dx, dy);
+  if (L < 1e-7 || L > a + b || L < Math.abs(a - b)) return null;
+  const m = (a*a - b*b + L*L) / (2 * L);
+  const h = Math.sqrt(Math.max(0, a*a - m*m));
+  const ux = dx / L, uy = dy / L;
+  // sigma = sign((P - H) x (K - H)); since n = (-uy, ux), (P-H) x n = L > 0!
+  const nx = -uy, ny = ux;
+  return { x: hx + m * ux + sigma * h * nx, y: hy + m * uy + sigma * h * ny };
+}
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = cv.clientWidth * dpr;
+  cv.height = cv.clientHeight * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resize);
+
+document.querySelectorAll('[data-focus]').forEach(el => {
+  el.addEventListener('mouseenter', () => {
+    document.querySelectorAll('[data-focus]').forEach(x => x.classList.remove('active'));
+    el.classList.add('active');
+    focusKey = el.dataset.focus;
+    const info = EXPLANATIONS[focusKey];
+    if (info) {
+      document.getElementById('bTitle').textContent = info[0];
+      document.getElementById('bDesc').textContent = info[1];
+    }
+  });
+});
+
+function draw() {
+  animT += 0.025;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  ctx.clearRect(0, 0, W, H);
+
+  const d = +document.getElementById('inpD').value || 126;
+  const a = +document.getElementById('inpA').value || 90;
+  const b = +document.getElementById('inpB').value || 60;
+  const [sL, sR] = document.getElementById('inpMode').value.split(',').map(Number);
+  const spacing = Math.max(1, +document.getElementById('inpSpacing').value || 5);
+  const kind = document.getElementById('inpPath').value;
+  const closed = document.getElementById('inpClosed').checked;
+
+  const scale = Math.min(W / 290, H / 235);
+  const ox = W * 0.5 - (d * 0.5) * scale;
+  const oy = H * 0.23;
+  const w2s = (x, y) => ({ x: ox + x * scale, y: oy - y * scale });
+
+  // Grid
+  ctx.strokeStyle = '#172033'; ctx.lineWidth = 1;
+  for (let gx = -100; gx <= 300; gx += 25) {
+    const sx = w2s(gx, 0).x;
+    ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, H); ctx.stroke();
+  }
+  for (let gy = 50; gy >= -225; gy -= 25) {
+    const sy = w2s(0, gy).y;
+    ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(W, sy); ctx.stroke();
+  }
+
+  const verts = getPathVertices(kind);
+  const samples = resample(verts, closed, spacing);
+  const P = samples[0];
+
+  const E = solveKnee(0, 0, a, P.x, P.y, b, sL);
+  const F = solveKnee(d, 0, a, P.x, P.y, b, sR);
+
+  // Update sidebar live numbers
+  document.getElementById('rdObj').textContent = `objective: ${(2*a + 2*b).toFixed(1)} mm (2a+2b = ${(2*a+2*b).toFixed(1)} mm)`;
+  if (E && F) {
+    const q1 = Math.atan2(E.y, E.x), q2 = Math.atan2(F.y, F.x - d);
+    const phi1 = Math.atan2(P.y - E.y, P.x - E.x), phi2 = Math.atan2(P.y - F.y, P.x - F.x);
+    const mu1 = Math.min(Math.abs(Math.sin(phi1 - q1)), Math.abs(Math.sin(phi2 - q2)));
+    const mu2 = Math.abs(Math.sin(phi2 - phi1));
+    document.getElementById('rdMargins').textContent = `observed: mu1 = ${mu1.toFixed(3)}, mu2 = ${mu2.toFixed(3)}`;
+    document.getElementById('rdAngles').textContent =
+      `angles [deg]: q1 = ${(q1*180/Math.PI).toFixed(1)}, q2 = ${(q2*180/Math.PI).toFixed(1)}`;
+  }
+
+  // --- FOCUS OVERLAYS (BEHIND MECHANISM) ---
+  if (focusKey === 'mu1') {
+    for (const hx of [0, d]) {
+      const c = w2s(hx, 0);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(248, 113, 113, 0.55)'; ctx.setLineDash([6, 4]); ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(c.x, c.y, (a + b) * scale, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(c.x, c.y, Math.abs(a - b) * scale, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  if (focusKey === 'limits') {
+    for (const hx of [0, d]) {
+      const c = w2s(hx, 0);
+      ctx.save();
+      ctx.fillStyle = 'rgba(74, 222, 128, 0.16)';
+      ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.5;
+      // Screen y is inverted: math angle theta maps to screen angle -theta
+      ctx.beginPath();
+      ctx.moveTo(c.x, c.y);
+      ctx.arc(c.x, c.y, 48, 35 * Math.PI / 180, 145 * Math.PI / 180);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  if (focusKey === 'baseline') {
+    const bE = solveKnee(0, 0, 90, P.x, P.y, 60, -1);
+    const bF = solveKnee(120, 0, 90, P.x, P.y, 60, 1);
+    if (bE && bF) {
+      const sA = w2s(0, 0), sB = w2s(120, 0), sBE = w2s(bE.x, bE.y), sBF = w2s(bF.x, bF.y), sP = w2s(P.x, P.y);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)'; ctx.lineWidth = 5; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(sA.x, sA.y); ctx.lineTo(sBE.x, sBE.y); ctx.lineTo(sP.x, sP.y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(sB.x, sB.y); ctx.lineTo(sBF.x, sBF.y); ctx.lineTo(sP.x, sP.y); ctx.stroke();
+      ctx.fillStyle = '#cbd5e1'; ctx.font = 'bold 12px monospace';
+      ctx.fillText('Baseline [120, 90, 60] (L=300)', sB.x - 40, sB.y - 16);
+      ctx.restore();
+    }
+  }
+
+  if (focusKey === 'mode') {
+    const modes = [[-1, 1], [1, -1], [-1, -1], [1, 1]];
+    for (const [mL, mR] of modes) {
+      if (mL === sL && mR === sR) continue;
+      const gE = solveKnee(0, 0, a, P.x, P.y, b, mL);
+      const gF = solveKnee(d, 0, a, P.x, P.y, b, mR);
+      if (gE && gF) {
+        const sA = w2s(0, 0), sB = w2s(d, 0), sGE = w2s(gE.x, gE.y), sGF = w2s(gF.x, gF.y), sP = w2s(P.x, P.y);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.26)'; ctx.lineWidth = 2.5; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(sA.x, sA.y); ctx.lineTo(sGE.x, sGE.y); ctx.lineTo(sP.x, sP.y); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(sB.x, sB.y); ctx.lineTo(sGF.x, sGF.y); ctx.lineTo(sP.x, sP.y); ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  // Draw target path polyline
+  ctx.save();
+  ctx.strokeStyle = (focusKey === 'path' || focusKey === 'closed') ? '#fbbf24' : '#94a3b8';
+  ctx.lineWidth = (focusKey === 'path' || focusKey === 'closed') ? 3 : 1.8;
+  ctx.beginPath();
+  verts.forEach((v, idx) => {
+    const sv = w2s(v[0], v[1]);
+    if (idx === 0) ctx.moveTo(sv.x, sv.y); else ctx.lineTo(sv.x, sv.y);
+  });
+  if (closed) ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+
+  if (focusKey === 'spacing' || focusKey === 'closed') {
+    for (const sp of samples) {
+      const ss = w2s(sp.x, sp.y);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath(); ctx.arc(ss.x, ss.y, 3.5, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  // Chassis bar A -> B
+  const sA = w2s(0, 0), sB = w2s(d, 0), sP = w2s(P.x, P.y);
+  ctx.strokeStyle = focusKey === 'd' ? '#fbbf24' : '#475569';
+  ctx.lineWidth = focusKey === 'd' ? 8 : 5;
+  ctx.beginPath(); ctx.moveTo(sA.x, sA.y); ctx.lineTo(sB.x, sB.y); ctx.stroke();
+
+  if (focusKey === 'd') {
+    ctx.fillStyle = '#fbbf24'; ctx.font = 'bold 13px monospace';
+    ctx.fillText(`d = ${d.toFixed(1)} mm (Fixed Chassis)`, (sA.x + sB.x)*0.5 - 85, sA.y - 16);
+  }
+
+  // Mechanism links
+  if (E && F) {
+    const sE = w2s(E.x, E.y), sF = w2s(F.x, F.y);
+
+    // Proximal links (a)
+    ctx.save();
+    ctx.strokeStyle = (focusKey === 'a' || focusKey === 'obj') ? '#fbbf24' : '#0284c7';
+    ctx.lineWidth = (focusKey === 'a' || focusKey === 'obj') ? 6 : 3.5;
+    ctx.beginPath(); ctx.moveTo(sA.x, sA.y); ctx.lineTo(sE.x, sE.y); ctx.stroke();
+
+    ctx.strokeStyle = (focusKey === 'a' || focusKey === 'obj') ? '#fbbf24' : '#f97316';
+    ctx.beginPath(); ctx.moveTo(sB.x, sB.y); ctx.lineTo(sF.x, sF.y); ctx.stroke();
+    ctx.restore();
+
+    // Distal links (b)
+    ctx.save();
+    ctx.setLineDash([7, 5]);
+    ctx.strokeStyle = (focusKey === 'b' || focusKey === 'obj') ? '#4ade80' : '#0284c7';
+    ctx.lineWidth = (focusKey === 'b' || focusKey === 'obj') ? 5.5 : 3;
+    ctx.beginPath(); ctx.moveTo(sE.x, sE.y); ctx.lineTo(sP.x, sP.y); ctx.stroke();
+
+    ctx.strokeStyle = (focusKey === 'b' || focusKey === 'obj') ? '#4ade80' : '#f97316';
+    ctx.beginPath(); ctx.moveTo(sF.x, sF.y); ctx.lineTo(sP.x, sP.y); ctx.stroke();
+    ctx.restore();
+
+    if (focusKey === 'a' || focusKey === 'obj') {
+      ctx.fillStyle = '#fbbf24'; ctx.font = 'bold 12px monospace';
+      ctx.fillText(`a = ${a} mm`, (sA.x + sE.x)*0.5 - 68, (sA.y + sE.y)*0.5);
+      ctx.fillText(`a = ${a} mm`, (sB.x + sF.x)*0.5 + 10, (sB.y + sF.y)*0.5);
+    }
+    if (focusKey === 'b' || focusKey === 'obj') {
+      ctx.fillStyle = '#4ade80'; ctx.font = 'bold 12px monospace';
+      ctx.fillText(`b = ${b} mm`, (sE.x + sP.x)*0.5 - 68, (sE.y + sP.y)*0.5 + 14);
+      ctx.fillText(`b = ${b} mm`, (sF.x + sP.x)*0.5 + 12, (sF.y + sP.y)*0.5 + 14);
+    }
+
+    if (focusKey === 'angles') {
+      const q1 = Math.atan2(E.y, E.x), q2 = Math.atan2(F.y, F.x - d);
+      ctx.save();
+      ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.moveTo(sA.x, sA.y); ctx.lineTo(sA.x + 48, sA.y); ctx.stroke();
+      ctx.beginPath(); ctx.arc(sA.x, sA.y, 38, 0, -q1, false); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(sB.x, sB.y); ctx.lineTo(sB.x + 48, sB.y); ctx.stroke();
+      ctx.beginPath(); ctx.arc(sB.x, sB.y, 38, 0, -q2, false); ctx.stroke();
+      ctx.fillStyle = '#fbbf24'; ctx.font = 'bold 12px monospace';
+      ctx.fillText(`q1=${(q1*180/Math.PI).toFixed(1)}°`, sA.x + 12, sA.y + 52);
+      ctx.fillText(`q2=${(q2*180/Math.PI).toFixed(1)}°`, sB.x - 25, sB.y + 52);
+      ctx.restore();
+    }
+
+    if (focusKey === 'mu2' || focusKey === 'margins') {
+      const angE = Math.atan2(sE.y - sP.y, sE.x - sP.x);
+      const angF = Math.atan2(sF.y - sP.y, sF.x - sP.x);
+      ctx.save();
+      ctx.strokeStyle = '#4ade80'; ctx.fillStyle = 'rgba(74, 222, 128, 0.22)'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(sP.x, sP.y); ctx.arc(sP.x, sP.y, 36, angF, angE, true); ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#4ade80'; ctx.font = 'bold 12px monospace';
+      ctx.fillText('mu2 = |sin(gamma)|', sP.x - 55, sP.y + 30);
+      ctx.restore();
+    }
+
+    // Knees & Foot markers
+    ctx.fillStyle = '#38bdf8'; ctx.beginPath(); ctx.arc(sE.x, sE.y, 5.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fb923c'; ctx.beginPath(); ctx.arc(sF.x, sF.y, 5.5, 0, Math.PI * 2); ctx.fill();
+
+    // Diamond foot P
+    ctx.save();
+    ctx.translate(sP.x, sP.y); ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(-6, -6, 12, 12);
+    ctx.restore();
+  }
+
+  // Square actuated motor icons A, B
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(sA.x - 6, sA.y - 6, 12, 12);
+  ctx.fillRect(sB.x - 6, sB.y - 6, 12, 12);
+
+  // Inset Search Box overlay for Bounds / Swarm
+  if (focusKey === 'bounds' || focusKey === 'swarm') {
+    const bx = W - 255, by = H - 195, bw = 225, bh = 165;
+    ctx.save();
+    ctx.fillStyle = 'rgba(11, 17, 32, 0.94)'; ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
+    ctx.fillRect(bx, by, bw, bh); ctx.strokeRect(bx, by, bw, bh);
+    ctx.fillStyle = '#38bdf8'; ctx.font = 'bold 11.5px monospace';
+    ctx.fillText('Search Box: a[40..200] x b[20..120]', bx + 10, by + 20);
+    ctx.strokeStyle = '#334155'; ctx.strokeRect(bx + 24, by + 32, bw - 40, bh - 52);
+
+    if (focusKey === 'swarm') {
+      for (let i = 0; i < 36; i++) {
+        const u = 0.25 + 0.35 * Math.sin(animT + i * 1.7) * Math.exp(-((animT % 6) * 0.35));
+        const v = 0.55 + 0.32 * Math.cos(animT * 1.3 + i * 2.3) * Math.exp(-((animT % 6) * 0.35));
+        const px = bx + 24 + Math.max(0.05, Math.min(0.95, u)) * (bw - 40);
+        const py = by + 32 + Math.max(0.05, Math.min(0.95, v)) * (bh - 52);
+        ctx.fillStyle = i % 2 === 0 ? '#4ade80' : '#fbbf24';
+        ctx.beginPath(); ctx.arc(px, py, 3, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = '#cbd5e1'; ctx.font = '11px monospace';
+      ctx.fillText('36 candidates/gen x 30 gen x 2 seeds', bx + 10, by + bh - 6);
+    } else {
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+      ctx.fillRect(bx + 24, by + 32, bw - 40, bh - 52);
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '11px monospace';
+      ctx.fillText('d in [60, 260] mm', bx + 45, by + 68);
+      ctx.fillText('a in [40, 200] mm', bx + 45, by + 88);
+      ctx.fillText('b in [20, 120] mm', bx + 45, by + 108);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillText('L_max = 2(200)+2(120) = 640 mm', bx + 18, by + bh - 8);
+    }
+    ctx.restore();
+  }
+
+  requestAnimationFrame(draw);
+}
+
+resize();
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
