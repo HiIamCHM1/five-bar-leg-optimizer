@@ -496,7 +496,7 @@ class MainWindow(QMainWindow):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Five-bar dimensional optimizer")
-        self.resize(1200, 860)
+        self.resize(2000, 500)
 
         self._path: TaskPath = sample_paths()[0]
         self._analysis: PathEvalReport | None = None
