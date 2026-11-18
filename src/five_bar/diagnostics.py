@@ -11,7 +11,9 @@ with no display.
 
 from __future__ import annotations
 
+import math
 import os
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -28,8 +30,17 @@ __all__ = [
     "FOOT_COLOR",
     "LEFT_COLOR",
     "RIGHT_COLOR",
+    "TOE_COLOR",
+    "PATH_B_COLOR",
+    "LEGEND_ANCHOR",
+    "RIGHT_MARGIN",
+    "CARD_TITLE",
     "draw_packaging_overlay",
+    "draw_dimension_card",
+    "update_dimension_card",
+    "dimension_card_rows",
     "plot_mechanism",
+    "plot_extended_mechanism",
     "plot_margins",
     "plot_comparison",
     "plot_penalties",
@@ -47,6 +58,23 @@ RIGHT_COLOR = "tab:orange"
 
 #: The colour of the foot marker.
 FOOT_COLOR = "k"
+
+#: The colour of the rigid toe extension.
+TOE_COLOR = "tab:green"
+
+#: The colour of the secondary path, the stair gait.
+PATH_B_COLOR = "tab:cyan"
+
+#: The anchor of the pinned legend. It sits outside the axes, so the legend
+#: never moves and never collides with the animated bars.
+LEGEND_ANCHOR: tuple[float, float] = (1.02, 1.0)
+
+#: The fraction of the figure width that is kept free on the right, for the
+#: legend and the dimension card.
+RIGHT_MARGIN = 0.72
+
+#: The title of the stationary dimension and robustness card.
+CARD_TITLE = "Link dimensions & robustness"
 
 
 def _select_offscreen_backend() -> None:
@@ -85,6 +113,205 @@ def _new_figure(*args: object, **kwargs: object) -> Figure:
     figure = Figure(*args, **kwargs)  # type: ignore[arg-type]
     FigureCanvasAgg(figure)
     return figure
+
+
+def _reserve_right_margin(figure: Figure) -> None:
+    """Keep the right of the figure free for the legend and the card.
+
+    Parameters
+    ----------
+    figure : Figure
+        The figure whose layout is adjusted.
+    """
+    figure.subplots_adjust(right=RIGHT_MARGIN)
+
+
+def _pin_legend(axes: object) -> Any:
+    """Pin the legend of an axes outside its right wall.
+
+    A legend placed with the automatic mode jumps around while the
+    mechanism moves. Pinning it outside the axes keeps it still and keeps
+    it clear of the animated bars.
+
+    Parameters
+    ----------
+    axes : Axes
+        The axes that carries the legend.
+
+    Returns
+    -------
+    Legend or None
+        The legend that was pinned.
+    """
+    legend = axes.get_legend()  # type: ignore[attr-defined]
+    if legend is None:
+        legend = axes.legend(  # type: ignore[attr-defined]
+            loc="upper left", bbox_to_anchor=LEGEND_ANCHOR
+        )
+    else:
+        legend.set_loc("upper left")
+        legend.set_bbox_to_anchor(LEGEND_ANCHOR)
+    return legend
+
+
+def draw_dimension_card(
+    axes: object,
+    rows: Sequence[tuple[str, str, str]],
+    *,
+    title: str = CARD_TITLE,
+    x: float = 1.04,
+    y: float = 0.98,
+    row_height: float = 0.048,
+) -> list[Any]:
+    """Draw the stationary dimension and robustness card.
+
+    The card lives in the right margin of the axes, so it never moves with
+    the bars and never covers them. Every row carries the colour of the
+    bar it describes, so the card reads as a legend of the current design.
+
+    Parameters
+    ----------
+    axes : Axes
+        The axes the card belongs to.
+    rows : Sequence[tuple[str, str, str]]
+        The rows of the card: a label, a value, and a colour.
+    title : str
+        The title of the card.
+    x : float
+        The horizontal position of the card, in axes coordinates.
+    y : float
+        The vertical position of the title, in axes coordinates.
+    row_height : float
+        The vertical distance between two rows, in axes coordinates.
+
+    Returns
+    -------
+    list[Any]
+        The text artists of the card: the title first, then one artist per
+        row. The list can be handed to :func:`update_dimension_card`.
+    """
+    artists: list[Any] = [
+        axes.text(  # type: ignore[attr-defined]
+            x,
+            y,
+            title,
+            transform=axes.transAxes,  # type: ignore[attr-defined]
+            fontsize=9,
+            fontweight="bold",
+            va="top",
+            ha="left",
+            color="0.1",
+            clip_on=False,
+            zorder=8,
+        )
+    ]
+    for index, (label, value, color) in enumerate(rows):
+        artists.append(
+            axes.text(  # type: ignore[attr-defined]
+                x,
+                y - row_height * (index + 1),
+                f"{label}: {value}",
+                transform=axes.transAxes,  # type: ignore[attr-defined]
+                fontsize=8,
+                va="top",
+                ha="left",
+                color=color,
+                clip_on=False,
+                zorder=8,
+            )
+        )
+    return artists
+
+
+def update_dimension_card(
+    artists: Sequence[Any],
+    rows: Sequence[tuple[str, str, str]],
+) -> None:
+    """Refresh the text of an existing dimension card.
+
+    Parameters
+    ----------
+    artists : Sequence[Any]
+        The text artists of the card, as returned by
+        :func:`draw_dimension_card`.
+    rows : Sequence[tuple[str, str, str]]
+        The new rows of the card.
+    """
+    for index, (label, value, color) in enumerate(rows):
+        artist = artists[index + 1]
+        artist.set_text(f"{label}: {value}")
+        artist.set_color(color)
+
+
+def dimension_card_rows(
+    params: object,
+    *,
+    worst_margin: float | None = None,
+    tolerance_ratio: float | None = None,
+    tolerance_mm: float = 0.5,
+) -> list[tuple[str, str, str]]:
+    """The rows of the dimension and robustness card of a design.
+
+    Parameters
+    ----------
+    params : ExtendedLinkParams or MechanismParams
+        The design the card describes.
+    worst_margin : float or None
+        The smallest observed singularity margin, in [0, 1].
+    tolerance_ratio : float or None
+        The share of the fabrication-tolerance corners the design survives,
+        in [0, 1].
+    tolerance_mm : float
+        The half width of the tolerance box, in mm.
+
+    Returns
+    -------
+    list[tuple[str, str, str]]
+        The rows of the card: a label, a value, and a colour.
+    """
+    rows: list[tuple[str, str, str]] = []
+    if hasattr(params, "a_l"):
+        rows.append(("d", f"{float(getattr(params, 'd')):.1f} mm", CHASSIS_COLOR))
+        rows.append(("a_L", f"{float(getattr(params, 'a_l')):.1f} mm", LEFT_COLOR))
+        rows.append(("b_L", f"{float(getattr(params, 'b_l')):.1f} mm", LEFT_COLOR))
+        rows.append(("a_R", f"{float(getattr(params, 'a_r')):.1f} mm", RIGHT_COLOR))
+        rows.append(("b_R", f"{float(getattr(params, 'b_r')):.1f} mm", RIGHT_COLOR))
+        rows.append(
+            (
+                "Toe",
+                f"{float(getattr(params, 'toe_length_mm')):.1f} mm @ "
+                f"{float(getattr(params, 'toe_angle_deg')):.0f} deg",
+                TOE_COLOR,
+            )
+        )
+    else:
+        rows.append(("d", f"{float(getattr(params, 'd')):.1f} mm", CHASSIS_COLOR))
+        rows.append(("a", f"{float(getattr(params, 'a')):.1f} mm", LEFT_COLOR))
+        rows.append(("b", f"{float(getattr(params, 'b')):.1f} mm", RIGHT_COLOR))
+
+    if worst_margin is not None and math.isfinite(float(worst_margin)):
+        value = float(worst_margin)
+        rows.append(
+            (
+                "Worst margin",
+                f"{value:.4f}",
+                "tab:green" if value >= 0.05 else "tab:red",
+            )
+        )
+    else:
+        rows.append(("Worst margin", "n/a", "0.45"))
+    if tolerance_ratio is not None and math.isfinite(float(tolerance_ratio)):
+        value = float(tolerance_ratio)
+        rows.append(
+            (
+                f"+-{tolerance_mm:.1f} mm tol",
+                f"{value * 100.0:.0f}% pass",
+                "tab:green" if value >= 1.0 else "tab:red",
+            )
+        )
+    else:
+        rows.append((f"+-{tolerance_mm:.1f} mm tol", "n/a", "0.45"))
+    return rows
 
 
 def _resolve_foot(
@@ -432,6 +659,7 @@ def plot_mechanism(
     path: TaskPath | None = None,
     box: PackagingBox | None = None,
     mount: MotorMount | None = None,
+    figure: Figure | None = None,
 ) -> Figure:
     """Draw the linkage at one configuration.
 
@@ -453,13 +681,19 @@ def plot_mechanism(
     mount : MotorMount or None
         The chassis motor placement. When a box is given and a mount is
         given, the mechanism is placed inside the box.
+    figure : Figure or None
+        An existing figure to draw into. It is cleared first, so the
+        drawing is the same as a fresh one.
 
     Returns
     -------
     Figure
-        The new figure.
+        The figure that carries the drawing.
     """
-    figure = _new_figure(figsize=(6.0, 6.0))
+    if figure is None:
+        figure = _new_figure(figsize=(6.0, 6.0))
+    else:
+        figure.clear()
     axes = figure.add_subplot(111)
     axes.set_aspect("equal", adjustable="datalim")
     axes.set_xlabel("x [mm]")
@@ -559,11 +793,253 @@ def plot_mechanism(
             right_color=RIGHT_COLOR,
             label="mechanism",
         )
-    axes.legend(loc="best")  # type: ignore[attr-defined]
+    _reserve_right_margin(figure)
+    _pin_legend(axes)
     return figure
 
 
-def plot_margins(report: PathEvalReport, config: EvalConfig) -> Figure:
+def _resolve_extended(
+    params: Any,
+    q: np.ndarray,
+    foot_or_branch: object,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The knees, the foot, and the toe tip of an extended configuration.
+
+    Parameters
+    ----------
+    params : ExtendedLinkParams
+        The link dimensions of the extended leg.
+    q : (2,) float64
+        The actuated angles in radians.
+    foot_or_branch : object
+        The tracked toe tip as a (2,) array, or the tracked branch sign as
+        -1 or +1.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+        The knee E, the knee F, the foot P, and the toe tip T, each a (2,)
+        float64 array in mm.
+    """
+    from .extended import extended_fk
+
+    angles = np.asarray(q, dtype=np.float64).reshape(2)
+    if isinstance(foot_or_branch, (bool, np.bool_)):
+        raise ValueError("the branch sign must be -1 or +1, not a boolean")
+
+    if isinstance(foot_or_branch, (int, np.integer)):
+        branch = int(foot_or_branch)
+        if branch not in (-1, 1):
+            raise ValueError(f"the branch sign must be -1 or +1, got {branch!r}")
+        result = extended_fk(params, angles.reshape(1, 2), branch=branch)
+        if not bool(result["valid"][0]):
+            raise ValueError(
+                f"the configuration has no forward-kinematics root on branch {branch}"
+            )
+        return (
+            np.asarray(result["E"][0], dtype=np.float64),
+            np.asarray(result["F"][0], dtype=np.float64),
+            np.asarray(result["P"][0], dtype=np.float64),
+            np.asarray(result["T"][0], dtype=np.float64),
+        )
+
+    toe = np.asarray(foot_or_branch, dtype=np.float64).reshape(-1)
+    if toe.shape != (2,):
+        raise ValueError(
+            f"the toe must be given as a (2,) position or a branch sign, got "
+            f"shape {toe.shape}"
+        )
+    result = extended_fk(params, angles.reshape(1, 2))
+    knee_e = np.asarray(result["E"][0], dtype=np.float64)
+    knee_f = np.asarray(result["F"][0], dtype=np.float64)
+    # The foot follows from the rigid shin triangle: the shin sits
+    # alpha_ext away from the direction of the toe tip.
+    psi1 = math.atan2(toe[1] - knee_e[1], toe[0] - knee_e[0])
+    phi1 = psi1 - float(params.alpha_ext)
+    foot = knee_e + float(params.b_l) * np.array(
+        [math.cos(phi1), math.sin(phi1)]
+    )
+    return knee_e, knee_f, foot, toe
+
+
+def plot_extended_mechanism(
+    params: Any,
+    q: np.ndarray,
+    foot_or_branch: object,
+    path: TaskPath | None = None,
+    secondary_path: TaskPath | None = None,
+    box: PackagingBox | None = None,
+    mount: MotorMount | None = None,
+    figure: Figure | None = None,
+    card_rows: Sequence[tuple[str, str, str]] | None = None,
+) -> Figure:
+    """Draw the extended linkage, its rigid toe, and an optional second path.
+
+    Parameters
+    ----------
+    params : ExtendedLinkParams
+        The link dimensions of the extended leg.
+    q : (2,) float64
+        The actuated angles in radians.
+    foot_or_branch : object
+        The tracked toe tip as a (2,) array, or the tracked branch sign as
+        -1 or +1.
+    path : TaskPath or None
+        The primary target path, drawn underneath the mechanism.
+    secondary_path : TaskPath or None
+        The optional second target path, drawn in its own colour.
+    box : PackagingBox or None
+        An optional packaging box.
+    mount : MotorMount or None
+        The chassis motor placement.
+    figure : Figure or None
+        An existing figure to draw into. It is cleared first.
+    card_rows : Sequence[tuple[str, str, str]] or None
+        The rows of the stationary dimension and robustness card.
+
+    Returns
+    -------
+    Figure
+        The figure that carries the drawing.
+    """
+    if figure is None:
+        figure = _new_figure(figsize=(6.0, 6.0))
+    else:
+        figure.clear()
+    axes = figure.add_subplot(111)
+    axes.set_aspect("equal", adjustable="datalim")
+    axes.set_xlabel("x [mm]")
+    axes.set_ylabel("y [mm]")
+    axes.set_title("Extended five-bar mechanism")
+
+    if path is not None:
+        points = np.asarray(path.points, dtype=np.float64)
+        axes.plot(  # type: ignore[attr-defined]
+            points[:, 0],
+            points[:, 1],
+            color="0.75",
+            linewidth=1.0,
+            zorder=0,
+            label="target path A",
+        )
+    if secondary_path is not None:
+        points = np.asarray(secondary_path.points, dtype=np.float64)
+        axes.plot(  # type: ignore[attr-defined]
+            points[:, 0],
+            points[:, 1],
+            color=PATH_B_COLOR,
+            linewidth=1.4,
+            linestyle=":",
+            zorder=0,
+            label="target path B",
+        )
+
+    knee_e, knee_f, foot, toe = _resolve_extended(params, q, foot_or_branch)
+    base_left = np.asarray(params.base_left, dtype=np.float64)
+    base_right = np.asarray(params.base_right, dtype=np.float64)
+
+    if box is not None and mount is not None:
+        placed = local_to_world(
+            np.vstack([base_left, base_right, knee_e, knee_f, foot, toe]),
+            mount,
+        )
+        base_left, base_right, knee_e, knee_f, foot, toe = placed
+        draw_packaging_overlay(axes, box)
+
+    # The ground chassis.
+    axes.plot(  # type: ignore[attr-defined]
+        [base_left[0], base_right[0]],
+        [base_left[1], base_right[1]],
+        color=CHASSIS_COLOR,
+        linewidth=3.0,
+        zorder=1,
+    )
+    # The left chain.
+    axes.plot(  # type: ignore[attr-defined]
+        [base_left[0], knee_e[0]],
+        [base_left[1], knee_e[1]],
+        color=LEFT_COLOR,
+        linewidth=2.0,
+        zorder=2,
+        label="left chain",
+    )
+    axes.plot(  # type: ignore[attr-defined]
+        [knee_e[0], foot[0]],
+        [knee_e[1], foot[1]],
+        color=LEFT_COLOR,
+        linewidth=2.0,
+        linestyle="--",
+        zorder=2,
+    )
+    # The right chain.
+    axes.plot(  # type: ignore[attr-defined]
+        [base_right[0], knee_f[0]],
+        [base_right[1], knee_f[1]],
+        color=RIGHT_COLOR,
+        linewidth=2.0,
+        zorder=2,
+        label="right chain",
+    )
+    axes.plot(  # type: ignore[attr-defined]
+        [knee_f[0], foot[0]],
+        [knee_f[1], foot[1]],
+        color=RIGHT_COLOR,
+        linewidth=2.0,
+        linestyle="--",
+        zorder=2,
+    )
+    # The rigid toe extension.
+    if float(params.toe_length_mm) > 0.0:
+        axes.plot(  # type: ignore[attr-defined]
+            [foot[0], toe[0]],
+            [foot[1], toe[1]],
+            color=TOE_COLOR,
+            linewidth=3.0,
+            zorder=3,
+            label="rigid toe",
+        )
+    # The joints.
+    axes.plot(  # type: ignore[attr-defined]
+        [base_left[0], base_right[0]],
+        [base_left[1], base_right[1]],
+        marker="s",
+        markersize=7,
+        linestyle="none",
+        color=CHASSIS_COLOR,
+        zorder=4,
+        label="actuated motors A, B",
+    )
+    axes.plot(  # type: ignore[attr-defined]
+        [knee_e[0]], [knee_e[1]], marker="o", markersize=6, linestyle="none",
+        color=LEFT_COLOR, zorder=4,
+    )
+    axes.plot(  # type: ignore[attr-defined]
+        [knee_f[0]], [knee_f[1]], marker="o", markersize=6, linestyle="none",
+        color=RIGHT_COLOR, zorder=4,
+    )
+    axes.plot(  # type: ignore[attr-defined]
+        [foot[0]], [foot[1]], marker="D", markersize=8, linestyle="none",
+        color=FOOT_COLOR, zorder=5, label="foot P",
+    )
+    if float(params.toe_length_mm) > 0.0:
+        axes.plot(  # type: ignore[attr-defined]
+            [toe[0]], [toe[1]], marker="^", markersize=8, linestyle="none",
+            color=TOE_COLOR, zorder=5, label="toe T",
+        )
+
+    if card_rows:
+        draw_dimension_card(axes, card_rows)
+
+    _reserve_right_margin(figure)
+    _pin_legend(axes)
+    return figure
+
+
+def plot_margins(
+    report: PathEvalReport,
+    config: EvalConfig,
+    figure: Figure | None = None,
+) -> Figure:
     """Draw the two singularity margins along the path.
 
     The thresholds come from the configuration, not from the report: the
@@ -583,7 +1059,10 @@ def plot_margins(report: PathEvalReport, config: EvalConfig) -> Figure:
     Figure
         The new figure, with two stacked panels.
     """
-    figure = _new_figure(figsize=(8.0, 6.0))
+    if figure is None:
+        figure = _new_figure(figsize=(8.0, 6.0))
+    else:
+        figure.clear()
     progress = sample_progress(report)
     mu1 = np.asarray(report.mu1, dtype=np.float64).reshape(-1)
     mu2 = np.asarray(report.mu2, dtype=np.float64).reshape(-1)
@@ -607,9 +1086,10 @@ def plot_margins(report: PathEvalReport, config: EvalConfig) -> Figure:
         axes.set_ylabel(name)  # type: ignore[attr-defined]
         axes.set_ylim(-0.05, 1.05)  # type: ignore[attr-defined]
         axes.grid(True, linewidth=0.4, alpha=0.5)  # type: ignore[attr-defined]
-        axes.legend(loc="best")  # type: ignore[attr-defined]
+        _pin_legend(axes)
     bottom.set_xlabel("path progress")  # type: ignore[attr-defined]
     figure.suptitle("Singularity margins")
+    _reserve_right_margin(figure)
     return figure
 
 
@@ -636,6 +1116,7 @@ def plot_comparison(
     base_report: PathEvalReport,
     opt_params: MechanismParams,
     opt_report: PathEvalReport,
+    figure: Figure | None = None,
 ) -> Figure:
     """Overlay two designs: their foot trajectories and their link geometry.
 
@@ -655,7 +1136,10 @@ def plot_comparison(
     Figure
         The new figure.
     """
-    figure = _new_figure(figsize=(7.0, 6.0))
+    if figure is None:
+        figure = _new_figure(figsize=(7.0, 6.0))
+    else:
+        figure.clear()
     axes = figure.add_subplot(111)
     axes.set_aspect("equal", adjustable="datalim")
     axes.set_xlabel("x [mm]")
@@ -692,11 +1176,12 @@ def plot_comparison(
                     chassis_color=color,
                     show_joint_labels=False,
                 )
-    axes.legend(loc="best")  # type: ignore[attr-defined]
+    _reserve_right_margin(figure)
+    _pin_legend(axes)
     return figure
 
 
-def plot_penalties(report: PathEvalReport) -> Figure:
+def plot_penalties(report: PathEvalReport, figure: Figure | None = None) -> Figure:
     """Draw the violation terms of an evaluated design as a bar chart.
 
     Parameters
@@ -709,7 +1194,10 @@ def plot_penalties(report: PathEvalReport) -> Figure:
     Figure
         The new figure.
     """
-    figure = _new_figure(figsize=(7.0, 4.5))
+    if figure is None:
+        figure = _new_figure(figsize=(7.0, 4.5))
+    else:
+        figure.clear()
     axes = figure.add_subplot(111)
     terms = list(report.violations.keys())
     values = [float(report.violations[term]) for term in terms]

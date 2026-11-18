@@ -28,8 +28,9 @@ from matplotlib.backends.backend_qtagg import (
     NavigationToolbar2QT,
 )
 from matplotlib.figure import Figure
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -42,6 +43,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QTabWidget,
@@ -54,11 +57,22 @@ from .diagnostics import (
     FOOT_COLOR,
     LEFT_COLOR,
     RIGHT_COLOR,
+    TOE_COLOR,
+    draw_dimension_card,
     draw_packaging_overlay,
+    dimension_card_rows,
     plot_comparison,
+    plot_extended_mechanism,
     plot_margins,
     plot_mechanism,
     plot_penalties,
+    update_dimension_card,
+)
+from .extended import (
+    ExtendedLinkParams,
+    ExtendedOptimizationResult,
+    check_tolerance_robustness,
+    evaluate_extended_design,
 )
 from .evaluator import evaluate_design
 from .io import export_csv, export_json, load_path, sample_paths
@@ -93,8 +107,10 @@ __all__ = [
     "OptimizeWorker",
     "MainWindow",
     "OUT_OF_BOX_MESSAGE",
+    "WheelGuardFilter",
     "animation_envelope",
     "build_animation_frames",
+    "build_extended_animation_frames",
     "interpolate_frames",
     "run",
     "main",
@@ -115,8 +131,131 @@ OUT_OF_BOX_MESSAGE = (
     "OUT OF BOX — Linkage exceeds packaging envelope (no valid design output)"
 )
 
-#: The pick radius of a chassis motor on the canvas, in mm.
+#: The built-in stair gait, the second path of the multi-gait mode. It
+#: lives in the chassis frame, like the built-in walking examples.
+STAIR_EXAMPLE = TaskPath(
+    points=np.array(
+        [
+            [45.0, -118.0],
+            [45.0, -100.0],
+            [60.0, -100.0],
+            [60.0, -118.0],
+        ]
+    ),
+    name="Path B (Stair)",
+    closed=False,
+)
+
+#: The pick radius of a chassis motor on the canvas, in screen pixels. The
+#: radius is a screen distance, so the pivot stays easy to grab at every
+#: zoom level and on every display.
+MOTOR_PICK_RADIUS_PX = 20.0
+
+#: The debounce of the real-time live update, in milliseconds.
+LIVE_UPDATE_INTERVAL_MS = 30
+
+#: The pick radius of a chassis motor on the canvas, in mm. Kept for the
+#: callers that work in data coordinates.
 MOTOR_PICK_RADIUS_MM = 6.0
+
+
+# --------------------------------------------------------------------------
+# The wheel guard
+# --------------------------------------------------------------------------
+
+
+class WheelGuardFilter(QObject):
+    """Keeps the mouse wheel away from an input that does not have the focus.
+
+    A spin box, a combo box, and a slider all react to the mouse wheel.
+    Inside a scrollable sidebar that is a trap: the user scrolls the panel
+    and the value under the cursor changes by accident. The filter swallows
+    the wheel event of an unfocused input and scrolls the enclosing panel
+    instead.
+
+    An input that the user has clicked into keeps its own wheel behaviour,
+    because there the wheel is the expected way to change the value.
+    """
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        """Build the filter.
+
+        Parameters
+        ----------
+        parent : QObject or None
+            The owner of the filter.
+        """
+        super().__init__(parent)
+
+    @staticmethod
+    def _scroll_area(widget: QObject | None) -> QScrollArea | None:
+        """The scroll area an input sits in.
+
+        Parameters
+        ----------
+        widget : QObject or None
+            The input the wheel was aimed at.
+
+        Returns
+        -------
+        QScrollArea or None
+            The enclosing scroll area, or None when there is none.
+        """
+        current = widget
+        while current is not None:
+            if isinstance(current, QScrollArea):
+                return current
+            current = current.parent()
+        return None
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        """Filter one event.
+
+        Parameters
+        ----------
+        obj : QObject
+            The object the event was aimed at.
+        event : QEvent
+            The event.
+
+        Returns
+        -------
+        bool
+            True when the event was consumed, False when it may pass.
+        """
+        if event.type() != QEvent.Type.Wheel:
+            return False
+        if isinstance(obj, QWidget) and obj.hasFocus():
+            # The user clicked into the input, so the wheel belongs to it.
+            return False
+        area = self._scroll_area(obj)
+        if area is not None:
+            bar = area.verticalScrollBar()
+            delta = event.angleDelta().y()
+            if delta:
+                bar.setValue(bar.value() - delta)
+        event.ignore()
+        return True
+
+
+def _safe_min(*values: float) -> float:
+    """The smallest of the finite values, or NaN when there is none.
+
+    Parameters
+    ----------
+    *values : float
+        The candidates.
+
+    Returns
+    -------
+    float
+        The smallest finite candidate, or NaN when every candidate is
+        undefined.
+    """
+    finite = [float(value) for value in values if math.isfinite(float(value))]
+    if not finite:
+        return float("nan")
+    return float(min(finite))
 
 
 # --------------------------------------------------------------------------
@@ -146,6 +285,8 @@ class AnimationFrame:
         The tracked forward-kinematics branch label.
     valid : bool
         Whether the sample carried a tracked configuration.
+    toe : np.ndarray or None
+        The toe tip of the frame, in mm. None for a leg without a toe.
     """
 
     index: int
@@ -157,6 +298,7 @@ class AnimationFrame:
     foot: np.ndarray
     sigma_fk: int
     valid: bool
+    toe: np.ndarray | None = None
 
 
 def build_animation_frames(
@@ -254,6 +396,9 @@ def interpolate_frames(frames: list[AnimationFrame], phase: float) -> AnimationF
 
     difference = angle_diff(second.q, first.q)
     angles = first.q + fraction * difference
+    toe = None
+    if first.toe is not None and second.toe is not None:
+        toe = first.toe + fraction * (second.toe - first.toe)
     return AnimationFrame(
         index=first.index,
         progress=first.progress + fraction * (second.progress - first.progress),
@@ -264,7 +409,61 @@ def interpolate_frames(frames: list[AnimationFrame], phase: float) -> AnimationF
         foot=first.foot + fraction * (second.foot - first.foot),
         sigma_fk=first.sigma_fk,
         valid=True,
+        toe=toe,
     )
+
+
+def build_extended_animation_frames(
+    params: ExtendedLinkParams,
+    report: Any,
+) -> list[AnimationFrame]:
+    """Build one animation frame per sample of an extended report.
+
+    The frames carry the toe tip of the leg, so the canvas can draw the
+    rigid toe extension next to the five bars of the mechanism.
+
+    Parameters
+    ----------
+    params : ExtendedLinkParams
+        The link dimensions of the evaluated design.
+    report : ExtendedReport
+        The evaluated report.
+
+    Returns
+    -------
+    list[AnimationFrame]
+        One frame per sample, in path order.
+    """
+    q = np.asarray(report.q, dtype=np.float64).reshape(-1, 2)
+    toe = np.asarray(report.toe, dtype=np.float64).reshape(-1, 2)
+    sigma = np.asarray(report.sigma_fk, dtype=np.int8).reshape(-1)
+    valid = np.asarray(report.valid, dtype=bool).reshape(-1)
+
+    count = int(report.n_samples)
+    frames: list[AnimationFrame] = []
+    for index in range(count):
+        angles = q[index]
+        knee_e = params.base_left + params.a_l * np.array(
+            [np.cos(angles[0]), np.sin(angles[0])]
+        )
+        knee_f = params.base_right + params.a_r * np.array(
+            [np.cos(angles[1]), np.sin(angles[1])]
+        )
+        frames.append(
+            AnimationFrame(
+                index=index,
+                progress=float(index / max(count - 1, 1)),
+                q=angles,
+                q_deg=np.degrees(angles),
+                knee_e=knee_e,
+                knee_f=knee_f,
+                foot=np.asarray(report.p, dtype=np.float64)[index],
+                sigma_fk=int(sigma[index]),
+                valid=bool(valid[index]),
+                toe=toe[index],
+            )
+        )
+    return frames
 
 
 # --------------------------------------------------------------------------
@@ -405,6 +604,12 @@ class OptimizeWorker(QObject):
         box: PackagingBox | None = None,
         mount: MotorMount | None = None,
         allow_slide_b: bool = False,
+        extended: bool = False,
+        secondary_path: TaskPath | None = None,
+        objective_mode: str = "size",
+        symmetric: bool = True,
+        ground_guard_enabled: bool = False,
+        ground_clearance_mm: float = 0.0,
     ) -> None:
         super().__init__()
         self._path = path
@@ -416,12 +621,34 @@ class OptimizeWorker(QObject):
         self._box = box
         self._mount = mount
         self._allow_slide_b = bool(allow_slide_b)
+        self._extended = bool(extended)
+        self._secondary_path = secondary_path
+        self._objective_mode = str(objective_mode)
+        self._symmetric = bool(symmetric)
+        self._ground_guard_enabled = bool(ground_guard_enabled)
+        self._ground_clearance_mm = float(ground_clearance_mm)
 
     @Slot()
     def run(self) -> None:
         """Execute the search and publish its outcome."""
         try:
-            if self._box is not None and self._mount is not None:
+            if self._extended:
+                result = optimize_extended_design(
+                    self._path,
+                    self._config,
+                    secondary_path=self._secondary_path,
+                    box=self._box,
+                    mount=self._mount,
+                    objective_mode=self._objective_mode,
+                    symmetric=self._symmetric,
+                    ground_guard_enabled=self._ground_guard_enabled,
+                    ground_clearance_mm=self._ground_clearance_mm,
+                    seeds=self._seeds,
+                    max_iterations=self._max_iterations,
+                    population_size=self._population_size,
+                    check_tolerance=True,
+                )
+            elif self._box is not None and self._mount is not None:
                 result = optimize_packaged_design(
                     self._path,
                     self._config,
@@ -499,8 +726,8 @@ class MainWindow(QMainWindow):
         self.resize(2000, 500)
 
         self._path: TaskPath = sample_paths()[0]
-        self._analysis: PathEvalReport | None = None
-        self._analysis_params: MechanismParams | None = None
+        self._analysis: Any = None
+        self._analysis_params: Any = None
         self._result: OptimizationResult | None = None
         self._baseline_report: PathEvalReport | None = None
         self._thread: QThread | None = None
@@ -508,8 +735,12 @@ class MainWindow(QMainWindow):
         self._frames: list[AnimationFrame] = []
         self._phase = 0.0
 
-        #: The raw vertices of the drawn target path, in box coordinates.
+        #: The raw vertices of the drawn target path A, in box coordinates.
         self._raw_path_points: list[tuple[float, float]] = []
+        #: The raw vertices of the drawn target path B, in box coordinates.
+        self._raw_path_points_b: list[tuple[float, float]] = []
+        #: The gait the canvas edits, "A" or "B".
+        self._target_path: str = "A"
         #: The smoothing level applied to the drawn path, from 0 to 10.
         self._smooth_level: int = 0
         #: The verdict of the last packaged evaluation.
@@ -518,23 +749,41 @@ class MainWindow(QMainWindow):
         self._packaged_result: PackagedOptimizationResult | None = None
         #: True while the mechanism leaves the safe envelope of the box.
         self._out_of_box: bool = False
+        #: The verdict of the last extended evaluation, when the advanced
+        #: engine is in charge.
+        self._extended_report: Any = None
+        #: The robustness check of the current design.
+        self._tolerance_report: Any = None
+        #: The figures of the plot pages, reused from one refresh to the next.
+        self._page_figures: dict[QWidget, Figure] = {}
+        self._page_canvases: dict[QWidget, Any] = {}
 
         #: Directory the export buttons write into.
         self.export_directory: Path = Path.cwd()
+
+        self._live_timer = QTimer(self)
+        self._live_timer.setSingleShot(True)
+        self._live_timer.setInterval(LIVE_UPDATE_INTERVAL_MS)
+        self._live_timer.timeout.connect(self._on_live_update)
 
         self._build_task_panel()
         self._build_packaging_panel()
         self._build_canvas_panel()
         self._build_design_panel()
+        self._build_advanced_panel()
         self._build_bounds_panel()
         self._build_optimization_panel()
+        self._build_robustness_panel()
         self._build_export_panel()
         self._build_plot_area()
         self._build_status_area()
+        self._build_sidebar()
         self._assemble()
+        self._install_wheel_guards()
         self._sync_path_controls()
         self._apply_packaging_state()
         self._load_startup_animation()
+        self._warm_up_plots()
 
     # -- construction -------------------------------------------------------
 
@@ -639,9 +888,15 @@ class MainWindow(QMainWindow):
         self.smoothing_spin.setToolTip("Smoothing level of the drawn path")
         self.smoothing_spin.valueChanged.connect(self._on_smoothing_spin_changed)
 
+        self.target_path_combo = QComboBox()
+        self.target_path_combo.addItem("Target path: A (Walk)", "A")
+        self.target_path_combo.addItem("Target path: B (Stair)", "B")
+        self.target_path_combo.currentIndexChanged.connect(self._on_target_path_changed)
+
         self.path_info_label = QLabel("no drawn path")
 
         layout.addRow("mode", self.canvas_mode_combo)
+        layout.addRow("target path", self.target_path_combo)
         layout.addRow(self.undo_point_button)
         layout.addRow(self.clear_path_button)
         layout.addRow("smoothing", self.smoothing_slider)
@@ -673,6 +928,20 @@ class MainWindow(QMainWindow):
         self.mu2_spin = _spin(0.0, 1.0, 0.05, decimals=4, step=0.01)
         self.spacing_spin = _spin(0.1, 100.0, 5.0, decimals=3, step=1.0)
 
+        # Every input of the design panel feeds the real-time update.
+        for spin in (
+            self.d_spin,
+            self.a_spin,
+            self.b_spin,
+            self.joint_low_spin,
+            self.joint_high_spin,
+            self.mu1_spin,
+            self.mu2_spin,
+            self.spacing_spin,
+        ):
+            spin.valueChanged.connect(self._on_advanced_field_changed)
+        self.mode_combo.currentIndexChanged.connect(self._on_advanced_field_changed)
+
         layout.addRow("d [mm]", self.d_spin)
         layout.addRow("a [mm]", self.a_spin)
         layout.addRow("b [mm]", self.b_spin)
@@ -684,6 +953,164 @@ class MainWindow(QMainWindow):
         layout.addRow("mu2 threshold", self.mu2_spin)
         layout.addRow("sample spacing [mm]", self.spacing_spin)
         self.design_group = group
+
+    def _build_advanced_panel(self) -> None:
+        """Build the advanced leg panel: the asymmetric links and the toe."""
+        group = QGroupBox("Advanced leg")
+        layout = QFormLayout(group)
+
+        self.asymmetric_check = QCheckBox("Asymmetric links")
+        self.asymmetric_check.toggled.connect(self._on_asymmetric_toggled)
+
+        self.a_l_spin = _spin(1.0, 2000.0, 90.0)
+        self.b_l_spin = _spin(1.0, 2000.0, 60.0)
+        self.a_r_spin = _spin(1.0, 2000.0, 90.0)
+        self.b_r_spin = _spin(1.0, 2000.0, 60.0)
+
+        self.toe_length_spin = _spin(0.0, 500.0, 0.0, decimals=2, step=1.0)
+        self.toe_angle_spin = _spin(-179.0, 180.0, 0.0, decimals=1, step=1.0)
+
+        for spin in (
+            self.a_l_spin,
+            self.b_l_spin,
+            self.a_r_spin,
+            self.b_r_spin,
+            self.toe_length_spin,
+            self.toe_angle_spin,
+        ):
+            spin.valueChanged.connect(self._on_advanced_field_changed)
+
+        layout.addRow(self.asymmetric_check)
+        layout.addRow("a_L [mm]", self.a_l_spin)
+        layout.addRow("b_L [mm]", self.b_l_spin)
+        layout.addRow("a_R [mm]", self.a_r_spin)
+        layout.addRow("b_R [mm]", self.b_r_spin)
+        layout.addRow("toe length [mm]", self.toe_length_spin)
+        layout.addRow("toe angle [deg]", self.toe_angle_spin)
+        self.advanced_group = group
+
+    def _build_robustness_panel(self) -> None:
+        """Build the robustness panel: the ground guard, path B, and the goal."""
+        group = QGroupBox("Robustness & gait")
+        layout = QFormLayout(group)
+
+        self.ground_guard_check = QCheckBox("Knee ground-strike guard")
+        self.ground_guard_check.toggled.connect(self._on_robustness_toggled)
+
+        self.ground_clearance_spin = _spin(0.0, 200.0, 0.0, decimals=2, step=1.0)
+        self.ground_clearance_spin.valueChanged.connect(self._on_advanced_field_changed)
+
+        self.secondary_path_check = QCheckBox("Enable secondary path B (Stair)")
+        self.secondary_path_check.toggled.connect(self._on_robustness_toggled)
+
+        self.objective_combo = QComboBox()
+        for label, value in (
+            ("Minimize Size", "size"),
+            ("Balanced", "balanced"),
+            ("Maximize Robustness", "robust"),
+        ):
+            self.objective_combo.addItem(label, value)
+        self.objective_combo.currentIndexChanged.connect(self._on_objective_changed)
+
+        self.tolerance_label = QLabel("tolerance: not checked yet")
+
+        self.tolerance_button = QPushButton("Check fabrication tolerance")
+        self.tolerance_button.clicked.connect(self._on_tolerance_clicked)
+
+        layout.addRow(self.ground_guard_check)
+        layout.addRow("ground clearance [mm]", self.ground_clearance_spin)
+        layout.addRow(self.secondary_path_check)
+        layout.addRow("optimization goal", self.objective_combo)
+        layout.addRow(self.tolerance_button)
+        layout.addRow("robustness", self.tolerance_label)
+        self.robustness_group = group
+
+    def _build_sidebar(self) -> None:
+        """Organise the left controls into three scrollable tabs.
+
+        The controls used to be stacked in one column, which pushed the
+        minimum height of the window to 1893 px. Three tabs, each in its own
+        scroll area, keep the window inside a normal laptop screen.
+        """
+        self.sidebar_tabs = QTabWidget()
+        self.sidebar_tabs.setDocumentMode(True)
+
+        self.box_paths_page = self._scroll_page(
+            [self.task_group, self.packaging_group, self.canvas_group]
+        )
+        self.linkage_page = self._scroll_page(
+            [self.design_group, self.advanced_group, self.bounds_group]
+        )
+        self.optimize_page = self._scroll_page(
+            [self.robustness_group, self.optimization_group, self.export_group]
+        )
+
+        self.sidebar_tabs.addTab(self.box_paths_page, "Box & Paths")
+        self.sidebar_tabs.addTab(self.linkage_page, "Linkage & Toe")
+        self.sidebar_tabs.addTab(self.optimize_page, "Optimize & Export")
+
+    def _scroll_page(self, groups: list[QWidget]) -> QScrollArea:
+        """Build a scroll area that holds a list of control groups.
+
+        Parameters
+        ----------
+        groups : list[QWidget]
+            The groups of the page.
+
+        Returns
+        -------
+        QScrollArea
+            The scroll area of the page.
+        """
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
+        for group in groups:
+            layout.addWidget(group)
+        layout.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(container)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setMinimumHeight(0)
+        scroll.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+        )
+        return scroll
+
+    def _install_wheel_guards(self) -> None:
+        """Protect every input of the sidebar from the mouse wheel.
+
+        The filter is installed on every spin box, combo box, and slider of
+        the window, so the wheel scrolls the sidebar instead of changing a
+        value the user never aimed at.
+        """
+        self._wheel_guard = WheelGuardFilter(self)
+        for kind in (QAbstractSpinBox, QComboBox, QSlider):
+            for widget in self.findChildren(kind):
+                widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                widget.installEventFilter(self._wheel_guard)
+
+    def _warm_up_plots(self) -> None:
+        """Build the canvases of the plot pages once, before the first change.
+
+        A live update then only has to redraw the figures, which keeps the
+        response time short even for the very first change.
+        """
+        for page, size in (
+            (self.mechanism_page, (6.0, 6.0)),
+            (self.margins_page, (8.0, 6.0)),
+            (self.violations_page, (7.0, 4.5)),
+        ):
+            figure = self._page_figures.get(page)
+            if figure is None:
+                figure = Figure(figsize=size)
+                figure.add_subplot(111)
+                self._page_figures[page] = figure
+            self._show_figure(page, figure)
 
     def _build_bounds_panel(self) -> None:
         """Build the bounds panel: the editable search bounds of d, a, and b."""
@@ -822,30 +1249,30 @@ class MainWindow(QMainWindow):
         self.residual_label = QLabel("")
         self.packaging_label = QLabel("")
 
+        group = QGroupBox("Status")
+        layout = QVBoxLayout(group)
+        layout.setContentsMargins(6, 6, 6, 6)
+        for label in (
+            self.status_label,
+            self.objective_label,
+            self.reasons_label,
+            self.margin_label,
+            self.angle_label,
+            self.residual_label,
+            self.packaging_label,
+        ):
+            layout.addWidget(label)
+        self.status_group = group
+
     def _assemble(self) -> None:
-        """Put the panels, the status labels, and the plot area together."""
+        """Put the sidebar, the status labels, and the plot area together."""
         central = QWidget()
         outer = QHBoxLayout(central)
 
         left = QVBoxLayout()
-        left.addWidget(self.task_group)
-        left.addWidget(self.packaging_group)
-        left.addWidget(self.canvas_group)
-        left.addWidget(self.design_group)
-        left.addWidget(self.bounds_group)
-        left.addWidget(self.optimization_group)
-        left.addWidget(self.export_group)
-
-        status = QVBoxLayout()
-        status.addWidget(self.status_label)
-        status.addWidget(self.objective_label)
-        status.addWidget(self.reasons_label)
-        status.addWidget(self.margin_label)
-        status.addWidget(self.residual_label)
-        status.addWidget(self.angle_label)
-        status.addWidget(self.packaging_label)
-        left.addLayout(status)
-        left.addStretch(1)
+        left.setContentsMargins(4, 4, 4, 4)
+        left.addWidget(self.sidebar_tabs, 1)
+        left.addWidget(self.status_group, 0)
 
         outer.addLayout(left, 0)
         outer.addWidget(self.plot_tabs, 1)
@@ -940,23 +1367,114 @@ class MainWindow(QMainWindow):
 
         In packaging mode the path lives in box coordinates: a drawn path
         when the user drew one, and the built-in example placed inside the
-        box otherwise.
+        box otherwise. The gait the canvas edits decides which of the two
+        paths this is.
 
         Returns
         -------
         TaskPath
             The selected path, reopened or closed as the toggle says.
         """
+        return self._path_for(self._target_path)
+
+    def current_secondary_path(self) -> TaskPath | None:
+        """The second gait of the multi-gait mode.
+
+        Returns
+        -------
+        TaskPath or None
+            The other gait, when the secondary path is enabled, and None
+            otherwise.
+        """
+        if not self.secondary_path_check.isChecked():
+            return None
+        return self._path_for("B" if self._target_path == "A" else "A")
+
+    def _example_for(self, which: str) -> TaskPath:
+        """The built-in example of one of the two gaits.
+
+        Parameters
+        ----------
+        which : str
+            The gait, "A" or "B".
+
+        Returns
+        -------
+        TaskPath
+            The built-in example of that gait.
+        """
+        return STAIR_EXAMPLE if which == "B" else self._path
+
+    def _raw_for(self, which: str) -> list[tuple[float, float]]:
+        """The drawn vertices of one of the two gaits.
+
+        Parameters
+        ----------
+        which : str
+            The gait, "A" or "B".
+
+        Returns
+        -------
+        list[tuple[float, float]]
+            The raw vertices of that gait.
+        """
+        return self._raw_path_points_b if which == "B" else self._raw_path_points
+
+    def _packaged_points_for(self, which: str, use_drawn: bool = True) -> np.ndarray:
+        """The target of one of the two gaits, in box coordinates.
+
+        Parameters
+        ----------
+        which : str
+            The gait, "A" or "B".
+        use_drawn : bool
+            True to prefer the drawn vertices over the built-in example.
+
+        Returns
+        -------
+        (N, 2) float64
+            The target positions in box coordinates, in mm.
+        """
+        raw = self._raw_for(which) if use_drawn else []
+        if raw:
+            return smooth_path_points(
+                np.asarray(raw, dtype=np.float64).reshape(-1, 2),
+                self._smooth_level,
+                closed=bool(self.closed_check.isChecked()),
+                box=self.current_box(),
+            )
+        example = self._example_for(which)
+        mount = self.current_mount()
+        local = np.asarray(example.points, dtype=np.float64).reshape(-1, 2).copy()
+        shift = 0.5 * (mount.distance - REFERENCE_BASE_SPACING_MM)
+        local[:, 0] += shift
+        return local_to_world(local, mount)
+
+    def _path_for(self, which: str) -> TaskPath:
+        """The target path of one of the two gaits.
+
+        Parameters
+        ----------
+        which : str
+            The gait, "A" or "B".
+
+        Returns
+        -------
+        TaskPath
+            The path, reopened or closed as the toggle says.
+        """
         closed = bool(self.closed_check.isChecked())
+        example = self._example_for(which)
+        raw = self._raw_for(which)
         if self.packaging_check.isChecked():
-            points = self.packaged_target_points()
-            name = "drawn path" if self._raw_path_points else f"{self._path.name} (packaged)"
+            points = self._packaged_points_for(which)
+            name = "drawn path" if raw else f"{example.name} (packaged)"
             return TaskPath(points=points, name=name, closed=closed)
-        if bool(self._path.closed) == closed:
-            return self._path
+        if bool(example.closed) == closed:
+            return example
         return TaskPath(
-            points=np.asarray(self._path.points, dtype=np.float64),
-            name=self._path.name,
+            points=np.asarray(example.points, dtype=np.float64),
+            name=example.name,
             closed=closed,
         )
 
@@ -964,12 +1482,15 @@ class MainWindow(QMainWindow):
     def raw_path_points(self) -> tuple[tuple[float, float], ...]:
         """The raw vertices of the drawn path, in box coordinates.
 
+        The vertices of the gait the canvas edits are returned, so the two
+        gaits can be drawn one after the other.
+
         Returns
         -------
         tuple[tuple[float, float], ...]
             One (x, y) pair per vertex, in mm.
         """
-        return tuple(self._raw_path_points)
+        return tuple(self._raw_for(self._target_path))
 
     @property
     def out_of_box(self) -> bool:
@@ -987,9 +1508,7 @@ class MainWindow(QMainWindow):
         (N, 2) float64
             The target foot positions in box coordinates, in mm.
         """
-        if self._raw_path_points:
-            return self.smoothed_path_points()
-        return self.packaged_example_points()
+        return self._packaged_points_for(self._target_path)
 
     def smoothed_path_points(self) -> np.ndarray:
         """The drawn path after the current smoothing level was applied.
@@ -1003,7 +1522,7 @@ class MainWindow(QMainWindow):
         (N, 2) float64
             The smoothed vertices in box coordinates, in mm.
         """
-        raw = np.asarray(self._raw_path_points, dtype=np.float64).reshape(-1, 2)
+        raw = np.asarray(self._raw_for(self._target_path), dtype=np.float64).reshape(-1, 2)
         if raw.shape[0] == 0:
             return raw
         return smooth_path_points(
@@ -1025,11 +1544,7 @@ class MainWindow(QMainWindow):
         (N, 2) float64
             The example vertices in box coordinates, in mm.
         """
-        mount = self.current_mount()
-        local = np.asarray(self._path.points, dtype=np.float64).reshape(-1, 2).copy()
-        shift = 0.5 * (mount.distance - REFERENCE_BASE_SPACING_MM)
-        local[:, 0] += shift
-        return local_to_world(local, mount)
+        return self._packaged_points_for(self._target_path, use_drawn=False)
 
     def current_config(self) -> EvalConfig:
         """The evaluation configuration the window holds.
@@ -1059,21 +1574,110 @@ class MainWindow(QMainWindow):
             joint_limits_rad=joint_limits,
         )
 
+    # -- the advanced engine -------------------------------------------------
+
+    def uses_extended_engine(self) -> bool:
+        """True when the advanced engine is in charge of the evaluation.
+
+        The advanced engine handles the asymmetric links, the rigid toe,
+        the knee ground guard, and the dual gait. Without any of them the
+        core evaluator is used, so the plain workflow stays exactly as it
+        was.
+
+        Returns
+        -------
+        bool
+            True when the extended evaluation is needed.
+        """
+        return (
+            bool(self.asymmetric_check.isChecked())
+            or float(self.toe_length_spin.value()) > 0.0
+            or bool(self.ground_guard_check.isChecked())
+            or bool(self.secondary_path_check.isChecked())
+        )
+
+    def current_extended_params(self) -> ExtendedLinkParams:
+        """The link dimensions the window holds, in the extended form.
+
+        In packaging mode the chassis spacing comes from the motor
+        placement, because the pivots have to sit where the user put them.
+
+        Returns
+        -------
+        ExtendedLinkParams
+            The design read from the design and the advanced leg panels.
+        """
+        spacing = float(self.d_spin.value())
+        if self.packaging_check.isChecked():
+            spacing = self.current_mount().distance
+        if self.asymmetric_check.isChecked():
+            a_l = float(self.a_l_spin.value())
+            b_l = float(self.b_l_spin.value())
+            a_r = float(self.a_r_spin.value())
+            b_r = float(self.b_r_spin.value())
+        else:
+            a_l = a_r = float(self.a_spin.value())
+            b_l = b_r = float(self.b_spin.value())
+        return ExtendedLinkParams(
+            d=spacing,
+            a_l=a_l,
+            b_l=b_l,
+            a_r=a_r,
+            b_r=b_r,
+            toe_length_mm=float(self.toe_length_spin.value()),
+            toe_angle_deg=float(self.toe_angle_spin.value()),
+        )
+
+    def _dimension_rows(self, report: Any) -> list[tuple[str, str, str]]:
+        """The rows of the stationary dimension and robustness card.
+
+        Parameters
+        ----------
+        report : Any
+            The report of the current evaluation.
+
+        Returns
+        -------
+        list[tuple[str, str, str]]
+            The rows of the card.
+        """
+        params = self._analysis_params
+        if params is None:
+            return []
+        margin = None
+        source = self._extended_report if self._extended_report is not None else report
+        if source is not None:
+            margin = _safe_min(source.obs_mu1_min, source.obs_mu2_min)
+        ratio = None
+        if self._tolerance_report is not None:
+            ratio = float(self._tolerance_report.tol_pass_ratio)
+        return dimension_card_rows(
+            params, worst_margin=margin, tolerance_ratio=ratio
+        )
+
+    def _update_dimension_card(self) -> None:
+        """Refresh the stationary dimension and robustness card."""
+        rows = self._dimension_rows(self._analysis)
+        if rows:
+            self.animation_view.set_dimension_card(rows)
+
     # -- actions ------------------------------------------------------------
 
-    def analyze(self) -> PathEvalReport:
+    def analyze(self) -> Any:
         """Evaluate the current design and show the verdict.
 
         In packaging mode the design is evaluated inside the box and the
         envelope verdict decides whether an output may be shown at all.
+        When an advanced feature is active the extended engine is used
+        instead of the core evaluator.
 
         Returns
         -------
-        PathEvalReport
-            The report produced by the core evaluator. In packaging mode it
-            is the report of the chassis-frame evaluation, which the
-            packaged report wraps.
+        PathEvalReport or ExtendedReport
+            The report produced by the evaluator.
         """
+        if self.uses_extended_engine():
+            return self._analyze_extended()
         params = self.current_params()
         path = self.current_path()
         config = self.current_config()
@@ -1089,14 +1693,103 @@ class MainWindow(QMainWindow):
             self._analysis = report
             self._analysis_params = params
             self._show_packaged_report(packaged)
+            self._update_dimension_card()
             self._refresh_plots(report, params, config)
             return report
         report = evaluate_design(params, path, config)
         self._analysis = report
         self._analysis_params = params
         self._show_report(report, params)
+        self._update_dimension_card()
         self._refresh_plots(report, params, config)
         return report
+
+    def _analyze_extended(self) -> Any:
+        """Evaluate the current design with the advanced engine.
+
+        The design is checked against the target path, against the second
+        gait when it is enabled, against the safe envelope of the box, and
+        against the knee ground-strike guard.
+
+        Returns
+        -------
+        ExtendedReport
+            The report of the primary path.
+        """
+        params = self.current_extended_params()
+        path = self.current_path()
+        secondary = self.current_secondary_path()
+        config = self.current_config()
+
+        box = None
+        mount = None
+        if self.packaging_check.isChecked():
+            box = self.current_box()
+            mount = self.current_mount()
+
+        dual = evaluate_extended_design(
+            params,
+            path,
+            config,
+            secondary_path=secondary,
+            box=box,
+            mount=mount,
+            ground_guard_enabled=bool(self.ground_guard_check.isChecked()),
+            ground_clearance_mm=float(self.ground_clearance_spin.value()),
+        )
+        self._extended_report = dual
+        self._analysis = dual.report_a
+        self._analysis_params = params
+        self._show_extended_report(dual)
+        self._update_dimension_card()
+        self._refresh_plots(dual.report_a, params, config)
+        return dual.report_a
+
+    def _show_extended_report(self, dual: Any) -> None:
+        """Fill the status labels from an extended evaluation.
+
+        Parameters
+        ----------
+        dual : ExtendedDualReport
+            The verdict over every path.
+        """
+        report = dual.report_a
+        reasons = (
+            ", ".join(dual.rejection_reasons) if dual.rejection_reasons else "none"
+        )
+        verdict = "FEASIBLE" if dual.feasible else "INFEASIBLE"
+        self.status_label.setText(
+            f"{verdict} | objective {dual.objective:.3f} mm | "
+            f"rejection reasons: {reasons}"
+        )
+        self.objective_label.setText(
+            f"objective: {dual.objective:.3f} mm   (moving links "
+            f"{dual.length:.3f} mm)"
+        )
+        self.reasons_label.setText(f"rejection reasons: {reasons}")
+        self.margin_label.setText(
+            f"observed margins: mu1 = {dual.obs_mu1_min:.6f}, "
+            f"mu2 = {dual.obs_mu2_min:.6f}"
+        )
+        self.residual_label.setText(
+            f"residuals [mm]: fk = {report.max_fk_residual:.3e}, "
+            f"loop = {report.max_loop_residual:.3e}"
+        )
+        self.angle_label.setText(self._angle_text(report, None))
+        if self.packaging_check.isChecked():
+            box = self.current_box()
+            self.packaging_label.setText(
+                f"box: {box.width_mm:.1f} x {box.height_mm:.1f} mm, clearance "
+                f"{box.wall_clearance_mm:.1f} mm | envelope overshoot "
+                f"{float(dual.violations.get('envelope', 0.0)):.3f} mm | "
+                f"ground overshoot "
+                f"{float(dual.violations.get('ground', 0.0)):.3f} mm"
+            )
+        if dual.report_b is not None:
+            self.packaging_label.setText(
+                self.packaging_label.text()
+                + f" | path B: {dual.report_b.path_name}"
+            )
 
     def optimize(self) -> None:
         """Start the search in the background thread."""
@@ -1122,6 +1815,12 @@ class MainWindow(QMainWindow):
             box=box,
             mount=mount,
             allow_slide_b=bool(self.slide_b_check.isChecked()),
+            extended=self.uses_extended_engine(),
+            secondary_path=self.current_secondary_path(),
+            objective_mode=str(self.objective_combo.currentData()),
+            symmetric=not bool(self.asymmetric_check.isChecked()),
+            ground_guard_enabled=bool(self.ground_guard_check.isChecked()),
+            ground_clearance_mm=float(self.ground_clearance_spin.value()),
         )
         thread = QThread(self)
         worker.moveToThread(thread)
@@ -1159,6 +1858,8 @@ class MainWindow(QMainWindow):
             box=box,
             mount=mount,
             packaged_report=self._packaged_report,
+            extended_report=self._extended_report,
+            tolerance_report=self._tolerance_report,
         )
         self.export_path_edit.setText(str(written))
         return written
@@ -1214,6 +1915,7 @@ class MainWindow(QMainWindow):
             The close event.
         """
         self.animation_timer.stop()
+        self._live_timer.stop()
         thread = self._thread
         if thread is not None:
             thread.quit()
@@ -1390,7 +2092,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_drawn_path(self) -> None:
         """Draw the raw vertices and the smoothed path of the drawn path."""
-        raw = np.asarray(self._raw_path_points, dtype=np.float64).reshape(-1, 2)
+        raw = np.asarray(self._raw_for(self._target_path), dtype=np.float64).reshape(-1, 2)
         if raw.shape[0]:
             self.path_info_label.setText(
                 f"{raw.shape[0]} raw points | smoothing level {self._smooth_level}"
@@ -1399,7 +2101,7 @@ class MainWindow(QMainWindow):
             self.path_info_label.setText("no drawn path")
         self.animation_view.set_drawn_path(raw, self.smoothed_path_points())
 
-    def _angle_text(self, report: PathEvalReport, params: MechanismParams) -> str:
+    def _angle_text(self, report: Any, params: Any) -> str:
         """The joint angles of a report, in degrees.
 
         Parameters
@@ -1441,6 +2143,9 @@ class MainWindow(QMainWindow):
         config : EvalConfig
             The configuration the report was produced with.
         """
+        if isinstance(params, ExtendedLinkParams):
+            self._refresh_extended_plots(report, params, config)
+            return
         valid = np.asarray(report.valid, dtype=bool).reshape(-1)
         where = np.flatnonzero(valid)
         index = int(where[0]) if where.size else 0
@@ -1448,13 +2153,120 @@ class MainWindow(QMainWindow):
         foot = np.asarray(report.p, dtype=np.float64).reshape(-1, 2)
         if angles.size:
             mechanism = plot_mechanism(
-                params, angles[index], foot[index], self._chassis_path()
+                params,
+                angles[index],
+                foot[index],
+                self._chassis_path(),
+                figure=self._page_figures.get(self.mechanism_page),
             )
         else:
-            mechanism = plot_mechanism(params, np.zeros(2), 1, self._chassis_path())
+            mechanism = plot_mechanism(
+                params,
+                np.zeros(2),
+                1,
+                self._chassis_path(),
+                figure=self._page_figures.get(self.mechanism_page),
+            )
+        self._page_figures[self.mechanism_page] = mechanism
         self._show_figure(self.mechanism_page, mechanism)
-        self._show_figure(self.margins_page, plot_margins(report, config))
-        self._show_figure(self.violations_page, plot_penalties(report))
+
+        margins = plot_margins(
+            report, config, figure=self._page_figures.get(self.margins_page)
+        )
+        self._page_figures[self.margins_page] = margins
+        self._show_figure(self.margins_page, margins)
+
+        penalties = plot_penalties(
+            report, figure=self._page_figures.get(self.violations_page)
+        )
+        self._page_figures[self.violations_page] = penalties
+        self._show_figure(self.violations_page, penalties)
+
+        self._load_animation(params, report)
+
+    def _refresh_extended_plots(
+        self,
+        report: Any,
+        params: ExtendedLinkParams,
+        config: EvalConfig,
+    ) -> None:
+        """Redraw the figures of an extended evaluation.
+
+        Parameters
+        ----------
+        report : ExtendedReport
+            The report to draw.
+        params : ExtendedLinkParams
+            The design the report belongs to.
+        config : EvalConfig
+            The configuration the report was produced with.
+        """
+        valid = np.asarray(report.valid, dtype=bool).reshape(-1)
+        where = np.flatnonzero(valid)
+        index = int(where[0]) if where.size else 0
+        angles = np.asarray(report.q, dtype=np.float64).reshape(-1, 2)
+        toe = np.asarray(report.toe, dtype=np.float64).reshape(-1, 2)
+
+        other = "B" if self._target_path == "A" else "A"
+        packaging = bool(self.packaging_check.isChecked())
+        if packaging:
+            box = self.current_box()
+            mount = self.current_mount()
+            target = TaskPath(
+                points=self.packaged_target_points(),
+                name=self._example_for(self._target_path).name,
+                closed=False,
+            )
+            secondary = TaskPath(
+                points=self._packaged_points_for(other),
+                name=self._example_for(other).name,
+                closed=False,
+            )
+        else:
+            box = None
+            mount = None
+            target = TaskPath(
+                points=np.asarray(
+                    self._example_for(self._target_path).points, dtype=np.float64
+                ).reshape(-1, 2),
+                name=self._example_for(self._target_path).name,
+                closed=False,
+            )
+            secondary = TaskPath(
+                points=np.asarray(
+                    self._example_for(other).points, dtype=np.float64
+                ).reshape(-1, 2),
+                name=self._example_for(other).name,
+                closed=False,
+            )
+
+        rows = self._dimension_rows(report)
+        mechanism = plot_extended_mechanism(
+            params,
+            angles[index] if angles.size else np.zeros(2),
+            toe[index] if toe.size else 1,
+            target,
+            secondary,
+            box,
+            mount,
+            figure=self._page_figures.get(self.mechanism_page),
+            card_rows=rows,
+        )
+        self._page_figures[self.mechanism_page] = mechanism
+        self._show_figure(self.mechanism_page, mechanism)
+
+        margins = plot_margins(
+            report, config, figure=self._page_figures.get(self.margins_page)
+        )
+        self._page_figures[self.margins_page] = margins
+        self._show_figure(self.margins_page, margins)
+
+        penalties = plot_penalties(
+            report, figure=self._page_figures.get(self.violations_page)
+        )
+        self._page_figures[self.violations_page] = penalties
+        self._show_figure(self.violations_page, penalties)
+
         self._load_animation(params, report)
 
     def _load_animation(
@@ -1475,7 +2287,10 @@ class MainWindow(QMainWindow):
         report : PathEvalReport
             The evaluated report.
         """
-        self._frames = build_animation_frames(params, report)
+        if isinstance(params, ExtendedLinkParams):
+            self._frames = build_extended_animation_frames(params, report)
+        else:
+            self._frames = build_animation_frames(params, report)
         self.animation_view.set_trajectory(
             self._frames,
             params,
@@ -1539,7 +2354,8 @@ class MainWindow(QMainWindow):
         """
         if self.packaging_check.isChecked():
             return self.packaged_target_points()
-        return np.asarray(self._path.points, dtype=np.float64).reshape(-1, 2)
+        example = self._example_for(self._target_path)
+        return np.asarray(example.points, dtype=np.float64).reshape(-1, 2)
 
     def _drawing_frame(self, points: np.ndarray) -> np.ndarray:
         """Map chassis coordinates into the frame the canvas draws in.
@@ -1565,6 +2381,10 @@ class MainWindow(QMainWindow):
     def _show_figure(self, page: QWidget, figure: Figure) -> None:
         """Put a figure into a tab page.
 
+        The canvas of a page is built once and then reused. The figures are
+        drawn into the same figure object again and again, so a live
+        refresh does not rebuild a canvas on every change.
+
         Parameters
         ----------
         page : QWidget
@@ -1572,22 +2392,58 @@ class MainWindow(QMainWindow):
         figure : Figure
             The figure to show.
         """
-        layout = page.layout()
-        while layout.count():
-            item = layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.setParent(None)
-                widget.deleteLater()
-        canvas = FigureCanvasQTAgg(figure)
-        canvas.setParent(page)
-        toolbar = NavigationToolbar2QT(canvas, page)
-        toolbar.setParent(page)
-        layout.addWidget(toolbar)
-        layout.addWidget(canvas)
-        canvas.draw()
-        # The home view of the toolbar is the view the figure was drawn with.
-        toolbar.push_current()
+        canvas = self._page_canvases.get(page)
+        if canvas is not None and canvas.figure is not figure:
+            # The figure was replaced, so the canvas has to be rebuilt.
+            layout = page.layout()
+            while layout.count():
+                item = layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.setParent(None)
+                    widget.deleteLater()
+            self._page_canvases.pop(page, None)
+            canvas = None
+        if canvas is None:
+            layout = page.layout()
+            canvas = FigureCanvasQTAgg(figure)
+            canvas.setParent(page)
+            toolbar = NavigationToolbar2QT(canvas, page)
+            toolbar.setParent(page)
+            layout.addWidget(toolbar)
+            layout.addWidget(canvas)
+            self._page_canvases[page] = canvas
+            canvas.draw()
+            # The home view of the toolbar is the view the figure was drawn
+            # with.
+            toolbar.push_current()
+        else:
+            canvas.draw_idle()
+
+    # -- the real-time update ------------------------------------------------
+
+    def _request_live_update(self) -> None:
+        """Ask for a real-time refresh of the readouts and the figures.
+
+        The request is debounced, so a drag over a spin box does not
+        evaluate the design once per step.
+        """
+        self._live_timer.start()
+
+    @Slot()
+    def _on_live_update(self) -> None:
+        """Refresh the readouts and the figures after a change.
+
+        The update runs the evaluation again, so the verdict, the plots, the
+        animation, and the dimension card all follow the inputs without the
+        user having to press Analyze.
+        """
+        try:
+            self.analyze()
+        except Exception as exc:  # noqa: BLE001 - the GUI reports any failure
+            self.status_label.setText(
+                f"live update failed: {type(exc).__name__}: {exc}"
+            )
 
     # -- slots --------------------------------------------------------------
 
@@ -1642,6 +2498,7 @@ class MainWindow(QMainWindow):
                 self.motor_b_y_spin.setValue(self.motor_a_y_spin.value())
             elif sender is self.motor_b_y_spin:
                 self.motor_a_y_spin.setValue(self.motor_b_y_spin.value())
+        self._request_live_update()
         self._after_packaging_change()
 
     def _on_keep_horizontal_toggled(self, checked: bool) -> None:
@@ -1654,6 +2511,7 @@ class MainWindow(QMainWindow):
         """
         if checked:
             self.motor_b_y_spin.setValue(self.motor_a_y_spin.value())
+        self._request_live_update()
         self._after_packaging_change()
 
     def _on_slide_b_toggled(self, checked: bool) -> None:
@@ -1669,12 +2527,19 @@ class MainWindow(QMainWindow):
     def _on_mode_changed(self, index: int) -> None:
         """Handle a change of the canvas interaction mode.
 
+        The pan and zoom modes of the navigation toolbar are turned off
+        when a drawing or a motor mode is entered, because the two would
+        fight over the same mouse button.
+
         Parameters
         ----------
         index : int
             The new index of the mode picker.
         """
-        self.animation_view.mode = str(self.canvas_mode_combo.currentData())
+        mode = str(self.canvas_mode_combo.currentData())
+        self.animation_view.mode = mode
+        if mode in ("motors", "waypoints", "freehand"):
+            self.animation_view.disable_toolbar_pan()
 
     def _on_smoothing_slider_changed(self, value: int) -> None:
         """Take the smoothing level from the slider.
@@ -1690,6 +2555,7 @@ class MainWindow(QMainWindow):
         self.smoothing_spin.setValue(level)
         self.smoothing_spin.blockSignals(False)
         self._refresh_drawn_path()
+        self._request_live_update()
         self._after_packaging_change()
 
     def _on_smoothing_spin_changed(self, value: int) -> None:
@@ -1706,18 +2572,20 @@ class MainWindow(QMainWindow):
         self.smoothing_slider.setValue(level)
         self.smoothing_slider.blockSignals(False)
         self._refresh_drawn_path()
+        self._request_live_update()
         self._after_packaging_change()
 
     def _on_undo_point_clicked(self) -> None:
         """Remove the last vertex of the drawn path."""
-        if self._raw_path_points:
-            self._raw_path_points.pop()
+        raw = self._raw_for(self._target_path)
+        if raw:
+            raw.pop()
         self._refresh_drawn_path()
         self._after_packaging_change()
 
     def _on_clear_path_clicked(self) -> None:
         """Drop the whole drawn path."""
-        self._raw_path_points.clear()
+        self._raw_for(self._target_path).clear()
         self._refresh_drawn_path()
         self._after_packaging_change()
 
@@ -1753,7 +2621,7 @@ class MainWindow(QMainWindow):
             The vertex in box coordinates, in mm.
         """
         values = np.asarray(point, dtype=np.float64).reshape(2)
-        self._raw_path_points.append((float(values[0]), float(values[1])))
+        self._raw_for(self._target_path).append((float(values[0]), float(values[1])))
         self._refresh_drawn_path()
 
     def _on_stroke_finished(self) -> None:
@@ -1773,6 +2641,7 @@ class MainWindow(QMainWindow):
         if isinstance(path, TaskPath):
             self._path = path
             self._sync_path_controls()
+            self._request_live_update()
             self._after_packaging_change()
 
     def _on_closed_toggled(self, checked: bool) -> None:
@@ -1784,6 +2653,71 @@ class MainWindow(QMainWindow):
             The new state of the toggle.
         """
         self._path = self.current_path()
+        self._request_live_update()
+
+    def _on_asymmetric_toggled(self, checked: bool) -> None:
+        """Enable or disable the asymmetric link inputs.
+
+        Parameters
+        ----------
+        checked : bool
+            True when the two chains may carry different lengths.
+        """
+        for spin in (
+            self.a_l_spin,
+            self.b_l_spin,
+            self.a_r_spin,
+            self.b_r_spin,
+        ):
+            spin.setEnabled(bool(checked))
+        if checked:
+            self.a_l_spin.setValue(float(self.a_spin.value()))
+            self.b_l_spin.setValue(float(self.b_spin.value()))
+            self.a_r_spin.setValue(float(self.a_spin.value()))
+            self.b_r_spin.setValue(float(self.b_spin.value()))
+        self._request_live_update()
+
+    def _on_advanced_field_changed(self, value: float) -> None:
+        """React to a change of an advanced leg input.
+
+        Parameters
+        ----------
+        value : float
+            The new value of the input that changed.
+        """
+        self._request_live_update()
+
+    def _on_robustness_toggled(self, checked: bool) -> None:
+        """React to a change of the ground guard or the secondary path.
+
+        Parameters
+        ----------
+        checked : bool
+            The new state of the toggle.
+        """
+        self._request_live_update()
+
+    def _on_objective_changed(self, index: int) -> None:
+        """React to a change of the optimisation goal.
+
+        Parameters
+        ----------
+        index : int
+            The new index of the goal picker.
+        """
+        self._request_live_update()
+
+    def _on_target_path_changed(self, index: int) -> None:
+        """Switch between the two gaits on the canvas.
+
+        Parameters
+        ----------
+        index : int
+            The new index of the target picker.
+        """
+        self._target_path = str(self.target_path_combo.currentData())
+        self._refresh_drawn_path()
+        self._request_live_update()
 
     def _on_joint_limits_toggled(self, checked: bool) -> None:
         """Enable or disable the joint limit inputs.
@@ -1832,6 +2766,9 @@ class MainWindow(QMainWindow):
         """
         if isinstance(result, PackagedOptimizationResult):
             self._on_packaged_optimize_finished(result)
+            return
+        if isinstance(result, ExtendedOptimizationResult):
+            self._on_extended_optimize_finished(result)
             return
         self._result = result
         params = MechanismParams(
@@ -1893,6 +2830,81 @@ class MainWindow(QMainWindow):
             f"found feasible = {result.found_feasible}, "
             f"verified = {result.verified_feasible}, "
             f"{result.n_evaluations} evaluations in {result.runtime_s:.2f} s"
+        )
+
+    def _on_extended_optimize_finished(self, result: Any) -> None:
+        """Take the result of an advanced search.
+
+        Parameters
+        ----------
+        result : ExtendedOptimizationResult
+            The finished result.
+        """
+        params = result.params
+        self.a_spin.setValue(params.a_l)
+        self.b_spin.setValue(params.b_l)
+        self.a_l_spin.setValue(params.a_l)
+        self.b_l_spin.setValue(params.b_l)
+        self.a_r_spin.setValue(params.a_r)
+        self.b_r_spin.setValue(params.b_r)
+        if not self.packaging_check.isChecked():
+            self.d_spin.setValue(params.d)
+
+        self._extended_report = result.report
+        self._tolerance_report = result.tolerance
+        self._analysis = result.report.report_a
+        self._analysis_params = params
+        self._show_extended_report(result.report)
+        self._update_dimension_card()
+        self._update_tolerance_label()
+        try:
+            config = self.current_config()
+        except ValueError:
+            config = EvalConfig()
+        self._refresh_plots(result.report.report_a, params, config)
+        self.optimize_status.setText(
+            f"done: objective {result.objective:.3f} mm, "
+            f"found feasible = {result.found_feasible}, "
+            f"verified = {result.verified_feasible}, "
+            f"{result.n_evaluations} evaluations in {result.runtime_s:.2f} s"
+        )
+
+    def _on_tolerance_clicked(self) -> None:
+        """Check the current design against the fabrication tolerance."""
+        try:
+            params = self.current_extended_params()
+            config = self.current_config()
+            box = None
+            mount = None
+            if self.packaging_check.isChecked():
+                box = self.current_box()
+                mount = self.current_mount()
+            self._tolerance_report = check_tolerance_robustness(
+                params,
+                self.current_path(),
+                config,
+                secondary_path=self.current_secondary_path(),
+                box=box,
+                mount=mount,
+                ground_guard_enabled=bool(self.ground_guard_check.isChecked()),
+                ground_clearance_mm=float(self.ground_clearance_spin.value()),
+            )
+        except Exception as exc:  # noqa: BLE001 - the GUI reports any failure
+            self.tolerance_label.setText(f"tolerance check failed: {exc}")
+            return
+        self._update_tolerance_label()
+        self._update_dimension_card()
+
+    def _update_tolerance_label(self) -> None:
+        """Refresh the robustness readout of the sidebar."""
+        report = self._tolerance_report
+        if report is None:
+            self.tolerance_label.setText("tolerance: not checked yet")
+            return
+        self.tolerance_label.setText(
+            f"+-{report.tol_mm:.1f} mm tol: {report.tol_pass_count}/"
+            f"{report.tol_total_count} corners pass "
+            f"({report.tol_pass_ratio * 100.0:.0f}%)"
         )
 
     def _on_optimize_failed(self, message: str) -> None:
@@ -2128,6 +3140,21 @@ class _AnimationView:
         (self.drawn_waypoints,) = self.axes.plot(
             [], [], "o", color="tab:purple", markersize=4, linestyle="none", zorder=3
         )
+        # The rigid toe extension of the extended leg.
+        (self.toe_line,) = self.axes.plot(
+            [], [], color=TOE_COLOR, linewidth=3.0, zorder=3, label="rigid toe"
+        )
+        # The halo that marks the motor under the cursor.
+        (self.motor_halo,) = self.axes.plot(
+            [],
+            [],
+            "o",
+            markersize=18,
+            markerfacecolor="none",
+            markeredgecolor="0.45",
+            linestyle="none",
+            zorder=7,
+        )
         (self.violation_markers,) = self.axes.plot(
             [],
             [],
@@ -2139,8 +3166,14 @@ class _AnimationView:
             zorder=6,
         )
 
-        self.axes.legend(loc="best")
+        # The legend is pinned outside the axes, so it never moves while
+        # the mechanism animates, and the right margin is reserved for it
+        # and for the dimension card.
+        self.figure.subplots_adjust(right=0.72)
+        self.axes.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0))
 
+        #: The text artists of the stationary dimension card.
+        self._card_artists: list[Any] = []
         #: The bounding box of the loaded trajectory, in mm.
         self.envelope: AnimationEnvelope | None = None
         #: The recent foot positions, drawn as a short trail.
@@ -2321,12 +3354,16 @@ class _AnimationView:
         knee_e = frame.knee_e
         knee_f = frame.knee_f
         foot = frame.foot
+        toe = frame.toe
         if self.mount is not None:
             # The canvas draws the box, so the mechanism is placed in it.
-            placed = local_to_world(
-                np.vstack([base_left, base_right, knee_e, knee_f, foot]), self.mount
-            )
-            base_left, base_right, knee_e, knee_f, foot = placed
+            stack = [base_left, base_right, knee_e, knee_f, foot]
+            if toe is not None:
+                stack.append(toe)
+            placed = local_to_world(np.vstack(stack), self.mount)
+            base_left, base_right, knee_e, knee_f, foot = placed[:5]
+            if toe is not None:
+                toe = placed[5]
         chassis_color = "tab:red" if self.out_of_box else CHASSIS_COLOR
         left_color = "tab:red" if self.out_of_box else LEFT_COLOR
         right_color = "tab:red" if self.out_of_box else RIGHT_COLOR
@@ -2363,6 +3400,12 @@ class _AnimationView:
         self.right_knee_marker.set_color(right_color)
         self.foot_marker.set_data([foot[0]], [foot[1]])
         self.foot_marker.set_color("tab:red" if self.out_of_box else FOOT_COLOR)
+        # The rigid toe extension, when the leg has one.
+        if toe is not None:
+            self.toe_line.set_data([foot[0], toe[0]], [foot[1], toe[1]])
+            self.toe_line.set_color("tab:red" if self.out_of_box else TOE_COLOR)
+        else:
+            self.toe_line.set_data([], [])
         if trace:
             self._extend_trace(frame)
         self.canvas.draw_idle()
@@ -2513,24 +3556,49 @@ class _AnimationView:
             return point
         return self.box.clamp_point(point)
 
-    def _pick_motor(self, point: np.ndarray) -> str | None:
-        """The pivot under a point, if any.
+    def _motor_pixel_positions(self) -> tuple[tuple[float, float], tuple[float, float]] | None:
+        """The screen positions of the two chassis motors.
+
+        Returns
+        -------
+        tuple[tuple[float, float], tuple[float, float]] or None
+            The pixel position of pivot A and of pivot B, or None when there
+            is no motor placement.
+        """
+        if self.mount is None:
+            return None
+        transform = self.axes.transData
+        first = transform.transform((float(self.mount.a[0]), float(self.mount.a[1])))
+        second = transform.transform((float(self.mount.b[0]), float(self.mount.b[1])))
+        return (float(first[0]), float(first[1])), (float(second[0]), float(second[1]))
+
+    def _pick_motor(self, event: Any) -> str | None:
+        """The pivot under the cursor, if any.
+
+        The pick radius is a screen distance, so a pivot stays easy to
+        grab at every zoom level and on every display.
 
         Parameters
         ----------
-        point : (2,) float64
-            The position, in box coordinates.
+        event : Any
+            The matplotlib mouse event.
 
         Returns
         -------
         str or None
             "A" or "B" when a pivot is close enough, None otherwise.
         """
-        if self.mount is None:
+        positions = self._motor_pixel_positions()
+        if positions is None:
             return None
-        if float(np.hypot(*(point - self.mount.a))) <= MOTOR_PICK_RADIUS_MM:
+        x = getattr(event, "x", None)
+        y = getattr(event, "y", None)
+        if x is None or y is None:
+            return None
+        (first_x, first_y), (second_x, second_y) = positions
+        if math.hypot(float(x) - first_x, float(y) - first_y) <= MOTOR_PICK_RADIUS_PX:
             return "A"
-        if float(np.hypot(*(point - self.mount.b))) <= MOTOR_PICK_RADIUS_MM:
+        if math.hypot(float(x) - second_x, float(y) - second_y) <= MOTOR_PICK_RADIUS_PX:
             return "B"
         return None
 
@@ -2593,6 +3661,72 @@ class _AnimationView:
         except (TypeError, ValueError):
             return str(button).strip().lower() == "left"
 
+    @staticmethod
+    def _is_right_button(button: Any) -> bool:
+        """True when a matplotlib mouse button is the right one.
+
+        Parameters
+        ----------
+        button : Any
+            The button of the event.
+
+        Returns
+        -------
+        bool
+            True for the right mouse button.
+        """
+        try:
+            return int(button) == int(MouseButton.RIGHT)
+        except (TypeError, ValueError):
+            return str(button).strip().lower() == "right"
+
+    @staticmethod
+    def _is_middle_button(button: Any) -> bool:
+        """True when a matplotlib mouse button is the middle one.
+
+        Parameters
+        ----------
+        button : Any
+            The button of the event.
+
+        Returns
+        -------
+        bool
+            True for the middle mouse button.
+        """
+        try:
+            return int(button) == int(MouseButton.MIDDLE)
+        except (TypeError, ValueError):
+            return str(button).strip().lower() == "middle"
+
+    def disable_toolbar_pan(self) -> None:
+        """Turn the pan and the zoom mode of the toolbar off.
+
+        The two modes of the navigation toolbar grab the left mouse button,
+        which is the button the canvas uses to place a motor and to draw.
+        """
+        for action in self.toolbar.actions():
+            if action.text() in ("Pan", "Zoom") and action.isChecked():
+                action.setChecked(False)
+        if getattr(self.toolbar, "mode", ""):
+            self.toolbar.mode = ""
+
+    def set_dimension_card(self, rows: list[tuple[str, str, str]]) -> None:
+        """Draw or refresh the stationary dimension and robustness card.
+
+        Parameters
+        ----------
+        rows : list[tuple[str, str, str]]
+            The rows of the card: a label, a value, and a colour.
+        """
+        if not rows:
+            return
+        if self._card_artists:
+            update_dimension_card(self._card_artists, rows)
+        else:
+            self._card_artists = draw_dimension_card(self.axes, rows)
+        self.canvas.draw_idle()
+
     def on_scroll(self, event: Any) -> None:
         """Zoom about the cursor when the wheel turns over the axes.
 
@@ -2653,30 +3787,42 @@ class _AnimationView:
         event : Any
             The matplotlib button press event.
         """
-        if self._toolbar_is_active():
-            return
         button = getattr(event, "button", None)
-        if button is None or not self._is_left_button(button):
+        if button is None:
             return
         if event.inaxes is not self.axes:
             return
         if event.x is None or event.y is None:
             return
 
+        # The right and the middle button always pan the viewport, in every
+        # mode. That keeps the panning clear of the motor dragging.
+        if self._is_right_button(button) or self._is_middle_button(button):
+            self._pan_origin = (float(event.x), float(event.y))
+            self._pan_limits = (self.axes.get_xlim(), self.axes.get_ylim())
+            self.canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+
+        if not self._is_left_button(button):
+            return
+        if self._toolbar_is_active():
+            return
+
         point = self._clamped_point(event)
-        if self.mode == "motors":
-            which = self._pick_motor(point)
-            if which is not None:
-                self._drag_target = which
-                origin = self.mount.a if which == "A" else self.mount.b
-                self._drag_offset = point - origin
-                self._notify_motor(which, point - self._drag_offset)
-                self.canvas.draw_idle()
-                return
-        elif self.mode == "waypoints":
+        which = self._pick_motor(event)
+        if which is not None and self.mode in ("motors", "view"):
+            # A pivot can be grabbed directly, in the view mode as well.
+            self._drag_target = which
+            origin = self.mount.a if which == "A" else self.mount.b
+            self._drag_offset = point - origin
+            self._notify_motor(which, point - self._drag_offset)
+            self.canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self.canvas.draw_idle()
+            return
+        if self.mode == "waypoints":
             self._notify_point(point)
             return
-        elif self.mode == "freehand":
+        if self.mode == "freehand":
             self._stroke_active = True
             self._stroke_last = point
             self._notify_point(point)
@@ -2707,6 +3853,7 @@ class _AnimationView:
                 self._notify_point(point)
             return
         if self._pan_origin is None or self._pan_limits is None:
+            self._update_motor_hover(event)
             return
         inverse = self.axes.transData.inverted()
         x_start, y_start = inverse.transform(self._pan_origin)
@@ -2717,6 +3864,25 @@ class _AnimationView:
         self.axes.set_xlim(x_min + shift_x, x_max + shift_x)
         self.axes.set_ylim(y_min + shift_y, y_max + shift_y)
         self.axes.set_autoscale_on(False)
+        self.canvas.draw_idle()
+
+    def _update_motor_hover(self, event: Any) -> None:
+        """Show the halo of the pivot under the cursor.
+
+        Parameters
+        ----------
+        event : Any
+            The matplotlib motion event.
+        """
+        which = self._pick_motor(event)
+        if which is None or self.mount is None:
+            self.motor_halo.set_data([], [])
+            self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
+            self.canvas.draw_idle()
+            return
+        origin = self.mount.a if which == "A" else self.mount.b
+        self.motor_halo.set_data([float(origin[0])], [float(origin[1])])
+        self.canvas.setCursor(Qt.CursorShape.OpenHandCursor)
         self.canvas.draw_idle()
 
     def on_release(self, event: Any) -> None:
@@ -2734,6 +3900,7 @@ class _AnimationView:
             self._notify_stroke_finished()
         self._pan_origin = None
         self._pan_limits = None
+        self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
 
 
 # --------------------------------------------------------------------------

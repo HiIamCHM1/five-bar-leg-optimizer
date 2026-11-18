@@ -297,6 +297,31 @@ def sample_progress(report: PathEvalReport) -> np.ndarray:
     return progress
 
 
+def _is_report_like(candidate: Any) -> bool:
+    """True when an object carries the fields of an evaluation report.
+
+    The advanced engine of Task 06 produces its own report type, so the
+    exporter asks for the fields it needs instead of for one exact class.
+
+    Parameters
+    ----------
+    candidate : Any
+        The object to inspect.
+
+    Returns
+    -------
+    bool
+        True when the object looks like an evaluation report.
+    """
+    return (
+        candidate is not None
+        and hasattr(candidate, "n_samples")
+        and hasattr(candidate, "valid")
+        and hasattr(candidate, "q")
+        and hasattr(candidate, "p_target")
+    )
+
+
 def _as_report(result: Any) -> PathEvalReport:
     """Return the evaluation report carried by a result.
 
@@ -311,9 +336,9 @@ def _as_report(result: Any) -> PathEvalReport:
         The evaluation report.
     """
     report = getattr(result, "report", None)
-    if isinstance(report, PathEvalReport):
+    if _is_report_like(report):
         return report
-    if isinstance(result, PathEvalReport):
+    if _is_report_like(result):
         return result
     raise TypeError(
         f"expected an OptimizationResult or a PathEvalReport, got "
@@ -430,11 +455,78 @@ def _packaging_payload(
     return payload
 
 
+def _extended_payload(
+    extended_report: Any = None,
+    tolerance_report: Any = None,
+) -> dict[str, Any] | None:
+    """The advanced-leg section of the JSON payload.
+
+    Parameters
+    ----------
+    extended_report : ExtendedDualReport or None
+        The verdict of the advanced engine, when it was used.
+    tolerance_report : ToleranceReport or None
+        The fabrication-tolerance check, when one was run.
+
+    Returns
+    -------
+    dict[str, Any] or None
+        The section, or None when the advanced engine was not used.
+    """
+    if extended_report is None:
+        return None
+    report_a = extended_report.report_a
+    params = report_a.params
+    payload: dict[str, Any] = {
+        "design": {
+            "d_mm": float(params.d),
+            "a_l_mm": float(params.a_l),
+            "b_l_mm": float(params.b_l),
+            "a_r_mm": float(params.a_r),
+            "b_r_mm": float(params.b_r),
+            "toe_length_mm": float(params.toe_length_mm),
+            "toe_angle_deg": float(params.toe_angle_deg),
+            "b_eff_mm": float(params.b_eff),
+        },
+        "total_length_mm": float(extended_report.length),
+        "dual_path": extended_report.report_b is not None,
+        "paths": [
+            {
+                "name": str(report.path_name),
+                "feasible": bool(report.feasible),
+                "rejection_reasons": list(report.rejection_reasons),
+                "obs_mu1_min": float(report.obs_mu1_min),
+                "obs_mu2_min": float(report.obs_mu2_min),
+            }
+            for report in extended_report.reports
+        ],
+        "ground_guard": {
+            "enabled": bool(report_a.ground_guard_enabled),
+            "clearance_mm": float(report_a.ground_clearance_mm),
+            "violation_mm": float(extended_report.violations.get("ground", 0.0)),
+        },
+        "envelope_violation_mm": float(
+            extended_report.violations.get("envelope", 0.0)
+        ),
+    }
+    if tolerance_report is not None:
+        payload["tolerance"] = {
+            "tol_mm": float(tolerance_report.tol_mm),
+            "pass_count": int(tolerance_report.tol_pass_count),
+            "total_count": int(tolerance_report.tol_total_count),
+            "pass_ratio": float(tolerance_report.tol_pass_ratio),
+            "worst_margin": float(tolerance_report.tol_worst_margin),
+        }
+    return payload
+
+
 def result_to_dict(
     result: Any,
     box: PackagingBox | None = None,
     mount: MotorMount | None = None,
     packaged_report: PackagedReport | None = None,
+    extended_report: Any = None,
+    tolerance_report: Any = None,
 ) -> dict[str, Any]:
     """Build the JSON payload of an optimization result.
 
@@ -538,6 +630,11 @@ def result_to_dict(
     if packaging is not None:
         payload["packaging"] = packaging
 
+    extended = _extended_payload(extended_report, tolerance_report)
+    if extended is not None:
+        payload["extended"] = extended
+        payload["design"] = extended["design"]
+
     if optimization is not None:
         x = np.asarray(optimization.x, dtype=np.float64).reshape(-1)
         payload["design"] = {
@@ -593,6 +690,8 @@ def export_json(
     box: PackagingBox | None = None,
     mount: MotorMount | None = None,
     packaged_report: PackagedReport | None = None,
+    extended_report: Any = None,
+    tolerance_report: Any = None,
 ) -> Path:
     """Write an optimization result as standard JSON.
 
@@ -619,7 +718,12 @@ def export_json(
         The file that was written.
     """
     payload = result_to_dict(
-        result, box=box, mount=mount, packaged_report=packaged_report
+        result,
+        box=box,
+        mount=mount,
+        packaged_report=packaged_report,
+        extended_report=extended_report,
+        tolerance_report=tolerance_report,
     )
     file_path = Path(path)
     if file_path.parent != Path(""):
@@ -678,11 +782,21 @@ def export_csv(result: Any, path: str | Path) -> Path:
     mu1 = np.asarray(report.mu1, dtype=np.float64).reshape(-1)
     mu2 = np.asarray(report.mu2, dtype=np.float64).reshape(-1)
 
+    # The rigid toe extension adds two columns, so the toe tip of every
+    # sample travels with the motion.
+    raw_toe = getattr(report, "toe", None)
+    toe = (
+        np.asarray(raw_toe, dtype=np.float64).reshape(-1, 2)
+        if raw_toe is not None
+        else None
+    )
+    header = CSV_HEADER + (",toe_x_mm,toe_y_mm" if toe is not None else "")
+
     file_path = Path(path)
     if file_path.parent != Path(""):
         file_path.parent.mkdir(parents=True, exist_ok=True)
     with file_path.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(CSV_HEADER + "\n")
+        handle.write(header + "\n")
         for index in range(report.n_samples):
             cells = [
                 _csv_number(progress[index]),
@@ -693,6 +807,9 @@ def export_csv(result: Any, path: str | Path) -> Path:
                 _csv_number(mu1[index]),
                 _csv_number(mu2[index]),
             ]
+            if toe is not None:
+                cells.append(_csv_number(toe[index, 0]))
+                cells.append(_csv_number(toe[index, 1]))
             handle.write(",".join(cells) + "\n")
     return file_path
 
