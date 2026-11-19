@@ -1105,7 +1105,7 @@ def plot_extended_mechanism(
             linewidth=1.4,
             linestyle=":",
             zorder=0,
-            label="target path B",
+            label="Target path B",
         )
 
     knee_e, knee_f, foot, toe = _resolve_extended(params, q, foot_or_branch)

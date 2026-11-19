@@ -198,3 +198,64 @@ def test_diagnostics_do_not_call_show(monkeypatch, report) -> None:
     plot_penalties(report)
 
     assert calls == []
+
+
+# --------------------------------------------------------------------------
+# The legend of the extended mechanism
+# --------------------------------------------------------------------------
+
+
+def test_plot_extended_mechanism_legend_lists_every_bar_and_both_paths() -> None:
+    # The legend carries one entry per bar, with the live length of that
+    # bar, and it names both gaits.
+    import numpy as np
+
+    from five_bar.diagnostics import plot_extended_mechanism
+    from five_bar.extended import ExtendedLinkParams
+    from five_bar.types import TaskPath
+
+    params = ExtendedLinkParams(
+        d=120.0,
+        a_l=95.0,
+        b_l=70.0,
+        a_r=80.0,
+        b_r=85.0,
+        toe_length_mm=30.0,
+        toe_angle_deg=20.0,
+    )
+    walk = TaskPath(
+        points=np.array([[45.0, -115.0], [75.0, -115.0]]), name="Path A"
+    )
+    stair = TaskPath(
+        points=np.array([[45.0, -115.0], [45.0, -100.0], [60.0, -100.0]]),
+        name="Path B",
+    )
+
+    figure = plot_extended_mechanism(
+        params, np.array([-1.9, -2.2]), np.array([45.0, -115.0]), walk, stair
+    )
+    labels = [text.get_text() for text in figure.axes[0].get_legend().get_texts()]
+
+    for expected in (
+        "Target path A",
+        "Target path B",
+        "Ground chassis (d = 120.0 mm)",
+        "Left proximal (a_L = 95.0 mm)",
+        "Left distal (b_L = 70.0 mm)",
+        "Right proximal (a_R = 80.0 mm)",
+        "Right distal (b_R = 85.0 mm)",
+        "Motors A, B",
+        "Foot / Toe",
+    ):
+        assert expected in labels, labels
+
+    # The toe entry ends in the degree sign, so it is matched by its start.
+    assert any(
+        "Rigid toe (L_ext = 30.0 mm @ 20" in label for label in labels
+    ), labels
+
+    # The legend is pinned outside the axes, so it never covers the bars.
+    anchor = figure.axes[0].get_legend().get_bbox_to_anchor()
+    relative = anchor.transformed(figure.axes[0].transAxes.inverted())
+    assert relative.x0 == pytest.approx(1.02)
+    assert relative.y0 == pytest.approx(1.0)

@@ -8,6 +8,7 @@ canvas receives them from a real pointer.
 from __future__ import annotations
 
 import os
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -20,7 +21,8 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QScrollArea, QTabWidget  # noqa: E402
 
 from five_bar.app import LIVE_UPDATE_INTERVAL_MS, MainWindow  # noqa: E402
-from five_bar.packaging import PackagingBox  # noqa: E402
+from five_bar.extended import evaluate_extended_design  # noqa: E402
+from five_bar.packaging import PackagingBox, local_to_world  # noqa: E402
 
 #: The default packaging box of the application.
 BOX = PackagingBox(250.0, 250.0, 5.0)
@@ -498,3 +500,214 @@ def test_gui_tab_titles_show_a_plain_ampersand(window) -> None:
         assert "&&" in title
         assert title.replace("&&", "&").count("&") == 1
     assert window.robustness_group.title() == "Robustness && Gait"
+
+
+# --------------------------------------------------------------------------
+# The optimize button, end to end
+# --------------------------------------------------------------------------
+
+
+def _wait_for_search(qt_app, window, timeout: float = 180.0) -> None:
+    """Wait until the background search is over.
+
+    Parameters
+    ----------
+    qt_app : QApplication
+        The application, whose events are processed while waiting.
+    window : MainWindow
+        The window that runs the search.
+    timeout : float
+        The number of seconds to wait at most.
+    """
+    deadline = time.monotonic() + timeout
+    while window._thread is not None and time.monotonic() < deadline:
+        qt_app.processEvents()
+        time.sleep(0.01)
+    qt_app.processEvents()
+    assert window._thread is None, "the search did not finish in time"
+
+
+@pytest.mark.gui
+def test_gui_optimize_button_runs_the_extended_search_end_to_end(
+    qt_app, window
+) -> None:
+    # The whole advanced workflow, driven through the Optimize button:
+    # packaging mode, the knee ground-strike guard with a 4 mm clearance,
+    # the second gait, and the robustness goal.
+    window.packaging_check.setChecked(True)
+    window.ground_guard_check.setChecked(True)
+    window.ground_clearance_spin.setValue(4.0)
+    window.secondary_path_check.setChecked(True)
+    window.objective_combo.setCurrentIndex(2)  # Maximize Robustness
+    window.seeds_spin.setValue(1)
+    window.max_iter_spin.setValue(20)
+    window.population_spin.setValue(10)
+
+    window.optimize_button.click()
+    _wait_for_search(qt_app, window)
+
+    status = window.optimize_status.text()
+    assert "failed" not in status.lower(), status
+    assert "error" not in status.lower(), status
+    assert "done:" in status, status
+
+    # The verdict of the search is feasible and the guard was satisfied.
+    report = window._extended_report
+    assert report is not None
+    assert report.feasible is True, report.rejection_reasons
+    assert report.violations["ground"] == pytest.approx(0.0)
+    assert report.violations["envelope"] == pytest.approx(0.0)
+    assert report.report_b is not None
+
+    # The winning dimensions are written back into the inputs.
+    params = window.current_extended_params()
+    assert params.a_l == pytest.approx(window.a_l_spin.value())
+    assert params.b_l == pytest.approx(window.b_l_spin.value())
+    assert params.a_r == pytest.approx(window.a_r_spin.value())
+    assert params.b_r == pytest.approx(window.b_r_spin.value())
+
+    # And the design in the inputs really keeps the knees above the foot,
+    # on both gaits.
+    checked = evaluate_extended_design(
+        params,
+        window.current_path(),
+        window.current_config(),
+        secondary_path=window.current_secondary_path(),
+        box=window.current_box(),
+        mount=window.current_mount(),
+        ground_guard_enabled=True,
+        ground_clearance_mm=4.0,
+    )
+    assert checked.feasible is True, checked.rejection_reasons
+    assert checked.violations["ground"] == pytest.approx(0.0)
+
+    mount = window.current_mount()
+    for single in checked.reports:
+        valid = np.asarray(single.valid, dtype=bool)
+        assert valid.any()
+        knee_e = local_to_world(single.knee_e[valid], mount)
+        knee_f = local_to_world(single.knee_f[valid], mount)
+        foot = local_to_world(single.p[valid], mount)
+        toe = local_to_world(single.toe[valid], mount)
+        # The ground contact is the lowest point of the end effector.
+        reference = np.minimum(foot[:, 1], toe[:, 1])
+        assert np.all(knee_e[:, 1] >= reference + 4.0), single.path_name
+        assert np.all(knee_f[:, 1] >= reference + 4.0), single.path_name
+
+    # The plots and the animation follow the new design.
+    assert window._analysis_params is not None
+    assert window._frames, "the animation was not loaded"
+
+
+@pytest.mark.gui
+def test_gui_optimize_covers_every_toggle_combination(window) -> None:
+    # Every combination of the toggles has to reach one of the three search
+    # engines without an undefined name and without a wrong argument.
+    window.seeds_spin.setValue(1)
+    window.max_iter_spin.setValue(1)
+    window.population_spin.setValue(3)
+
+    combos = 0
+    for packaging in (False, True):
+        for asymmetric in (False, True):
+            for toe in (False, True):
+                for guard in (False, True):
+                    for secondary in (False, True):
+                        window.packaging_check.setChecked(packaging)
+                        window.asymmetric_check.setChecked(asymmetric)
+                        window.toe_length_spin.setValue(30.0 if toe else 0.0)
+                        window.ground_guard_check.setChecked(guard)
+                        window.secondary_path_check.setChecked(secondary)
+
+                        results: list[object] = []
+                        errors: list[str] = []
+                        worker = window.build_optimize_worker()
+                        worker.finished.connect(results.append)
+                        worker.failed.connect(errors.append)
+                        worker.run()
+
+                        assert not errors, (
+                            f"packaging={packaging} asymmetric={asymmetric} "
+                            f"toe={toe} guard={guard} secondary={secondary}: "
+                            f"{errors}"
+                        )
+                        assert results, "the search produced no result at all"
+                        combos += 1
+
+    # The three optimisation goals as well.
+    for index, mode in enumerate(("size", "balanced", "robust")):
+        window.objective_combo.setCurrentIndex(index)
+        assert window.objective_combo.currentData() == mode
+        results = []
+        errors = []
+        worker = window.build_optimize_worker()
+        worker.finished.connect(results.append)
+        worker.failed.connect(errors.append)
+        worker.run()
+        assert not errors, f"{mode}: {errors}"
+        assert results
+
+    assert combos == 32
+
+
+@pytest.mark.gui
+def test_gui_legend_lists_the_secondary_path(window) -> None:
+    # The second gait joins the legend of the canvas as soon as it is
+    # enabled.
+    window.analyze_button.click()
+    view = window.animation_view
+
+    texts = [text.get_text() for text in view.axes.get_legend().get_texts()]
+    assert "Target path A" in texts, texts
+    assert "Target path B" not in texts, texts
+
+    window.secondary_path_check.setChecked(True)
+    window.analyze_button.click()
+
+    texts = [text.get_text() for text in view.axes.get_legend().get_texts()]
+    assert "Target path A" in texts, texts
+    assert "Target path B" in texts, texts
+
+    # The second gait is drawn in its own colour, and it is really drawn.
+    assert view.secondary_target_line.get_label() == "Target path B"
+    drawn = np.asarray(view.secondary_target_line.get_xydata())
+    assert drawn.shape[0] > 1
+
+
+def test_package_has_no_undefined_names() -> None:
+    # A missing import breaks a code path only when that path runs, so the
+    # whole package is checked here instead.
+    import builtins
+    import pathlib
+    import symtable
+
+    import five_bar
+
+    package = pathlib.Path(five_bar.__file__).resolve().parent
+    sources = sorted(package.glob("*.py"))
+    sources += sorted((package.parent.parent / "tests").glob("*.py"))
+    known = set(dir(builtins))
+
+    def walk(table, top, path, problems):
+        for symbol in table.get_symbols():
+            name = symbol.get_name()
+            if not symbol.is_referenced():
+                continue
+            if symbol.is_assigned() or symbol.is_parameter() or symbol.is_imported():
+                continue
+            if symbol.is_local() or symbol.is_free():
+                continue
+            if name in top or name in known:
+                continue
+            problems.append(f"{path}: {name!r} is used but never defined")
+        for child in table.get_children():
+            walk(child, top, f"{path}.{child.get_name()}", problems)
+
+    problems: list[str] = []
+    for source in sources:
+        text = source.read_text(encoding="utf-8")
+        table = symtable.symtable(text, str(source), "exec")
+        top = {symbol.get_name() for symbol in table.get_symbols()}
+        walk(table, top, source.name, problems)
+
+    assert not problems, problems

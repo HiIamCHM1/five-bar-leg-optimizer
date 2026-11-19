@@ -79,6 +79,7 @@ from .extended import (
     ExtendedOptimizationResult,
     check_tolerance_robustness,
     evaluate_extended_design,
+    optimize_extended_design,
 )
 from .evaluator import evaluate_design
 from .io import export_csv, export_json, load_path, sample_paths
@@ -616,6 +617,7 @@ class OptimizeWorker(QObject):
         symmetric: bool = True,
         ground_guard_enabled: bool = False,
         ground_clearance_mm: float = 0.0,
+        baseline_extended: ExtendedLinkParams | None = None,
     ) -> None:
         super().__init__()
         self._path = path
@@ -633,6 +635,7 @@ class OptimizeWorker(QObject):
         self._symmetric = bool(symmetric)
         self._ground_guard_enabled = bool(ground_guard_enabled)
         self._ground_clearance_mm = float(ground_clearance_mm)
+        self._baseline_extended = baseline_extended
 
     @Slot()
     def run(self) -> None:
@@ -652,6 +655,7 @@ class OptimizeWorker(QObject):
                     seeds=self._seeds,
                     max_iterations=self._max_iterations,
                     population_size=self._population_size,
+                    baseline=self._baseline_extended,
                     check_tolerance=True,
                 )
             elif self._box is not None and self._mount is not None:
@@ -1821,10 +1825,18 @@ class MainWindow(QMainWindow):
                 + f" | path B: {dual.report_b.path_name}"
             )
 
-    def optimize(self) -> None:
-        """Start the search in the background thread."""
-        if self._thread is not None:
-            return
+    def build_optimize_worker(self) -> OptimizeWorker:
+        """Build the worker that carries out the search.
+
+        The worker is built from the state of the window, so the wiring of
+        the search lives in one place. Every combination of the toggles
+        ends up in exactly one of the three search engines.
+
+        Returns
+        -------
+        OptimizeWorker
+            The worker, ready to be moved into a thread.
+        """
         path = self.current_path()
         config = self.current_config()
         baseline = self.current_baseline_params()
@@ -1834,6 +1846,20 @@ class MainWindow(QMainWindow):
         if self.packaging_check.isChecked():
             box = self.current_box()
             mount = self.current_mount()
+
+        # The advanced engine works on the extended design, so the baseline
+        # has to be handed over in the same shape.
+        baseline_extended = None
+        if self.uses_extended_engine():
+            baseline_extended = ExtendedLinkParams(
+                d=baseline.d,
+                a_l=baseline.a,
+                b_l=baseline.b,
+                a_r=baseline.a,
+                b_r=baseline.b,
+                toe_length_mm=float(self.toe_length_spin.value()),
+                toe_angle_deg=float(self.toe_angle_spin.value()),
+            )
 
         worker = OptimizeWorker(
             path,
@@ -1851,7 +1877,15 @@ class MainWindow(QMainWindow):
             symmetric=not bool(self.asymmetric_check.isChecked()),
             ground_guard_enabled=bool(self.ground_guard_check.isChecked()),
             ground_clearance_mm=float(self.ground_clearance_spin.value()),
+            baseline_extended=baseline_extended,
         )
+        return worker
+
+    def optimize(self) -> None:
+        """Start the search in the background thread."""
+        if self._thread is not None:
+            return
+        worker = self.build_optimize_worker()
         thread = QThread(self)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -3359,6 +3393,8 @@ class _AnimationView:
         else:
             self.secondary_target_line.set_data([], [])
             self.secondary_target_line.set_label("_nolegend_")
+        # The legend carries the path entries, so it is built again here.
+        refresh_legend(self.axes)
         self.fit_view()
         return self.envelope
 
