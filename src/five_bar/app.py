@@ -40,7 +40,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QPushButton,
     QScrollArea,
@@ -657,6 +656,7 @@ class OptimizeWorker(QObject):
                     population_size=self._population_size,
                     baseline=self._baseline_extended,
                     check_tolerance=True,
+                    allow_slide_b=self._allow_slide_b,
                 )
             elif self._box is not None and self._mount is not None:
                 result = optimize_packaged_design(
@@ -721,6 +721,120 @@ def _spin(
     box.setSingleStep(step)
     box.setValue(value)
     return box
+
+
+def _shrinkable(widget: QWidget, minimum_width: int = 0) -> QWidget:
+    """Let a widget shrink inside the narrow sidebar column.
+
+    The widget keeps an explicit minimum width, so a spin box still shows
+    its up and down arrows and a button still shows its text, but it no
+    longer stretches the form it lives in. Without this, the longest text
+    of a single row pushed the inner form wider than the viewport of the
+    scroll area, and the right edge of the controls was sliced off.
+
+    Parameters
+    ----------
+    widget : QWidget
+        The widget to shrink.
+    minimum_width : int
+        The width the widget never goes below, in px.
+
+    Returns
+    -------
+    QWidget
+        The same widget, ready for a narrow column.
+    """
+    widget.setMinimumWidth(int(minimum_width))
+    policy = widget.sizePolicy()
+    policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+    widget.setSizePolicy(policy)
+    return widget
+
+
+def _wrapped_label(text: str = "", *, bold: bool = False) -> QLabel:
+    """Build a label that wraps its text instead of stretching the form.
+
+    Parameters
+    ----------
+    text : str
+        The text of the label.
+    bold : bool
+        True for a bold header.
+
+    Returns
+    -------
+    QLabel
+        The new label.
+    """
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setAlignment(
+        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+    )
+    if bold:
+        font = label.font()
+        font.setBold(True)
+        label.setFont(font)
+    return _shrinkable(label, 0)
+
+
+def _compact_combo(combo: QComboBox, characters: int = 16) -> QComboBox:
+    """Keep a combo box inside the narrow sidebar column.
+
+    The closed box shows a shortened caption, while the drop-down still
+    lists every entry with its full text.
+
+    Parameters
+    ----------
+    combo : QComboBox
+        The combo box to shrink.
+    characters : int
+        The number of characters the closed box keeps room for.
+
+    Returns
+    -------
+    QComboBox
+        The same combo box, ready for a narrow column.
+    """
+    combo.setSizeAdjustPolicy(
+        QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+    )
+    combo.setMinimumContentsLength(int(characters))
+    return _shrinkable(combo, combo.sizeHint().width())
+
+
+def _sidebar_form(group: QWidget) -> QFormLayout:
+    """Build the form layout of a sidebar group.
+
+    The layout wraps a long label onto its own line instead of pushing the
+    field to the right, and the fields may shrink, so the group never asks
+    for more width than the scroll area can show.
+
+    Parameters
+    ----------
+    group : QWidget
+        The group the layout belongs to.
+
+    Returns
+    -------
+    QFormLayout
+        The new layout.
+    """
+    layout = QFormLayout(group)
+    # Every field goes onto its own line, so a long label and a long value
+    # can never push a control out of the column.
+    layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+    layout.setLabelAlignment(
+        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+    )
+    layout.setFieldGrowthPolicy(
+        QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+    )
+    layout.setHorizontalSpacing(6)
+    layout.setVerticalSpacing(4)
+    # A tight frame keeps the group inside the narrow column.
+    layout.setContentsMargins(6, 6, 6, 6)
+    return layout
 
 
 class MainWindow(QMainWindow):
@@ -800,7 +914,7 @@ class MainWindow(QMainWindow):
     def _build_task_panel(self) -> None:
         """Build the task panel: example picker, import, open/closed toggle."""
         group = QGroupBox("Task path")
-        layout = QFormLayout(group)
+        layout = _sidebar_form(group)
 
         self.path_combo = QComboBox()
         for path in sample_paths():
@@ -813,15 +927,21 @@ class MainWindow(QMainWindow):
         self.closed_check = QCheckBox("Closed path")
         self.closed_check.toggled.connect(self._on_closed_toggled)
 
+        # The controls shrink with the column, but never below their own
+        # caption, so the scroll area can never cut them off.
+        _compact_combo(self.path_combo)
+        _shrinkable(self.import_button, self.import_button.sizeHint().width())
+        _shrinkable(self.closed_check, self.closed_check.sizeHint().width())
+
         layout.addRow("built-in example", self.path_combo)
-        layout.addRow("CSV file", self.import_button)
-        layout.addRow("path type", self.closed_check)
+        layout.addRow(self.import_button)
+        layout.addRow(self.closed_check)
         self.task_group = group
 
     def _build_packaging_panel(self) -> None:
         """Build the packaging panel: the box, the clearance, and the motors."""
         group = QGroupBox("Packaging box")
-        layout = QFormLayout(group)
+        layout = _sidebar_form(group)
 
         self.packaging_check = QCheckBox("Packaging mode")
         self.packaging_check.toggled.connect(self._on_packaging_toggled)
@@ -837,10 +957,13 @@ class MainWindow(QMainWindow):
 
         self.keep_horizontal_check = QCheckBox("Keep A-B horizontal")
         self.keep_horizontal_check.toggled.connect(self._on_keep_horizontal_toggled)
-        self.slide_b_check = QCheckBox("Allow optimizer to slide B along A-B axis")
+        self.slide_b_check = QCheckBox("Slide motor B")
+        self.slide_b_check.setToolTip(
+            "Let the optimizer slide motor B along the A-B axis while it searches."
+        )
         self.slide_b_check.toggled.connect(self._on_slide_b_toggled)
 
-        self.grid_label = QLabel(self.current_box().grid_label)
+        self.grid_label = _wrapped_label(self.current_box().grid_label)
 
         for spin in (
             self.box_width_spin,
@@ -853,6 +976,25 @@ class MainWindow(QMainWindow):
         ):
             spin.valueChanged.connect(self._on_packaging_field_changed)
 
+        # Every control keeps a minimum width, so the arrows of a spin box
+        # and the caption of a check box stay inside the column.
+        for spin in (
+            self.box_width_spin,
+            self.box_height_spin,
+            self.clearance_spin,
+            self.motor_a_x_spin,
+            self.motor_a_y_spin,
+            self.motor_b_x_spin,
+            self.motor_b_y_spin,
+        ):
+            _shrinkable(spin, spin.sizeHint().width() + 12)
+        for check in (
+            self.packaging_check,
+            self.keep_horizontal_check,
+            self.slide_b_check,
+        ):
+            _shrinkable(check, check.sizeHint().width())
+
         layout.addRow(self.packaging_check)
         layout.addRow("box width [mm]", self.box_width_spin)
         layout.addRow("box height [mm]", self.box_height_spin)
@@ -863,13 +1005,15 @@ class MainWindow(QMainWindow):
         layout.addRow("motor B y [mm]", self.motor_b_y_spin)
         layout.addRow(self.keep_horizontal_check)
         layout.addRow(self.slide_b_check)
-        layout.addRow("grid", self.grid_label)
+        # The grid note spans the whole column and wraps, so it never
+        # stretches the form.
+        layout.addRow(self.grid_label)
         self.packaging_group = group
 
     def _build_canvas_panel(self) -> None:
         """Build the canvas editor panel: the mode, the tools, and the smoothing."""
         group = QGroupBox("Canvas editor")
-        layout = QFormLayout(group)
+        layout = _sidebar_form(group)
 
         self.canvas_mode_combo = QComboBox()
         for label, mode in (
@@ -903,7 +1047,14 @@ class MainWindow(QMainWindow):
         self.target_path_combo.addItem("Target path: B (Stair)", "B")
         self.target_path_combo.currentIndexChanged.connect(self._on_target_path_changed)
 
-        self.path_info_label = QLabel("no drawn path")
+        self.path_info_label = _wrapped_label("no drawn path")
+
+        _compact_combo(self.canvas_mode_combo)
+        _compact_combo(self.target_path_combo)
+        _shrinkable(self.undo_point_button, self.undo_point_button.sizeHint().width())
+        _shrinkable(self.clear_path_button, self.clear_path_button.sizeHint().width())
+        _shrinkable(self.smoothing_slider, 90)
+        _shrinkable(self.smoothing_spin, self.smoothing_spin.sizeHint().width() + 6)
 
         layout.addRow("mode", self.canvas_mode_combo)
         layout.addRow("target path", self.target_path_combo)
@@ -911,13 +1062,14 @@ class MainWindow(QMainWindow):
         layout.addRow(self.clear_path_button)
         layout.addRow("smoothing", self.smoothing_slider)
         layout.addRow("smoothing level", self.smoothing_spin)
-        layout.addRow("drawn path", self.path_info_label)
+        # The note about the drawn path spans the whole column and wraps.
+        layout.addRow(self.path_info_label)
         self.canvas_group = group
 
     def _build_design_panel(self) -> None:
         """Build the design panel: links, mode, limits, thresholds, spacing."""
         group = QGroupBox("Design")
-        layout = QFormLayout(group)
+        layout = _sidebar_form(group)
 
         self.d_spin = _spin(1.0, 2000.0, 120.0)
         self.a_spin = _spin(1.0, 2000.0, 90.0)
@@ -952,6 +1104,20 @@ class MainWindow(QMainWindow):
             spin.valueChanged.connect(self._on_advanced_field_changed)
         self.mode_combo.currentIndexChanged.connect(self._on_advanced_field_changed)
 
+        for spin in (
+            self.d_spin,
+            self.a_spin,
+            self.b_spin,
+            self.joint_low_spin,
+            self.joint_high_spin,
+            self.mu1_spin,
+            self.mu2_spin,
+            self.spacing_spin,
+        ):
+            _shrinkable(spin, spin.sizeHint().width() + 12)
+        _compact_combo(self.mode_combo)
+        _shrinkable(self.joint_limits_check, self.joint_limits_check.sizeHint().width())
+
         layout.addRow("d [mm]", self.d_spin)
         layout.addRow("a [mm]", self.a_spin)
         layout.addRow("b [mm]", self.b_spin)
@@ -967,7 +1133,7 @@ class MainWindow(QMainWindow):
     def _build_advanced_panel(self) -> None:
         """Build the advanced leg panel: the asymmetric links and the toe."""
         group = QGroupBox("Advanced leg")
-        layout = QFormLayout(group)
+        layout = _sidebar_form(group)
 
         self.asymmetric_check = QCheckBox("Asymmetric links")
         self.asymmetric_check.toggled.connect(self._on_asymmetric_toggled)
@@ -990,6 +1156,17 @@ class MainWindow(QMainWindow):
         ):
             spin.valueChanged.connect(self._on_advanced_field_changed)
 
+        for spin in (
+            self.a_l_spin,
+            self.b_l_spin,
+            self.a_r_spin,
+            self.b_r_spin,
+            self.toe_length_spin,
+            self.toe_angle_spin,
+        ):
+            _shrinkable(spin, spin.sizeHint().width() + 12)
+        _shrinkable(self.asymmetric_check, self.asymmetric_check.sizeHint().width())
+
         layout.addRow(self.asymmetric_check)
         layout.addRow("a_L [mm]", self.a_l_spin)
         layout.addRow("b_L [mm]", self.b_l_spin)
@@ -1002,7 +1179,7 @@ class MainWindow(QMainWindow):
     def _build_robustness_panel(self) -> None:
         """Build the robustness panel: the ground guard, path B, and the goal."""
         group = QGroupBox("Robustness && Gait")
-        layout = QFormLayout(group)
+        layout = _sidebar_form(group)
 
         self.ground_guard_check = QCheckBox("Knee ground-strike guard")
         self.ground_guard_check.toggled.connect(self._on_robustness_toggled)
@@ -1010,7 +1187,10 @@ class MainWindow(QMainWindow):
         self.ground_clearance_spin = _spin(0.0, 200.0, 0.0, decimals=2, step=1.0)
         self.ground_clearance_spin.valueChanged.connect(self._on_advanced_field_changed)
 
-        self.secondary_path_check = QCheckBox("Enable secondary path B (Stair)")
+        self.secondary_path_check = QCheckBox("Enable path B (Stair)")
+        self.secondary_path_check.setToolTip(
+            "Check the design against the second gait as well."
+        )
         self.secondary_path_check.toggled.connect(self._on_robustness_toggled)
 
         self.objective_combo = QComboBox()
@@ -1022,18 +1202,34 @@ class MainWindow(QMainWindow):
             self.objective_combo.addItem(label, value)
         self.objective_combo.currentIndexChanged.connect(self._on_objective_changed)
 
-        self.tolerance_label = QLabel("tolerance: not checked yet")
-        self.tolerance_label.setWordWrap(True)
+        # The robustness readout is a stacked block: a compact header and a
+        # wrapped value below it. A single line would stretch the form and
+        # push the controls out of the scroll area.
+        self.robustness_header = _wrapped_label("robustness", bold=True)
+        self.tolerance_label = _wrapped_label("tolerance: not checked yet")
 
         self.tolerance_button = QPushButton("Check fabrication tolerance")
         self.tolerance_button.clicked.connect(self._on_tolerance_clicked)
+
+        _shrinkable(self.ground_guard_check, self.ground_guard_check.sizeHint().width())
+        _shrinkable(
+            self.ground_clearance_spin,
+            self.ground_clearance_spin.sizeHint().width() + 12,
+        )
+        _shrinkable(
+            self.secondary_path_check,
+            self.secondary_path_check.sizeHint().width(),
+        )
+        _compact_combo(self.objective_combo)
+        _shrinkable(self.tolerance_button, self.tolerance_button.sizeHint().width())
 
         layout.addRow(self.ground_guard_check)
         layout.addRow("ground clearance [mm]", self.ground_clearance_spin)
         layout.addRow(self.secondary_path_check)
         layout.addRow("optimization goal", self.objective_combo)
         layout.addRow(self.tolerance_button)
-        layout.addRow("robustness", self.tolerance_label)
+        layout.addRow(self.robustness_header)
+        layout.addRow(self.tolerance_label)
         self.robustness_group = group
 
     def _build_sidebar(self) -> None:
@@ -1130,7 +1326,7 @@ class MainWindow(QMainWindow):
     def _build_bounds_panel(self) -> None:
         """Build the bounds panel: the editable search bounds of d, a, and b."""
         group = QGroupBox("Bounds")
-        layout = QFormLayout(group)
+        layout = _sidebar_form(group)
 
         self.d_min_spin = _spin(1.0, 2000.0, 60.0)
         self.d_max_spin = _spin(1.0, 2000.0, 260.0)
@@ -1138,6 +1334,16 @@ class MainWindow(QMainWindow):
         self.a_max_spin = _spin(1.0, 2000.0, 200.0)
         self.b_min_spin = _spin(1.0, 2000.0, 20.0)
         self.b_max_spin = _spin(1.0, 2000.0, 120.0)
+
+        for spin in (
+            self.d_min_spin,
+            self.d_max_spin,
+            self.a_min_spin,
+            self.a_max_spin,
+            self.b_min_spin,
+            self.b_max_spin,
+        ):
+            _shrinkable(spin, spin.sizeHint().width() + 12)
 
         layout.addRow("d lower [mm]", self.d_min_spin)
         layout.addRow("d upper [mm]", self.d_max_spin)
@@ -1150,7 +1356,7 @@ class MainWindow(QMainWindow):
     def _build_optimization_panel(self) -> None:
         """Build the optimization panel: the budget, the buttons, the baseline."""
         group = QGroupBox("Optimization")
-        layout = QFormLayout(group)
+        layout = _sidebar_form(group)
 
         self.seeds_spin = QSpinBox()
         self.seeds_spin.setRange(1, 64)
@@ -1173,7 +1379,27 @@ class MainWindow(QMainWindow):
         self.compare_button = QPushButton("Compare with baseline")
         self.compare_button.clicked.connect(self._on_compare_clicked)
 
-        self.optimize_status = QLabel("idle")
+        # The status of the search is a stacked block as well: a compact
+        # header and a wrapped value that carries the verdict on its first
+        # line and the numbers on its second one.
+        self.optimize_status_header = _wrapped_label("status", bold=True)
+        self.optimize_status = _wrapped_label("idle")
+
+        for spin in (
+            self.seeds_spin,
+            self.max_iter_spin,
+            self.population_spin,
+            self.baseline_d_spin,
+            self.baseline_a_spin,
+            self.baseline_b_spin,
+        ):
+            _shrinkable(spin, spin.sizeHint().width() + 12)
+        for button in (
+            self.analyze_button,
+            self.optimize_button,
+            self.compare_button,
+        ):
+            _shrinkable(button, button.sizeHint().width())
 
         layout.addRow("seeds", self.seeds_spin)
         layout.addRow("generations", self.max_iter_spin)
@@ -1184,24 +1410,35 @@ class MainWindow(QMainWindow):
         layout.addRow(self.analyze_button)
         layout.addRow(self.optimize_button)
         layout.addRow(self.compare_button)
-        layout.addRow("status", self.optimize_status)
+        layout.addRow(self.optimize_status_header)
+        layout.addRow(self.optimize_status)
         self.optimization_group = group
 
     def _build_export_panel(self) -> None:
         """Build the export panel: the export buttons and the last written path."""
         group = QGroupBox("Export")
-        layout = QFormLayout(group)
+        layout = _sidebar_form(group)
 
         self.export_json_button = QPushButton("Export JSON")
         self.export_json_button.clicked.connect(self._on_export_json_clicked)
         self.export_csv_button = QPushButton("Export CSV")
         self.export_csv_button.clicked.connect(self._on_export_csv_clicked)
-        self.export_path_edit = QLineEdit()
-        self.export_path_edit.setReadOnly(True)
+
+        # The path of the last export is a stacked block: a compact header
+        # and a wrapped value below it. A single line would stretch the
+        # form and push the buttons out of the scroll area.
+        self.export_path_header = _wrapped_label("last written", bold=True)
+        self.export_path_label = _wrapped_label("nothing written yet")
+        #: The old name of the label, kept so the path can still be read.
+        self.export_path_edit = self.export_path_label
+
+        _shrinkable(self.export_json_button, self.export_json_button.sizeHint().width())
+        _shrinkable(self.export_csv_button, self.export_csv_button.sizeHint().width())
 
         layout.addRow(self.export_json_button)
         layout.addRow(self.export_csv_button)
-        layout.addRow("last written", self.export_path_edit)
+        layout.addRow(self.export_path_header)
+        layout.addRow(self.export_path_label)
         self.export_group = group
 
     def _build_plot_area(self) -> None:
@@ -1718,7 +1955,14 @@ class MainWindow(QMainWindow):
         if self.packaging_check.isChecked():
             box = self.current_box()
             mount = self.current_mount()
-            packaged = evaluate_packaged_design(params, path, config, box, mount)
+            packaged = evaluate_packaged_design(
+                params,
+                path,
+                config,
+                box,
+                mount,
+                allow_slide_b=bool(self.slide_b_check.isChecked()),
+            )
             report = packaged.report
             if report is None:
                 raise ValueError("the packaged evaluation produced no report")
@@ -1770,6 +2014,7 @@ class MainWindow(QMainWindow):
             mount=mount,
             ground_guard_enabled=bool(self.ground_guard_check.isChecked()),
             ground_clearance_mm=float(self.ground_clearance_spin.value()),
+            allow_slide_b=bool(self.slide_b_check.isChecked()),
         )
         self._extended_report = dual
         self._analysis = dual.report_a
@@ -2140,7 +2385,14 @@ class MainWindow(QMainWindow):
                 f"packaging failed: {type(exc).__name__}: {exc}"
             )
             return
-        packaged = evaluate_packaged_design(params, path, config, box, mount)
+        packaged = evaluate_packaged_design(
+            params,
+            path,
+            config,
+            box,
+            mount,
+            allow_slide_b=bool(self.slide_b_check.isChecked()),
+        )
         self._packaged_report = packaged
         self._out_of_box = packaged.out_of_box
         self._show_packaged_report(packaged)
@@ -2856,6 +3108,31 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001 - the GUI reports any failure
             self.status_label.setText(f"analysis failed: {type(exc).__name__}: {exc}")
 
+    def _set_optimize_status(self, result: Any) -> None:
+        """Write the two short lines of the optimization status.
+
+        The first line carries the verdict of the search, the second one the
+        numbers of the run. Two short lines wrap inside the narrow column,
+        while a single long line would stretch the whole form.
+
+        Parameters
+        ----------
+        result : Any
+            The finished search.
+        """
+        headline = "done: Feasible (verified)"
+        if not bool(getattr(result, "found_feasible", False)):
+            report = getattr(result, "report", None)
+            reasons = tuple(getattr(report, "rejection_reasons", ()) or ())
+            headline = "Infeasible: " + ", ".join(reasons) if reasons else "Infeasible"
+        elif not bool(getattr(result, "verified_feasible", False)):
+            headline = "done: Feasible (not verified)"
+        self.optimize_status.setText(
+            f"{headline}\n"
+            f"Objective: {float(result.objective):.1f} mm | "
+            f"{int(result.n_evaluations)} evals in {float(result.runtime_s):.2f} s"
+        )
+
     def _on_optimize_clicked(self) -> None:
         """Start the background search."""
         try:
@@ -2893,12 +3170,7 @@ class MainWindow(QMainWindow):
             except ValueError:
                 config = EvalConfig()
             self._refresh_plots(result.report, params, config)
-        self.optimize_status.setText(
-            f"done: objective {result.objective:.3f} mm, "
-            f"found feasible = {result.found_feasible}, "
-            f"verified = {result.verified_feasible}, "
-            f"{result.n_evaluations} evaluations in {result.runtime_s:.2f} s"
-        )
+        self._set_optimize_status(result)
 
     def _on_packaged_optimize_finished(self, result: PackagedOptimizationResult) -> None:
         """Take the result of a packaging-aware search.
@@ -2932,12 +3204,7 @@ class MainWindow(QMainWindow):
             except ValueError:
                 config = EvalConfig()
             self._refresh_plots(result.report.report, params, config)
-        self.optimize_status.setText(
-            f"done: objective {result.objective:.3f} mm, "
-            f"found feasible = {result.found_feasible}, "
-            f"verified = {result.verified_feasible}, "
-            f"{result.n_evaluations} evaluations in {result.runtime_s:.2f} s"
-        )
+        self._set_optimize_status(result)
 
     def _on_extended_optimize_finished(self, result: Any) -> None:
         """Take the result of an advanced search.
@@ -2969,12 +3236,7 @@ class MainWindow(QMainWindow):
         except ValueError:
             config = EvalConfig()
         self._refresh_plots(result.report.report_a, params, config)
-        self.optimize_status.setText(
-            f"done: objective {result.objective:.3f} mm, "
-            f"found feasible = {result.found_feasible}, "
-            f"verified = {result.verified_feasible}, "
-            f"{result.n_evaluations} evaluations in {result.runtime_s:.2f} s"
-        )
+        self._set_optimize_status(result)
 
     def _on_tolerance_clicked(self) -> None:
         """Check the current design against the fabrication tolerance."""
@@ -2995,6 +3257,7 @@ class MainWindow(QMainWindow):
                 mount=mount,
                 ground_guard_enabled=bool(self.ground_guard_check.isChecked()),
                 ground_clearance_mm=float(self.ground_clearance_spin.value()),
+                allow_slide_b=bool(self.slide_b_check.isChecked()),
             )
         except Exception as exc:  # noqa: BLE001 - the GUI reports any failure
             self.tolerance_label.setText(f"tolerance check failed: {exc}")

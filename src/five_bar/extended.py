@@ -54,6 +54,7 @@ from .packaging import (
     MotorMount,
     PackagingBox,
     local_to_world,
+    spacing_is_pinned,
     world_to_local,
 )
 from .types import VIOLATION_KEYS, EvalConfig, TaskPath
@@ -976,6 +977,7 @@ def _evaluate_one(
     mount: MotorMount | None,
     ground_guard_enabled: bool,
     ground_clearance_mm: float,
+    check_spacing_bounds: bool = True,
 ) -> ExtendedReport:
     """Score one extended design along one path.
 
@@ -997,6 +999,10 @@ def _evaluate_one(
         True to run the knee ground-strike guard.
     ground_clearance_mm : float
         The clearance the guard demands, in mm.
+    check_spacing_bounds : bool
+        True to check the chassis spacing against the configured d_bounds.
+        False when the spacing is pinned by the motor placement, because a
+        distance the user chose by hand must not be refused.
 
     Returns
     -------
@@ -1010,21 +1016,39 @@ def _evaluate_one(
     violations: dict[str, float] = {name: 0.0 for name in EXTENDED_VIOLATION_KEYS}
 
     # The bounds of the extended design. The core bounds describe the
-    # symmetric case, so they are applied to both chains.
-    bounds = np.array(
-        [
-            config.d_bounds,
-            config.a_bounds,
-            config.b_bounds,
-            config.a_bounds,
-            config.b_bounds,
-        ],
-        dtype=np.float64,
-    )
-    x = np.array(
-        [params.d, params.a_l, params.b_l, params.a_r, params.b_r],
-        dtype=np.float64,
-    )
+    # symmetric case, so they are applied to both chains. The chassis
+    # spacing is only checked when it is a variable of the search: a pinned
+    # spacing comes from the motor placement, and the greyed out d input
+    # must not refuse a design the user cannot change.
+    if check_spacing_bounds:
+        bounds = np.array(
+            [
+                config.d_bounds,
+                config.a_bounds,
+                config.b_bounds,
+                config.a_bounds,
+                config.b_bounds,
+            ],
+            dtype=np.float64,
+        )
+        x = np.array(
+            [params.d, params.a_l, params.b_l, params.a_r, params.b_r],
+            dtype=np.float64,
+        )
+    else:
+        bounds = np.array(
+            [
+                config.a_bounds,
+                config.b_bounds,
+                config.a_bounds,
+                config.b_bounds,
+            ],
+            dtype=np.float64,
+        )
+        x = np.array(
+            [params.a_l, params.b_l, params.a_r, params.b_r],
+            dtype=np.float64,
+        )
     violations["bounds"] = float(
         np.sum(np.maximum(0.0, bounds[:, 0] - x) + np.maximum(0.0, x - bounds[:, 1]))
     )
@@ -1413,6 +1437,7 @@ def evaluate_extended_design(
     ground_guard_enabled: bool = True,
     ground_clearance_mm: float = 0.0,
     density_factor: float | None = None,
+    allow_slide_b: bool = False,
 ) -> ExtendedDualReport:
     """Evaluate one extended design against one or two paths.
 
@@ -1442,6 +1467,11 @@ def evaluate_extended_design(
         The clearance the guard demands, in mm.
     density_factor : float or None
         The sampling multiplier. None evaluates at the configured spacing.
+    allow_slide_b : bool
+        True when the optimizer may slide pivot B along the A-B axis. The
+        spacing is then a variable of the search, so the configured d_bounds
+        constrain it. With locked motors the spacing comes from the motor
+        placement, and the d_bounds must not reject it.
 
     Returns
     -------
@@ -1468,6 +1498,14 @@ def evaluate_extended_design(
         local_path = path
         local_secondary = secondary_path
 
+    # The chassis spacing is only checked against the configured bounds when
+    # it is a variable of the search. A pinned spacing is the distance of
+    # two motors the user placed by hand, and the greyed out d input must
+    # not refuse a design the user cannot change.
+    check_spacing_bounds = not spacing_is_pinned(
+        packaging=use_packaging, allow_slide_b=allow_slide_b
+    )
+
     report_a = _evaluate_one(
         params,
         local_path,
@@ -1477,6 +1515,7 @@ def evaluate_extended_design(
         mount,
         ground_guard_enabled,
         ground_clearance_mm,
+        check_spacing_bounds,
     )
     report_b = None
     if local_secondary is not None:
@@ -1489,6 +1528,7 @@ def evaluate_extended_design(
             mount,
             ground_guard_enabled,
             ground_clearance_mm,
+            check_spacing_bounds,
         )
 
     violations: dict[str, float] = {name: 0.0 for name in EXTENDED_VIOLATION_KEYS}
@@ -1583,6 +1623,7 @@ def check_tolerance_robustness(
     ground_guard_enabled: bool = True,
     ground_clearance_mm: float = 0.0,
     tol_mm: float = DEFAULT_TOLERANCE_MM,
+    allow_slide_b: bool = False,
 ) -> ToleranceReport:
     """Check a design against the corners of a fabrication-tolerance box.
 
@@ -1610,6 +1651,11 @@ def check_tolerance_robustness(
         The clearance the guard demands, in mm.
     tol_mm : float
         The half width of the perturbation box, in mm.
+    allow_slide_b : bool
+        True when the optimizer may slide pivot B along the A-B axis. The
+        spacing is then a variable of the search, so the configured d_bounds
+        constrain it. With locked motors the spacing comes from the motor
+        placement, and the d_bounds must not reject it.
 
     Returns
     -------
@@ -1643,6 +1689,7 @@ def check_tolerance_robustness(
                 mount=mount,
                 ground_guard_enabled=ground_guard_enabled,
                 ground_clearance_mm=ground_clearance_mm,
+                allow_slide_b=allow_slide_b,
             )
         except ValueError:
             # A corner that leaves the valid design space cannot survive.
@@ -1763,6 +1810,7 @@ def optimize_extended_design(
     baseline: ExtendedLinkParams | None = None,
     check_tolerance: bool = False,
     tol_mm: float = DEFAULT_TOLERANCE_MM,
+    allow_slide_b: bool = False,
 ) -> ExtendedOptimizationResult:
     """Search the link dimensions of an extended leg.
 
@@ -1812,6 +1860,11 @@ def optimize_extended_design(
         True to run the fabrication-tolerance check on the winner.
     tol_mm : float
         The half width of the perturbation box, in mm.
+    allow_slide_b : bool
+        True when the optimizer may slide pivot B along the A-B axis. The
+        spacing is then a variable of the search, so the configured d_bounds
+        constrain it. With locked motors the spacing comes from the motor
+        placement, and the d_bounds must not reject it.
 
     Returns
     -------
@@ -1918,6 +1971,7 @@ def optimize_extended_design(
             ground_guard_enabled=ground_guard_enabled,
             ground_clearance_mm=ground_clearance_mm,
             density_factor=float(config.verify_density_factor),
+            allow_slide_b=allow_slide_b,
         )
         if not report.feasible:
             return float(report.objective), report
@@ -1942,6 +1996,7 @@ def optimize_extended_design(
             mount=mount,
             ground_guard_enabled=ground_guard_enabled,
             ground_clearance_mm=ground_clearance_mm,
+            allow_slide_b=allow_slide_b,
         )
         baseline_x = baseline.as_array()
         if baseline_report.feasible:
@@ -1998,6 +2053,7 @@ def optimize_extended_design(
             ground_guard_enabled=ground_guard_enabled,
             ground_clearance_mm=ground_clearance_mm,
             density_factor=float(config.verify_density_factor),
+            allow_slide_b=allow_slide_b,
         )
         if dense.feasible:
             selected = (vector, value)
@@ -2018,6 +2074,7 @@ def optimize_extended_design(
         mount=mount,
         ground_guard_enabled=ground_guard_enabled,
         ground_clearance_mm=ground_clearance_mm,
+        allow_slide_b=allow_slide_b,
     )
     verified_report = evaluate_extended_design(
         params,
@@ -2029,6 +2086,7 @@ def optimize_extended_design(
         ground_guard_enabled=ground_guard_enabled,
         ground_clearance_mm=ground_clearance_mm,
         density_factor=float(config.verify_density_factor),
+        allow_slide_b=allow_slide_b,
     )
 
     found_feasible = bool(report.feasible)
@@ -2046,6 +2104,7 @@ def optimize_extended_design(
             ground_guard_enabled=ground_guard_enabled,
             ground_clearance_mm=ground_clearance_mm,
             tol_mm=tol_mm,
+            allow_slide_b=allow_slide_b,
         )
 
     return ExtendedOptimizationResult(

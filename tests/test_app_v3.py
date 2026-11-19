@@ -18,11 +18,25 @@ from matplotlib.backend_bases import MouseEvent  # noqa: E402
 from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QWheelEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QScrollArea, QTabWidget  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QScrollArea,
+    QSizePolicy,
+    QTabWidget,
+)
 
 from five_bar.app import LIVE_UPDATE_INTERVAL_MS, MainWindow  # noqa: E402
-from five_bar.extended import evaluate_extended_design  # noqa: E402
-from five_bar.packaging import PackagingBox, local_to_world  # noqa: E402
+from five_bar.extended import (  # noqa: E402
+    ExtendedLinkParams,
+    evaluate_extended_design,
+)
+from five_bar.packaging import (  # noqa: E402
+    MotorMount,
+    PackagingBox,
+    evaluate_packaged_design,
+    local_to_world,
+)
+from five_bar.types import EvalConfig, MechanismParams, TaskPath  # noqa: E402
 
 #: The default packaging box of the application.
 BOX = PackagingBox(250.0, 250.0, 5.0)
@@ -501,6 +515,289 @@ def test_gui_tab_titles_show_a_plain_ampersand(window) -> None:
         assert title.replace("&&", "&").count("&") == 1
     assert window.robustness_group.title() == "Robustness && Gait"
 
+
+# --------------------------------------------------------------------------
+# Regression checks for the horizontal overflow of the sidebar
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.gui
+def test_gui_sidebar_tabs_fit_into_their_scroll_area(window) -> None:
+    # The bug: the long single line values of the forms stretched the inner
+    # form wider than the viewport of the scroll area. The scroll area
+    # never scrolls sideways, so the up and down arrows of the spin boxes
+    # and the captions of the buttons were sliced off at the right edge.
+    pages = (window.box_paths_page, window.linkage_page, window.optimize_page)
+    for index, page in enumerate(pages):
+        content = page.widget()
+        assert content is not None
+        width = content.minimumSizeHint().width()
+        assert width <= 390, f"tab {index} asks for {width} px of width"
+
+        # The scroll area never scrolls sideways.
+        assert page.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+
+
+@pytest.mark.gui
+def test_gui_sidebar_tabs_never_scroll_sideways(qt_app, window) -> None:
+    # The content of every tab fits into the viewport of its scroll area,
+    # so nothing is cut off at the right edge.
+    window.show()
+    for index in range(window.sidebar_tabs.count()):
+        window.sidebar_tabs.setCurrentIndex(index)
+        qt_app.processEvents()
+
+        page = window.sidebar_tabs.widget(index)
+        assert isinstance(page, QScrollArea)
+        assert page.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        assert page.horizontalScrollBar().maximum() == 0
+        assert page.widget().width() <= page.viewport().width()
+
+
+@pytest.mark.gui
+def test_gui_long_values_wrap_instead_of_stretching_the_form(window) -> None:
+    # The status, the robustness readout, and the last written path are
+    # stacked blocks: a compact header and a wrapped value below it. A
+    # single long line would stretch the form and push the controls out of
+    # the scroll area.
+    for label in (
+        window.optimize_status,
+        window.tolerance_label,
+        window.export_path_label,
+    ):
+        assert label.wordWrap() is True
+        assert label.minimumWidth() == 0
+        assert label.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored
+
+    # The headers are compact and bold.
+    for header in (
+        window.optimize_status_header,
+        window.robustness_header,
+        window.export_path_header,
+    ):
+        assert header.wordWrap() is True
+        assert header.minimumWidth() == 0
+        assert header.font().bold() is True
+
+
+@pytest.mark.gui
+def test_gui_buttons_span_both_columns_of_their_form(qt_app, window) -> None:
+    # A full width button is added with a single argument, so it spans the
+    # label column and the field column. A button in the field column would
+    # be squeezed into the narrow right hand column and lose its caption.
+    window.show()
+    for index, groups in (
+        (
+            0,
+            (
+                (window.task_group, (window.import_button,)),
+                (
+                    window.canvas_group,
+                    (window.undo_point_button, window.clear_path_button),
+                ),
+            ),
+        ),
+        (
+            2,
+            (
+                (window.robustness_group, (window.tolerance_button,)),
+                (
+                    window.optimization_group,
+                    (
+                        window.analyze_button,
+                        window.optimize_button,
+                        window.compare_button,
+                    ),
+                ),
+                (
+                    window.export_group,
+                    (window.export_json_button, window.export_csv_button),
+                ),
+            ),
+        ),
+    ):
+        window.sidebar_tabs.setCurrentIndex(index)
+        qt_app.processEvents()
+
+        for group, buttons in groups:
+            layout = group.layout()
+            for button in buttons:
+                assert layout.indexOf(button) >= 0
+
+                # The button really reaches from the left edge of the form
+                # to the right edge, and it keeps its whole caption.
+                left = button.mapTo(group, QPoint(0, 0)).x()
+                assert left <= 30, f"{button.text()} does not start at the left edge"
+                assert left + button.width() >= group.width() - 30, (
+                    f"{button.text()} does not reach the right edge"
+                )
+                assert button.width() >= button.sizeHint().width()
+
+
+def test_sidebar_buttons_are_never_added_to_the_field_column() -> None:
+    # A button that is added with an empty label would sit in the field
+    # column, which is far too narrow for its caption.
+    import inspect
+
+    from five_bar import app as app_module
+
+    source = inspect.getsource(app_module)
+    assert 'addRow("", ' not in source
+    assert "addRow('', " not in source
+
+
+@pytest.mark.gui
+def test_gui_spinboxes_keep_their_arrows_at_the_narrowest_sidebar(
+    qt_app, window
+) -> None:
+    # The sidebar is never narrower than 410 px, and even there the arrows
+    # of the spin boxes stay inside the column.
+    window.show()
+    window.splitter.setSizes([410, 1200])
+    for index in range(window.sidebar_tabs.count()):
+        window.sidebar_tabs.setCurrentIndex(index)
+        qt_app.processEvents()
+
+    for spin in (
+        window.box_width_spin,
+        window.motor_a_x_spin,
+        window.d_spin,
+        window.a_spin,
+        window.ground_clearance_spin,
+        window.baseline_d_spin,
+        window.seeds_spin,
+    ):
+        assert spin.width() >= spin.minimumSizeHint().width(), (
+            f"the spin box {spin.objectName() or spin.value()} is too narrow"
+        )
+
+
+@pytest.mark.gui
+def test_gui_no_control_reaches_over_the_right_edge(qt_app, window) -> None:
+    # Every control of every group stays inside its own group, so the
+    # scroll area can never slice an arrow or a caption off.
+    window.show()
+    groups = {
+        0: (window.task_group, window.packaging_group, window.canvas_group),
+        1: (window.design_group, window.advanced_group, window.bounds_group),
+        2: (
+            window.robustness_group,
+            window.optimization_group,
+            window.export_group,
+        ),
+    }
+    for index, tab_groups in groups.items():
+        window.sidebar_tabs.setCurrentIndex(index)
+        qt_app.processEvents()
+
+        for group in tab_groups:
+            layout = group.layout()
+            for row in range(layout.rowCount()):
+                for role in (
+                    layout.ItemRole.LabelRole,
+                    layout.ItemRole.FieldRole,
+                ):
+                    item = layout.itemAt(row, role)
+                    if item is None:
+                        continue
+                    widget = item.widget()
+                    if widget is None:
+                        continue
+                    right = widget.mapTo(group, widget.rect().topRight()).x()
+                    assert right <= group.width(), (
+                        f"{widget.__class__.__name__} in {group.title()} reaches "
+                        f"{right} px of a {group.width()} px wide group"
+                    )
+
+
+# --------------------------------------------------------------------------
+# Regression check for the pinned chassis spacing
+# --------------------------------------------------------------------------
+
+
+#: The box of the packaging regression test.
+PACKAGING_BOX = PackagingBox(250.0, 250.0, 5.0)
+
+#: Two motors that are 55 mm apart, below the lower bound of the spacing.
+CLOSE_MOUNT = MotorMount((65.0, 210.0), (120.0, 210.0))
+
+#: A small target square under the chassis, in box coordinates.
+SQUARE_POINTS = np.array(
+    [[85.0, 80.0], [95.0, 80.0], [95.0, 90.0], [85.0, 90.0]], dtype=np.float64
+)
+
+
+def test_packaging_locked_motors_are_not_refused_by_the_spacing_bounds() -> None:
+    # The bug: in packaging mode the chassis spacing is the distance of the
+    # two motors, which the user placed by hand, and the d input is greyed
+    # out. The bounds violation still charged max(0, d_low - d) and refused
+    # the design with the reason "bounds".
+    assert CLOSE_MOUNT.distance == pytest.approx(55.0)
+    config = EvalConfig()
+    assert config.d_bounds[0] == pytest.approx(60.0)
+
+    path = TaskPath(points=SQUARE_POINTS, name="square", closed=True)
+
+    # The core engine checks the moving links only, and the spacing is
+    # never charged.
+    core = evaluate_packaged_design(
+        MechanismParams(55.0, 90.0, 60.0),
+        path,
+        config,
+        PACKAGING_BOX,
+        CLOSE_MOUNT,
+    )
+    assert core.violations["bounds"] == pytest.approx(0.0)
+    assert "bounds" not in core.rejection_reasons
+
+    # The advanced engine does the same for the four moving links.
+    params = ExtendedLinkParams(
+        d=55.0, a_l=90.0, b_l=60.0, a_r=90.0, b_r=60.0
+    )
+    report = evaluate_extended_design(
+        params,
+        path,
+        config,
+        box=PACKAGING_BOX,
+        mount=CLOSE_MOUNT,
+    )
+    assert report.violations["bounds"] == pytest.approx(0.0)
+    assert "bounds" not in report.rejection_reasons
+
+    # With the sliding pivot the spacing is a variable of the search again,
+    # and the bounds apply.
+    sliding = evaluate_extended_design(
+        params,
+        path,
+        config,
+        box=PACKAGING_BOX,
+        mount=CLOSE_MOUNT,
+        allow_slide_b=True,
+    )
+    assert sliding.violations["bounds"] == pytest.approx(5.0)
+    assert "bounds" in sliding.rejection_reasons
+
+
+@pytest.mark.gui
+def test_gui_packaging_mode_accepts_the_pinned_motor_distance(window) -> None:
+    # The same case through the window: the motors are 55 mm apart, the
+    # spacing input is greyed out, and the design is not refused.
+    window.packaging_check.setChecked(True)
+    window.motor_a_x_spin.setValue(65.0)
+    window.motor_a_y_spin.setValue(210.0)
+    window.motor_b_x_spin.setValue(120.0)
+    window.motor_b_y_spin.setValue(210.0)
+
+    mount = window.current_mount()
+    assert mount.distance == pytest.approx(55.0)
+    assert window.d_spin.isEnabled() is False
+    assert window.d_spin.value() == pytest.approx(55.0)
+
+    report = window.analyze()
+    assert report is not None
+    assert window._packaged_report is not None
+    assert window._packaged_report.violations["bounds"] == pytest.approx(0.0)
+    assert "bounds" not in window._packaged_report.rejection_reasons
 
 # --------------------------------------------------------------------------
 # The optimize button, end to end

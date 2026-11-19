@@ -58,6 +58,7 @@ __all__ = [
     "world_to_local",
     "local_to_world",
     "evaluate_packaged_design",
+    "spacing_is_pinned",
     "optimize_packaged_design",
 ]
 
@@ -761,6 +762,32 @@ class PackagedReport:
         return points[outside]
 
 
+def spacing_is_pinned(*, packaging: bool, allow_slide_b: bool) -> bool:
+    """Whether the chassis spacing is pinned by the motor placement.
+
+    In packaging mode the chassis spacing is the distance between the two
+    motors, and the user placed those by hand. As long as the optimizer may
+    not slide pivot B along the A-B axis, that distance is a constant of the
+    run, so the configured d_bounds must not reject it: the d input is
+    greyed out, and a design the user cannot change must not be refused.
+
+    Parameters
+    ----------
+    packaging : bool
+        True when the packaging mode is active.
+    allow_slide_b : bool
+        True when the optimizer may slide pivot B along the A-B axis. The
+        spacing is then a variable of the search, and the d_bounds
+        constrain it.
+
+    Returns
+    -------
+    bool
+        True when the spacing is a constant that the bounds must ignore.
+    """
+    return bool(packaging) and not bool(allow_slide_b)
+
+
 def _config_for_spacing(config: EvalConfig, spacing: float) -> EvalConfig:
     """The config whose ``d_bounds`` contain the chassis spacing.
 
@@ -838,6 +865,7 @@ def evaluate_packaged_design(
     mount: MotorMount,
     *,
     density_factor: float | None = None,
+    allow_slide_b: bool = False,
 ) -> PackagedReport:
     """Evaluate one design against a task path inside a packaging box.
 
@@ -862,6 +890,11 @@ def evaluate_packaged_design(
     density_factor : float or None
         Sampling multiplier. None evaluates at the configured spacing, a
         value of 5 verifies at five times denser sampling.
+    allow_slide_b : bool
+        True when the optimizer may slide pivot B along the A-B axis. The
+        spacing is then a variable of the search, so the d_bounds constrain
+        it. With locked motors the spacing comes from the motor placement,
+        and the d_bounds must not reject it.
 
     Returns
     -------
@@ -873,10 +906,15 @@ def evaluate_packaged_design(
     spacing = float(params.d)
     mount = mount.clamped(box)
 
+    # The bounds of the moving links always apply. The bounds of the chassis
+    # spacing only apply when the spacing is a variable of the search: a
+    # pinned spacing is the distance of two motors the user placed by hand,
+    # and the greyed out d input must not reject it.
+    pinned = spacing_is_pinned(packaging=True, allow_slide_b=allow_slide_b)
+    core_config = _config_for_spacing(config, spacing) if pinned else config
+
     if density_factor is None:
-        core = evaluate_design(
-            params, _local_path(path, mount), _config_for_spacing(config, spacing)
-        )
+        core = evaluate_design(params, _local_path(path, mount), core_config)
     else:
         factor = float(density_factor)
         if not math.isfinite(factor) or factor < 1.0:
@@ -884,7 +922,7 @@ def evaluate_packaged_design(
         core = verify_design(
             params,
             _local_path(path, mount),
-            _config_for_spacing(config, spacing),
+            core_config,
             factor,
         )
 
@@ -1168,9 +1206,11 @@ def optimize_packaged_design(
     path : TaskPath
         The target foot path, in box coordinates.
     config : EvalConfig
-        Bounds, mode, thresholds, and weights. The ``d_bounds`` do not
-        constrain the search: in packaging mode the chassis spacing comes
-        from the motor placement inside the box.
+        Bounds, mode, thresholds, and weights. With locked motors the
+        ``d_bounds`` do not constrain the search: in packaging mode the
+        chassis spacing comes from the motor placement inside the box. When
+        the optimizer may slide pivot B, the spacing is a variable of the
+        search, and the ``d_bounds`` constrain it.
     box : PackagingBox
         The packaging box the design has to fit into.
     mount : MotorMount
@@ -1217,6 +1257,13 @@ def optimize_packaged_design(
 
     if allow_slide_b:
         low, high = slide_bounds(mount, box)
+        # The spacing is a variable of the search, so the configured bounds
+        # constrain it. The slide range of the box and the configured bounds
+        # are intersected, so every candidate satisfies both.
+        low = max(low, float(config.d_bounds[0]))
+        high = min(high, float(config.d_bounds[1]))
+        if high < low:
+            high = low
         bounds = [
             (low, high),
             (float(config.a_bounds[0]), float(config.a_bounds[1])),
@@ -1272,6 +1319,7 @@ def optimize_packaged_design(
             box,
             candidate_mount,
             density_factor=float(config.verify_density_factor),
+            allow_slide_b=allow_slide_b,
         )
         tracker.observe(vector, report)
         return float(report.objective)
@@ -1279,7 +1327,9 @@ def optimize_packaged_design(
     baseline_x: np.ndarray | None = None
     baseline_objective: float | None = None
     if baseline is not None:
-        baseline_report = evaluate_packaged_design(baseline, path, config, box, mount)
+        baseline_report = evaluate_packaged_design(
+            baseline, path, config, box, mount, allow_slide_b=allow_slide_b
+        )
         baseline_x = baseline.as_array()
         baseline_objective = float(baseline_report.objective)
 
@@ -1333,6 +1383,7 @@ def optimize_packaged_design(
             box,
             candidate_mount,
             density_factor=float(config.verify_density_factor),
+            allow_slide_b=allow_slide_b,
         )
         if dense.feasible:
             selected = (vector, objective_value)
@@ -1351,7 +1402,9 @@ def optimize_packaged_design(
     )
 
     # The winner is reported at both densities.
-    report = evaluate_packaged_design(params, path, config, box, final_mount)
+    report = evaluate_packaged_design(
+        params, path, config, box, final_mount, allow_slide_b=allow_slide_b
+    )
     verified_report = evaluate_packaged_design(
         params,
         path,
@@ -1359,6 +1412,7 @@ def optimize_packaged_design(
         box,
         final_mount,
         density_factor=float(config.verify_density_factor),
+        allow_slide_b=allow_slide_b,
     )
 
     found_feasible = bool(report.feasible)
