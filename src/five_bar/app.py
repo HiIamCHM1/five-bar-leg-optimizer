@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QSpinBox,
+    QSplitter,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -54,18 +55,23 @@ from PySide6.QtWidgets import (
 
 from .diagnostics import (
     CHASSIS_COLOR,
+    FIGURE_MARGINS,
     FOOT_COLOR,
     LEFT_COLOR,
+    PATH_B_COLOR,
     RIGHT_COLOR,
     TOE_COLOR,
     draw_dimension_card,
     draw_packaging_overlay,
     dimension_card_rows,
+    link_lengths,
+    link_legend_labels,
     plot_comparison,
     plot_extended_mechanism,
     plot_margins,
     plot_mechanism,
     plot_penalties,
+    refresh_legend,
     update_dimension_card,
 )
 from .extended import (
@@ -991,7 +997,7 @@ class MainWindow(QMainWindow):
 
     def _build_robustness_panel(self) -> None:
         """Build the robustness panel: the ground guard, path B, and the goal."""
-        group = QGroupBox("Robustness & gait")
+        group = QGroupBox("Robustness && Gait")
         layout = QFormLayout(group)
 
         self.ground_guard_check = QCheckBox("Knee ground-strike guard")
@@ -1013,6 +1019,7 @@ class MainWindow(QMainWindow):
         self.objective_combo.currentIndexChanged.connect(self._on_objective_changed)
 
         self.tolerance_label = QLabel("tolerance: not checked yet")
+        self.tolerance_label.setWordWrap(True)
 
         self.tolerance_button = QPushButton("Check fabrication tolerance")
         self.tolerance_button.clicked.connect(self._on_tolerance_clicked)
@@ -1045,9 +1052,11 @@ class MainWindow(QMainWindow):
             [self.robustness_group, self.optimization_group, self.export_group]
         )
 
-        self.sidebar_tabs.addTab(self.box_paths_page, "Box & Paths")
-        self.sidebar_tabs.addTab(self.linkage_page, "Linkage & Toe")
-        self.sidebar_tabs.addTab(self.optimize_page, "Optimize & Export")
+        # A doubled ampersand shows a plain ampersand. A single one would
+        # be eaten by Qt as an Alt shortcut.
+        self.sidebar_tabs.addTab(self.box_paths_page, "Box && Paths")
+        self.sidebar_tabs.addTab(self.linkage_page, "Linkage && Toe")
+        self.sidebar_tabs.addTab(self.optimize_page, "Optimize && Export")
 
     def _scroll_page(self, groups: list[QWidget]) -> QScrollArea:
         """Build a scroll area that holds a list of control groups.
@@ -1064,7 +1073,9 @@ class MainWindow(QMainWindow):
         """
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(6, 6, 6, 6)
+        # The right margin leaves room for the vertical scrollbar, so it
+        # never slices the up and down arrows of a spin box.
+        layout.setContentsMargins(8, 8, 14, 8)
         layout.setSpacing(6)
         for group in groups:
             layout.addWidget(group)
@@ -1261,21 +1272,40 @@ class MainWindow(QMainWindow):
             self.residual_label,
             self.packaging_label,
         ):
+            # The texts are long, so they wrap instead of being chopped.
+            label.setWordWrap(True)
             layout.addWidget(label)
         self.status_group = group
 
     def _assemble(self) -> None:
-        """Put the sidebar, the status labels, and the plot area together."""
+        """Put the sidebar, the status labels, and the plot area together.
+
+        The two panels live in a splitter, so the width of the sidebar can
+        be dragged by the user. The sidebar never falls below 410 px,
+        because the controls would not fit any more.
+        """
         central = QWidget()
         outer = QHBoxLayout(central)
+        outer.setContentsMargins(4, 4, 4, 4)
 
-        left = QVBoxLayout()
+        sidebar = QWidget()
+        left = QVBoxLayout(sidebar)
         left.setContentsMargins(4, 4, 4, 4)
+        # The tab widget takes the free height, the status group only the
+        # room it needs, so no dead gray space is left in between.
         left.addWidget(self.sidebar_tabs, 1)
         left.addWidget(self.status_group, 0)
+        sidebar.setMinimumWidth(410)
 
-        outer.addLayout(left, 0)
-        outer.addWidget(self.plot_tabs, 1)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(sidebar)
+        self.splitter.addWidget(self.plot_tabs)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([435, 1150])
+
+        outer.addWidget(self.splitter)
         self.setCentralWidget(central)
 
     # -- state --------------------------------------------------------------
@@ -1906,6 +1936,29 @@ class MainWindow(QMainWindow):
 
     # -- helpers ------------------------------------------------------------
 
+    def showEvent(self, event: Any) -> None:
+        """Apply the initial splitter sizes once the window has its size.
+
+        The splitter can only hand out real sizes once it knows how wide it
+        is, so the sidebar is given its 435 px at that moment.
+
+        Parameters
+        ----------
+        event : Any
+            The show event.
+        """
+        super().showEvent(event)
+        self._apply_initial_splitter_sizes()
+
+    def _apply_initial_splitter_sizes(self) -> None:
+        """Give the sidebar its initial width and the rest to the plots."""
+        total = int(self.splitter.width())
+        if total <= 600:
+            return
+        width = max(435, int(self.splitter.widget(0).minimumWidth()))
+        width = min(width, total - 200)
+        self.splitter.setSizes([width, total - width])
+
     def closeEvent(self, event: Any) -> None:
         """Stop the animation and the background search before closing.
 
@@ -2298,6 +2351,7 @@ class MainWindow(QMainWindow):
                 np.asarray(report.p_target, dtype=np.float64).reshape(-1, 2)
             ),
             closed=bool(self.current_path().closed),
+            secondary_points=self._secondary_in_drawing_frame(),
         )
         self.animation_slider.setEnabled(bool(self._frames))
         if self._frames:
@@ -2357,6 +2411,22 @@ class MainWindow(QMainWindow):
         example = self._example_for(self._target_path)
         return np.asarray(example.points, dtype=np.float64).reshape(-1, 2)
 
+    def _secondary_in_drawing_frame(self) -> np.ndarray | None:
+        """The second gait in the frame the canvas draws in.
+
+        Returns
+        -------
+        (N, 2) float64 or None
+            The points of the second gait, or None when it is disabled.
+        """
+        secondary = self.current_secondary_path()
+        if secondary is None:
+            return None
+        points = np.asarray(secondary.points, dtype=np.float64).reshape(-1, 2)
+        if self.packaging_check.isChecked():
+            return points
+        return self._drawing_frame(points)
+
     def _drawing_frame(self, points: np.ndarray) -> np.ndarray:
         """Map chassis coordinates into the frame the canvas draws in.
 
@@ -2408,10 +2478,13 @@ class MainWindow(QMainWindow):
             layout = page.layout()
             canvas = FigureCanvasQTAgg(figure)
             canvas.setParent(page)
+            canvas.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+            )
             toolbar = NavigationToolbar2QT(canvas, page)
             toolbar.setParent(page)
             layout.addWidget(toolbar)
-            layout.addWidget(canvas)
+            layout.addWidget(canvas, 1)
             self._page_canvases[page] = canvas
             canvas.draw()
             # The home view of the toolbar is the view the figure was drawn
@@ -3068,7 +3141,12 @@ class _AnimationView:
 
         layout = page.layout()
         layout.addWidget(self.toolbar)
-        layout.addWidget(self.canvas)
+        # The canvas takes the whole page, so the figure really grows with
+        # the window instead of staying at its size hint.
+        self.canvas.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        layout.addWidget(self.canvas, 1)
 
         self.axes = self.figure.add_subplot(111)
         self.axes.set_aspect("equal", adjustable="box")
@@ -3097,6 +3175,11 @@ class _AnimationView:
         (self.right_distal_line,) = self.axes.plot(
             [], [], color=RIGHT_COLOR, linewidth=2.0, linestyle="--", zorder=2
         )
+        # The rigid toe extension of the extended leg. It sits with the bars
+        # in the legend, so the entry order reads like the mechanism.
+        (self.toe_line,) = self.axes.plot(
+            [], [], color=TOE_COLOR, linewidth=3.0, zorder=3, label="_nolegend_"
+        )
         # The joints: the two driven motors, the two passive knees, the foot.
         (self.motor_markers,) = self.axes.plot(
             [],
@@ -3105,7 +3188,7 @@ class _AnimationView:
             color=CHASSIS_COLOR,
             markersize=7,
             linestyle="none",
-            label="actuated motors A, B",
+            label="Motors A, B",
             zorder=4,
         )
         (self.left_knee_marker,) = self.axes.plot(
@@ -3121,12 +3204,22 @@ class _AnimationView:
             color=FOOT_COLOR,
             markersize=8,
             linestyle="none",
-            label="foot P",
+            label="Foot / Toe",
             zorder=5,
         )
         # The path the foot has to follow, and the trail it leaves behind it.
         (self.target_line,) = self.axes.plot(
-            [], [], color="0.75", linewidth=1.2, label="target path", zorder=0
+            [], [], color="0.75", linewidth=1.2, label="Target path A", zorder=0
+        )
+        # The second gait, drawn in its own colour when it is enabled.
+        (self.secondary_target_line,) = self.axes.plot(
+            [],
+            [],
+            color=PATH_B_COLOR,
+            linewidth=1.2,
+            linestyle=":",
+            label="_nolegend_",
+            zorder=0,
         )
         (self.trace_line,) = self.axes.plot(
             [], [], color=FOOT_COLOR, linewidth=1.5, alpha=0.35, zorder=3
@@ -3139,10 +3232,6 @@ class _AnimationView:
         )
         (self.drawn_waypoints,) = self.axes.plot(
             [], [], "o", color="tab:purple", markersize=4, linestyle="none", zorder=3
-        )
-        # The rigid toe extension of the extended leg.
-        (self.toe_line,) = self.axes.plot(
-            [], [], color=TOE_COLOR, linewidth=3.0, zorder=3, label="rigid toe"
         )
         # The halo that marks the motor under the cursor.
         (self.motor_halo,) = self.axes.plot(
@@ -3168,12 +3257,14 @@ class _AnimationView:
 
         # The legend is pinned outside the axes, so it never moves while
         # the mechanism animates, and the right margin is reserved for it
-        # and for the dimension card.
-        self.figure.subplots_adjust(right=0.72)
+        # and for the robustness card.
+        self.figure.subplots_adjust(**FIGURE_MARGINS)
         self.axes.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0))
 
-        #: The text artists of the stationary dimension card.
+        #: The text artists of the stationary robustness card.
         self._card_artists: list[Any] = []
+        #: The link lengths the legend was last built for.
+        self._legend_signature: tuple[float, ...] | None = None
         #: The bounding box of the loaded trajectory, in mm.
         self.envelope: AnimationEnvelope | None = None
         #: The recent foot positions, drawn as a short trail.
@@ -3220,6 +3311,7 @@ class _AnimationView:
         params: MechanismParams,
         target_points: np.ndarray | None = None,
         closed: bool = False,
+        secondary_points: np.ndarray | None = None,
     ) -> AnimationEnvelope:
         """Load a trajectory into the view and fit the axes to it.
 
@@ -3233,6 +3325,8 @@ class _AnimationView:
             The target path points in mm.
         closed : bool
             True when the target path is a cycle that has to be closed.
+        secondary_points : (N, 2) float64 or None
+            The points of the second gait, when it is enabled.
 
         Returns
         -------
@@ -3252,6 +3346,19 @@ class _AnimationView:
             self.target_line.set_data(targets[:, 0], targets[:, 1])
         else:
             self.target_line.set_data([], [])
+        second = (
+            np.asarray(secondary_points, dtype=np.float64).reshape(-1, 2)
+            if secondary_points is not None
+            else np.zeros((0, 2), dtype=np.float64)
+        )
+        if second.size:
+            if closed:
+                second = np.vstack([second, second[0]])
+            self.secondary_target_line.set_data(second[:, 0], second[:, 1])
+            self.secondary_target_line.set_label("Target path B")
+        else:
+            self.secondary_target_line.set_data([], [])
+            self.secondary_target_line.set_label("_nolegend_")
         self.fit_view()
         return self.envelope
 
@@ -3349,6 +3456,11 @@ class _AnimationView:
             trajectory is drawn without one, because it is not a step of the
             motion.
         """
+        signature = tuple(link_lengths(params).values())
+        if signature != self._legend_signature:
+            self._legend_signature = signature
+            self.sync_legend(params)
+
         base_left = params.base_left
         base_right = params.base_right
         knee_e = frame.knee_e
@@ -3409,6 +3521,28 @@ class _AnimationView:
         if trace:
             self._extend_trace(frame)
         self.canvas.draw_idle()
+
+    def sync_legend(self, params: Any) -> None:
+        """Refresh the legend with the live link lengths.
+
+        The lengths are written into the legend labels, so the reader never
+        has to look in two places for the same number. The legend keeps its
+        anchor, so it never moves.
+
+        Parameters
+        ----------
+        params : ExtendedLinkParams or MechanismParams
+            The design the legend describes.
+        """
+        entries = link_legend_labels(params)
+        self.chassis_line.set_label(entries["chassis"])
+        self.left_proximal_line.set_label(entries["left_proximal"])
+        self.left_distal_line.set_label(entries["left_distal"])
+        self.right_proximal_line.set_label(entries["right_proximal"])
+        self.right_distal_line.set_label(entries["right_distal"])
+        toe = entries.get("toe")
+        self.toe_line.set_label(toe if toe is not None else "_nolegend_")
+        refresh_legend(self.axes)
 
     def _extend_trace(self, frame: AnimationFrame) -> None:
         """Extend the short trail that follows the foot.

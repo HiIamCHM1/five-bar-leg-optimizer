@@ -88,11 +88,13 @@ def test_gui_window_min_height_fits_standard_laptop_screen(window) -> None:
     tabs = window.findChildren(QTabWidget)
     sidebar = window.sidebar_tabs
     assert sidebar.count() == 3
+    # A doubled ampersand is how Qt shows a plain ampersand.
     assert [sidebar.tabText(index) for index in range(3)] == [
-        "Box & Paths",
-        "Linkage & Toe",
-        "Optimize & Export",
+        "Box && Paths",
+        "Linkage && Toe",
+        "Optimize && Export",
     ]
+    assert window.robustness_group.title() == "Robustness && Gait"
     for index in range(3):
         page = sidebar.widget(index)
         assert isinstance(page, QScrollArea)
@@ -159,11 +161,21 @@ def test_gui_realtime_spinbox_edit_updates_report_without_clicking_analyze(
     assert window.objective_label.text() != before
     assert "objective" in window.objective_label.text()
 
-    # The dimension readout of the canvas follows the new length.
+    # The stationary card of the canvas follows the new length.
     card = window.animation_view._card_artists
-    assert card, "the dimension card was never drawn"
+    assert card, "the robustness card was never drawn"
     texts = [artist.get_text() for artist in card]
-    assert any("95.0 mm" in text for text in texts), texts
+    assert any("Moving length: 310.0 mm" in text for text in texts), texts
+    assert any("Worst margin" in text for text in texts), texts
+    assert any("tol" in text for text in texts), texts
+
+    # The lengths of the bars live in the legend, and they are live.
+    legend_texts = [
+        text.get_text()
+        for text in window.animation_view.axes.get_legend().get_texts()
+    ]
+    assert any("a_L = 95.0 mm" in text for text in legend_texts), legend_texts
+    assert any("b_L = 60.0 mm" in text for text in legend_texts), legend_texts
 
     # The live update is debounced at 30 ms.
     assert LIVE_UPDATE_INTERVAL_MS == 30
@@ -174,7 +186,12 @@ def test_gui_realtime_spinbox_edit_updates_report_without_clicking_analyze(
     window.b_spin.setValue(70.0)
     QTest.qWait(80)
     texts = [artist.get_text() for artist in window.animation_view._card_artists]
-    assert any("70.0 mm" in text for text in texts), texts
+    assert any("Moving length: 330.0 mm" in text for text in texts), texts
+    legend_texts = [
+        text.get_text()
+        for text in window.animation_view.axes.get_legend().get_texts()
+    ]
+    assert any("b_L = 70.0 mm" in text for text in legend_texts), legend_texts
 
     # The Analyse button still works.
     window.analyze_button.click()
@@ -314,3 +331,170 @@ def test_gui_advanced_controls_drive_the_extended_engine(window) -> None:
     window.target_path_combo.setCurrentIndex(1)
     assert window.target_path_combo.currentData() == "B"
     assert window._target_path == "B"
+
+
+# --------------------------------------------------------------------------
+# Regression checks for the layout fixes
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.gui
+def test_gui_legend_and_card_never_overlap(window) -> None:
+    # The legend sits at the top right and the card at the bottom right, so
+    # the two never meet.
+    window.analyze_button.click()
+    view = window.animation_view
+
+    legend = view.axes.get_legend()
+    assert legend is not None
+    # The anchor is stored in display coordinates, so it is read back in
+    # the axes frame of the canvas.
+    anchor = legend.get_bbox_to_anchor().transformed(view.axes.transAxes.inverted())
+    assert anchor.x0 == pytest.approx(1.02)
+    assert anchor.y0 == pytest.approx(1.0)
+
+    card = view._card_artists
+    assert card, "the robustness card was never drawn"
+    artist = card[0]
+    position = artist.get_position()
+    assert position[0] == pytest.approx(1.02)
+    assert position[1] == pytest.approx(0.02)
+    assert artist.get_verticalalignment() == "bottom"
+    assert artist.get_horizontalalignment() == "left"
+    assert artist.get_transform() is view.axes.transAxes
+
+    # The card carries a rounded box with the wanted colours.
+    bbox = artist.get_bbox_patch()
+    assert bbox is not None
+    boxstyle = bbox.get_boxstyle()
+    assert type(boxstyle).__name__ == "Round"
+    assert boxstyle.pad == pytest.approx(0.5)
+    assert bbox.get_facecolor()[:3] == pytest.approx((248 / 255, 250 / 255, 252 / 255))
+    assert bbox.get_edgecolor()[:3] == pytest.approx((203 / 255, 213 / 255, 225 / 255))
+
+    # The card is far below the legend, so the two cannot overlap.
+    assert position[1] < anchor.y0 - 0.5
+
+    # The figure leaves the right margin free for both of them.
+    margins = view.figure.subplotpars
+    assert margins.right == pytest.approx(0.68)
+    assert margins.left == pytest.approx(0.07)
+    assert margins.top == pytest.approx(0.93)
+    assert margins.bottom == pytest.approx(0.08)
+
+
+@pytest.mark.gui
+def test_gui_legend_entries_carry_the_live_lengths(window) -> None:
+    # Every bar of the mechanism owns one legend entry, and the entry
+    # carries the length of that bar.
+    window.analyze_button.click()
+    view = window.animation_view
+
+    window.a_spin.setValue(108.2)
+    window.b_spin.setValue(65.6)
+    QTest.qWait(80)
+
+    texts = [
+        text.get_text() for text in view.axes.get_legend().get_texts()
+    ]
+    for expected in (
+        "Ground chassis (d = 120.0 mm)",
+        "Left proximal (a_L = 108.2 mm)",
+        "Left distal (b_L = 65.6 mm)",
+        "Right proximal (a_R = 108.2 mm)",
+        "Right distal (b_R = 65.6 mm)",
+        "Motors A, B",
+        "Foot / Toe",
+        "Target path A",
+    ):
+        assert expected in texts, texts
+
+    # The proximal bars are solid and the distal ones dashed, so the legend
+    # shows the same shape as the canvas.
+    styles = {
+        artist.get_label(): artist.get_linestyle()
+        for artist in view.axes.lines
+        if artist.get_label() and not artist.get_label().startswith("_")
+    }
+    assert styles["Left proximal (a_L = 108.2 mm)"] == "-"
+    assert styles["Left distal (b_L = 65.6 mm)"] == "--"
+    assert styles["Right proximal (a_R = 108.2 mm)"] == "-"
+    assert styles["Right distal (b_R = 65.6 mm)"] == "--"
+
+    # The toe only joins the legend when the leg carries one.
+    assert not any("Rigid toe" in text for text in texts)
+    window.toe_length_spin.setValue(30.0)
+    window.toe_angle_spin.setValue(20.0)
+    QTest.qWait(80)
+    texts = [text.get_text() for text in view.axes.get_legend().get_texts()]
+    assert any("Rigid toe (L_ext = 30.0 mm @ 20" in text for text in texts), texts
+
+
+@pytest.mark.gui
+def test_gui_sidebar_lives_in_a_resizable_splitter(qt_app, window) -> None:
+    # The sidebar and the plot panel share a splitter, so the width of the
+    # sidebar can be dragged.
+    splitter = window.splitter
+    assert splitter.count() == 2
+    assert splitter.widget(0) is not window.plot_tabs
+    assert splitter.widget(1) is window.plot_tabs
+    assert splitter.widget(0).minimumWidth() == 410
+
+    window.show()
+    qt_app.processEvents()
+    sizes = splitter.sizes()
+    assert sizes[0] >= 410, f"the sidebar is only {sizes[0]} px wide"
+    assert sizes[1] > sizes[0], "the plot panel has to be the wider one"
+
+    # The user can make the sidebar wider.
+    splitter.setSizes([600, sizes[1] + sizes[0] - 600])
+    qt_app.processEvents()
+    assert splitter.sizes()[0] == 600
+    assert splitter.widget(0).minimumWidth() == 410
+
+
+@pytest.mark.gui
+def test_gui_scroll_area_keeps_the_spinbox_arrows_clear(window) -> None:
+    # The content of every scroll area leaves room for the scrollbar, so it
+    # never slices the arrows of a spin box.
+    for page in (window.box_paths_page, window.linkage_page, window.optimize_page):
+        margins = page.widget().layout().contentsMargins()
+        assert margins.left() == 8
+        assert margins.top() == 8
+        assert margins.right() >= 14
+        assert margins.bottom() == 8
+        # The group boxes pack at the top, the free space is at the bottom.
+        layout = page.widget().layout()
+        assert layout.count() >= 2
+        last = layout.itemAt(layout.count() - 1)
+        assert layout.isEmpty() is False
+        assert last.widget() is None
+
+
+@pytest.mark.gui
+def test_gui_status_texts_wrap_instead_of_being_chopped(window) -> None:
+    for label in (
+        window.status_label,
+        window.objective_label,
+        window.reasons_label,
+        window.margin_label,
+        window.angle_label,
+        window.residual_label,
+        window.packaging_label,
+        window.tolerance_label,
+    ):
+        assert label.wordWrap() is True
+
+
+@pytest.mark.gui
+def test_gui_tab_titles_show_a_plain_ampersand(window) -> None:
+    # Qt eats a single ampersand as an Alt shortcut, so the titles carry a
+    # doubled one.
+    titles = [
+        window.sidebar_tabs.tabText(index) for index in range(3)
+    ]
+    assert titles == ["Box && Paths", "Linkage && Toe", "Optimize && Export"]
+    for title in titles:
+        assert "&&" in title
+        assert title.replace("&&", "&").count("&") == 1
+    assert window.robustness_group.title() == "Robustness && Gait"

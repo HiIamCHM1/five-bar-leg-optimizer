@@ -34,11 +34,17 @@ __all__ = [
     "PATH_B_COLOR",
     "LEGEND_ANCHOR",
     "RIGHT_MARGIN",
+    "FIGURE_MARGINS",
     "CARD_TITLE",
+    "CARD_ANCHOR",
     "draw_packaging_overlay",
     "draw_dimension_card",
     "update_dimension_card",
     "dimension_card_rows",
+    "link_lengths",
+    "link_legend_labels",
+    "total_moving_length",
+    "refresh_legend",
     "plot_mechanism",
     "plot_extended_mechanism",
     "plot_margins",
@@ -69,12 +75,30 @@ PATH_B_COLOR = "tab:cyan"
 #: never moves and never collides with the animated bars.
 LEGEND_ANCHOR: tuple[float, float] = (1.02, 1.0)
 
+#: The margins of a mechanism figure. The right margin holds the legend at
+#: the top and the robustness card at the bottom, so neither of them ever
+#: clips against the window edge.
+FIGURE_MARGINS: dict[str, float] = {
+    "left": 0.07,
+    "right": 0.68,
+    "top": 0.93,
+    "bottom": 0.08,
+}
+
 #: The fraction of the figure width that is kept free on the right, for the
 #: legend and the dimension card.
-RIGHT_MARGIN = 0.72
+RIGHT_MARGIN = 0.68
 
-#: The title of the stationary dimension and robustness card.
-CARD_TITLE = "Link dimensions & robustness"
+#: The title of the stationary robustness and objective card.
+CARD_TITLE = "Robustness & Objective"
+
+#: The background and the border of the card.
+CARD_FACE_COLOR = "#f8fafc"
+CARD_EDGE_COLOR = "#cbd5e1"
+
+#: The anchor of the card, in axes coordinates. It sits at the bottom right,
+#: so it never meets the legend at the top right.
+CARD_ANCHOR: tuple[float, float] = (1.02, 0.02)
 
 
 def _select_offscreen_backend() -> None:
@@ -123,7 +147,31 @@ def _reserve_right_margin(figure: Figure) -> None:
     figure : Figure
         The figure whose layout is adjusted.
     """
-    figure.subplots_adjust(right=RIGHT_MARGIN)
+    figure.subplots_adjust(**FIGURE_MARGINS)
+
+
+def refresh_legend(axes: object) -> Any:
+    """Rebuild the pinned legend of an axes.
+
+    The legend is rebuilt rather than restyled, because a bar may gain or
+    lose its entry when the toe appears or disappears.
+
+    Parameters
+    ----------
+    axes : Axes
+        The axes that carries the legend.
+
+    Returns
+    -------
+    Legend
+        The new legend.
+    """
+    old = axes.get_legend()  # type: ignore[attr-defined]
+    if old is not None:
+        old.remove()
+    return axes.legend(  # type: ignore[attr-defined]
+        loc="upper left", bbox_to_anchor=LEGEND_ANCHOR
+    )
 
 
 def _pin_legend(axes: object) -> Any:
@@ -143,15 +191,49 @@ def _pin_legend(axes: object) -> Any:
     Legend or None
         The legend that was pinned.
     """
-    legend = axes.get_legend()  # type: ignore[attr-defined]
-    if legend is None:
-        legend = axes.legend(  # type: ignore[attr-defined]
-            loc="upper left", bbox_to_anchor=LEGEND_ANCHOR
-        )
-    else:
-        legend.set_loc("upper left")
-        legend.set_bbox_to_anchor(LEGEND_ANCHOR)
-    return legend
+    return refresh_legend(axes)
+
+
+def _card_text(
+    rows: Sequence[tuple[str, str, str]],
+    title: str = CARD_TITLE,
+) -> str:
+    """The text of the robustness and objective card.
+
+    Parameters
+    ----------
+    rows : Sequence[tuple[str, str, str]]
+        The rows of the card: a label, a value, and a colour.
+    title : str
+        The title of the card.
+
+    Returns
+    -------
+    str
+        The title and the rows, one per line.
+    """
+    lines = [title]
+    lines.extend(f"{label}: {value}" for label, value, _color in rows)
+    return "\n".join(lines)
+
+
+def _card_colour(rows: Sequence[tuple[str, str, str]]) -> str:
+    """The colour of the card, taken from its worst row.
+
+    Parameters
+    ----------
+    rows : Sequence[tuple[str, str, str]]
+        The rows of the card.
+
+    Returns
+    -------
+    str
+        The colour of the card text.
+    """
+    for _label, _value, color in rows:
+        if color in ("tab:red", "tab:green"):
+            return color
+    return "0.1"
 
 
 def draw_dimension_card(
@@ -159,15 +241,15 @@ def draw_dimension_card(
     rows: Sequence[tuple[str, str, str]],
     *,
     title: str = CARD_TITLE,
-    x: float = 1.04,
-    y: float = 0.98,
-    row_height: float = 0.048,
+    x: float = CARD_ANCHOR[0],
+    y: float = CARD_ANCHOR[1],
 ) -> list[Any]:
-    """Draw the stationary dimension and robustness card.
+    """Draw the stationary robustness and objective card.
 
-    The card lives in the right margin of the axes, so it never moves with
-    the bars and never covers them. Every row carries the colour of the
-    bar it describes, so the card reads as a legend of the current design.
+    The card lives at the bottom right of the axes, in the margin that the
+    legend leaves free. The legend sits at the top right, so the two never
+    meet. The card holds the moving length, the worst observed margin, and
+    the fabrication-tolerance result.
 
     Parameters
     ----------
@@ -180,52 +262,41 @@ def draw_dimension_card(
     x : float
         The horizontal position of the card, in axes coordinates.
     y : float
-        The vertical position of the title, in axes coordinates.
-    row_height : float
-        The vertical distance between two rows, in axes coordinates.
+        The vertical position of the card, in axes coordinates. The card
+        grows upward from there.
 
     Returns
     -------
     list[Any]
-        The text artists of the card: the title first, then one artist per
-        row. The list can be handed to :func:`update_dimension_card`.
+        The text artist of the card. The list can be handed to
+        :func:`update_dimension_card`.
     """
-    artists: list[Any] = [
-        axes.text(  # type: ignore[attr-defined]
-            x,
-            y,
-            title,
-            transform=axes.transAxes,  # type: ignore[attr-defined]
-            fontsize=9,
-            fontweight="bold",
-            va="top",
-            ha="left",
-            color="0.1",
-            clip_on=False,
-            zorder=8,
-        )
-    ]
-    for index, (label, value, color) in enumerate(rows):
-        artists.append(
-            axes.text(  # type: ignore[attr-defined]
-                x,
-                y - row_height * (index + 1),
-                f"{label}: {value}",
-                transform=axes.transAxes,  # type: ignore[attr-defined]
-                fontsize=8,
-                va="top",
-                ha="left",
-                color=color,
-                clip_on=False,
-                zorder=8,
-            )
-        )
-    return artists
+    artist = axes.text(  # type: ignore[attr-defined]
+        x,
+        y,
+        _card_text(rows, title),
+        transform=axes.transAxes,  # type: ignore[attr-defined]
+        fontsize=8,
+        linespacing=1.5,
+        va="bottom",
+        ha="left",
+        color=_card_colour(rows),
+        bbox=dict(
+            boxstyle="round,pad=0.5",
+            facecolor=CARD_FACE_COLOR,
+            edgecolor=CARD_EDGE_COLOR,
+        ),
+        clip_on=False,
+        zorder=8,
+    )
+    return [artist]
 
 
 def update_dimension_card(
     artists: Sequence[Any],
     rows: Sequence[tuple[str, str, str]],
+    *,
+    title: str = CARD_TITLE,
 ) -> None:
     """Refresh the text of an existing dimension card.
 
@@ -236,11 +307,109 @@ def update_dimension_card(
         :func:`draw_dimension_card`.
     rows : Sequence[tuple[str, str, str]]
         The new rows of the card.
+    title : str
+        The title of the card.
     """
-    for index, (label, value, color) in enumerate(rows):
-        artist = artists[index + 1]
-        artist.set_text(f"{label}: {value}")
-        artist.set_color(color)
+    if not artists:
+        return
+    artists[0].set_text(_card_text(rows, title))
+    artists[0].set_color(_card_colour(rows))
+
+
+def link_lengths(params: object) -> dict[str, float]:
+    """The link lengths of a design, in the extended naming.
+
+    A symmetric design carries the same length on both chains, so it is
+    reported as a_l = a_r and b_l = b_r.
+
+    Parameters
+    ----------
+    params : ExtendedLinkParams or MechanismParams
+        The design to read.
+
+    Returns
+    -------
+    dict[str, float]
+        The lengths, in mm: "d", "a_l", "b_l", "a_r", "b_r", "toe_length",
+        and "toe_angle".
+    """
+    if hasattr(params, "a_l"):
+        return {
+            "d": float(getattr(params, "d")),
+            "a_l": float(getattr(params, "a_l")),
+            "b_l": float(getattr(params, "b_l")),
+            "a_r": float(getattr(params, "a_r")),
+            "b_r": float(getattr(params, "b_r")),
+            "toe_length": float(getattr(params, "toe_length_mm")),
+            "toe_angle": float(getattr(params, "toe_angle_deg")),
+        }
+    return {
+        "d": float(getattr(params, "d")),
+        "a_l": float(getattr(params, "a")),
+        "b_l": float(getattr(params, "b")),
+        "a_r": float(getattr(params, "a")),
+        "b_r": float(getattr(params, "b")),
+        "toe_length": 0.0,
+        "toe_angle": 0.0,
+    }
+
+
+def total_moving_length(params: object) -> float:
+    """The total moving-link length of a design, in mm.
+
+    Parameters
+    ----------
+    params : ExtendedLinkParams or MechanismParams
+        The design to measure.
+
+    Returns
+    -------
+    float
+        The sum of the two chains and of the rigid toe.
+    """
+    if hasattr(params, "a_l"):
+        return (
+            float(getattr(params, "a_l"))
+            + float(getattr(params, "b_l"))
+            + float(getattr(params, "a_r"))
+            + float(getattr(params, "b_r"))
+            + float(getattr(params, "toe_length_mm"))
+        )
+    return 2.0 * float(getattr(params, "a")) + 2.0 * float(getattr(params, "b"))
+
+
+def link_legend_labels(params: object) -> dict[str, str]:
+    """The live legend labels of the bars of a design.
+
+    The lengths live in the legend itself, so the reader never has to look
+    at two places for the same number.
+
+    Parameters
+    ----------
+    params : ExtendedLinkParams or MechanismParams
+        The design to describe.
+
+    Returns
+    -------
+    dict[str, str]
+        The labels, keyed by the role of the bar: "chassis",
+        "left_proximal", "left_distal", "right_proximal", "right_distal",
+        and "toe" when the leg carries a toe.
+    """
+    lengths = link_lengths(params)
+    labels = {
+        "chassis": f"Ground chassis (d = {lengths['d']:.1f} mm)",
+        "left_proximal": f"Left proximal (a_L = {lengths['a_l']:.1f} mm)",
+        "left_distal": f"Left distal (b_L = {lengths['b_l']:.1f} mm)",
+        "right_proximal": f"Right proximal (a_R = {lengths['a_r']:.1f} mm)",
+        "right_distal": f"Right distal (b_R = {lengths['b_r']:.1f} mm)",
+    }
+    if lengths["toe_length"] > 0.0:
+        labels["toe"] = (
+            f"Rigid toe (L_ext = {lengths['toe_length']:.1f} mm @ "
+            f"{lengths['toe_angle']:.0f}°)"
+        )
+    return labels
 
 
 def dimension_card_rows(
@@ -250,7 +419,12 @@ def dimension_card_rows(
     tolerance_ratio: float | None = None,
     tolerance_mm: float = 0.5,
 ) -> list[tuple[str, str, str]]:
-    """The rows of the dimension and robustness card of a design.
+    """The rows of the robustness and objective card of a design.
+
+    The card holds the three numbers that do not belong to a single bar:
+    the moving length, the worst observed margin, and the result of the
+    fabrication-tolerance check. The lengths of the bars themselves live in
+    the legend.
 
     Parameters
     ----------
@@ -269,25 +443,13 @@ def dimension_card_rows(
     list[tuple[str, str, str]]
         The rows of the card: a label, a value, and a colour.
     """
-    rows: list[tuple[str, str, str]] = []
-    if hasattr(params, "a_l"):
-        rows.append(("d", f"{float(getattr(params, 'd')):.1f} mm", CHASSIS_COLOR))
-        rows.append(("a_L", f"{float(getattr(params, 'a_l')):.1f} mm", LEFT_COLOR))
-        rows.append(("b_L", f"{float(getattr(params, 'b_l')):.1f} mm", LEFT_COLOR))
-        rows.append(("a_R", f"{float(getattr(params, 'a_r')):.1f} mm", RIGHT_COLOR))
-        rows.append(("b_R", f"{float(getattr(params, 'b_r')):.1f} mm", RIGHT_COLOR))
-        rows.append(
-            (
-                "Toe",
-                f"{float(getattr(params, 'toe_length_mm')):.1f} mm @ "
-                f"{float(getattr(params, 'toe_angle_deg')):.0f} deg",
-                TOE_COLOR,
-            )
+    rows: list[tuple[str, str, str]] = [
+        (
+            "Moving length",
+            f"{total_moving_length(params):.1f} mm",
+            CHASSIS_COLOR,
         )
-    else:
-        rows.append(("d", f"{float(getattr(params, 'd')):.1f} mm", CHASSIS_COLOR))
-        rows.append(("a", f"{float(getattr(params, 'a')):.1f} mm", LEFT_COLOR))
-        rows.append(("b", f"{float(getattr(params, 'b')):.1f} mm", RIGHT_COLOR))
+    ]
 
     if worst_margin is not None and math.isfinite(float(worst_margin)):
         value = float(worst_margin)
@@ -304,13 +466,13 @@ def dimension_card_rows(
         value = float(tolerance_ratio)
         rows.append(
             (
-                f"+-{tolerance_mm:.1f} mm tol",
+                f"±{tolerance_mm:.1f} mm tol",
                 f"{value * 100.0:.0f}% pass",
                 "tab:green" if value >= 1.0 else "tab:red",
             )
         )
     else:
-        rows.append((f"+-{tolerance_mm:.1f} mm tol", "n/a", "0.45"))
+        rows.append((f"±{tolerance_mm:.1f} mm tol", "n/a", "0.45"))
     return rows
 
 
@@ -391,7 +553,7 @@ def _draw_link(
     left_color: str,
     right_color: str,
     chassis_color: str = CHASSIS_COLOR,
-    label: str | None = None,
+    labels: dict[str, str] | None = None,
     show_joint_labels: bool = True,
 ) -> None:
     """Draw one linkage configuration as its five bars.
@@ -418,8 +580,9 @@ def _draw_link(
         The colour of the chain that hangs from the pivot B.
     chassis_color : str
         The colour of the ground chassis bar.
-    label : str or None
-        An optional legend label.
+    labels : dict[str, str] or None
+        The legend labels of the bars, keyed by their role. None leaves the
+        bars without their own entries.
     show_joint_labels : bool
         True to give the joint markers their own legend entries.
     """
@@ -433,6 +596,8 @@ def _draw_link(
     base_left = params.base_left
     base_right = params.base_right
 
+    entries = labels or {}
+
     # The ground chassis: the bar that carries the two motors.
     axes.plot(  # type: ignore[attr-defined]
         [base_left[0], base_right[0]],
@@ -440,6 +605,7 @@ def _draw_link(
         color=chassis_color,
         linewidth=3.0,
         zorder=1,
+        label=_legend_label(entries.get("chassis")),
     )
     # The left chain: the proximal link A -> E and the distal link E -> P.
     axes.plot(  # type: ignore[attr-defined]
@@ -448,7 +614,7 @@ def _draw_link(
         color=left_color,
         linewidth=2.0,
         zorder=2,
-        label=_legend_label(label),
+        label=_legend_label(entries.get("left_proximal")),
     )
     axes.plot(  # type: ignore[attr-defined]
         [knee_e[0], foot[0]],
@@ -457,6 +623,7 @@ def _draw_link(
         linewidth=2.0,
         linestyle="--",
         zorder=2,
+        label=_legend_label(entries.get("left_distal")),
     )
     # The right chain: the proximal link B -> F and the distal link F -> P.
     axes.plot(  # type: ignore[attr-defined]
@@ -465,6 +632,7 @@ def _draw_link(
         color=right_color,
         linewidth=2.0,
         zorder=2,
+        label=_legend_label(entries.get("right_proximal")),
     )
     axes.plot(  # type: ignore[attr-defined]
         [knee_f[0], foot[0]],
@@ -473,6 +641,7 @@ def _draw_link(
         linewidth=2.0,
         linestyle="--",
         zorder=2,
+        label=_legend_label(entries.get("right_distal")),
     )
     # The joints: the two driven motors, the two passive knees, the foot.
     axes.plot(  # type: ignore[attr-defined]
@@ -483,7 +652,7 @@ def _draw_link(
         linestyle="none",
         color=chassis_color,
         zorder=4,
-        label=_legend_label("actuated motors A, B" if show_joint_labels else None),
+        label=_legend_label("Motors A, B" if show_joint_labels else None),
     )
     axes.plot(  # type: ignore[attr-defined]
         [knee_e[0]],
@@ -511,7 +680,7 @@ def _draw_link(
         linestyle="none",
         color=FOOT_COLOR,
         zorder=5,
-        label=_legend_label("foot P" if show_joint_labels else None),
+        label=_legend_label("Foot / Toe" if show_joint_labels else None),
     )
 
 
@@ -708,9 +877,10 @@ def plot_mechanism(
             color="0.75",
             linewidth=1.0,
             zorder=0,
-            label="target path",
+            label="Target path A",
         )
 
+    entries = link_legend_labels(params)
     foot = _resolve_foot(params, q, foot_or_branch)
     angles = np.asarray(q, dtype=np.float64).reshape(2)
     if box is not None and mount is not None:
@@ -730,6 +900,7 @@ def plot_mechanism(
             color=CHASSIS_COLOR,
             linewidth=3.0,
             zorder=1,
+            label=entries["chassis"],
         )
         axes.plot(  # type: ignore[attr-defined]
             [placed[0, 0], placed[2, 0]],
@@ -737,7 +908,7 @@ def plot_mechanism(
             color=LEFT_COLOR,
             linewidth=2.0,
             zorder=2,
-            label="mechanism",
+            label=entries["left_proximal"],
         )
         axes.plot(  # type: ignore[attr-defined]
             [placed[2, 0], placed[4, 0]],
@@ -746,6 +917,7 @@ def plot_mechanism(
             linewidth=2.0,
             linestyle="--",
             zorder=2,
+            label=entries["left_distal"],
         )
         axes.plot(  # type: ignore[attr-defined]
             [placed[1, 0], placed[3, 0]],
@@ -753,6 +925,7 @@ def plot_mechanism(
             color=RIGHT_COLOR,
             linewidth=2.0,
             zorder=2,
+            label=entries["right_proximal"],
         )
         axes.plot(  # type: ignore[attr-defined]
             [placed[3, 0], placed[4, 0]],
@@ -761,6 +934,7 @@ def plot_mechanism(
             linewidth=2.0,
             linestyle="--",
             zorder=2,
+            label=entries["right_distal"],
         )
         axes.plot(  # type: ignore[attr-defined]
             placed[0:2, 0],
@@ -770,7 +944,7 @@ def plot_mechanism(
             linestyle="none",
             color=CHASSIS_COLOR,
             zorder=4,
-            label="actuated motors A, B",
+            label="Motors A, B",
         )
         axes.plot(  # type: ignore[attr-defined]
             [placed[4, 0]],
@@ -780,7 +954,7 @@ def plot_mechanism(
             linestyle="none",
             color=FOOT_COLOR,
             zorder=5,
-            label="foot P",
+            label="Foot / Toe",
         )
         draw_packaging_overlay(axes, box)
     else:
@@ -791,7 +965,7 @@ def plot_mechanism(
             foot,
             left_color=LEFT_COLOR,
             right_color=RIGHT_COLOR,
-            label="mechanism",
+            labels=entries,
         )
     _reserve_right_margin(figure)
     _pin_legend(axes)
@@ -920,7 +1094,7 @@ def plot_extended_mechanism(
             color="0.75",
             linewidth=1.0,
             zorder=0,
-            label="target path A",
+            label="Target path A",
         )
     if secondary_path is not None:
         points = np.asarray(secondary_path.points, dtype=np.float64)
@@ -946,6 +1120,8 @@ def plot_extended_mechanism(
         base_left, base_right, knee_e, knee_f, foot, toe = placed
         draw_packaging_overlay(axes, box)
 
+    entries = link_legend_labels(params)
+
     # The ground chassis.
     axes.plot(  # type: ignore[attr-defined]
         [base_left[0], base_right[0]],
@@ -953,6 +1129,7 @@ def plot_extended_mechanism(
         color=CHASSIS_COLOR,
         linewidth=3.0,
         zorder=1,
+        label=entries["chassis"],
     )
     # The left chain.
     axes.plot(  # type: ignore[attr-defined]
@@ -961,7 +1138,7 @@ def plot_extended_mechanism(
         color=LEFT_COLOR,
         linewidth=2.0,
         zorder=2,
-        label="left chain",
+        label=entries["left_proximal"],
     )
     axes.plot(  # type: ignore[attr-defined]
         [knee_e[0], foot[0]],
@@ -970,6 +1147,7 @@ def plot_extended_mechanism(
         linewidth=2.0,
         linestyle="--",
         zorder=2,
+        label=entries["left_distal"],
     )
     # The right chain.
     axes.plot(  # type: ignore[attr-defined]
@@ -978,7 +1156,7 @@ def plot_extended_mechanism(
         color=RIGHT_COLOR,
         linewidth=2.0,
         zorder=2,
-        label="right chain",
+        label=entries["right_proximal"],
     )
     axes.plot(  # type: ignore[attr-defined]
         [knee_f[0], foot[0]],
@@ -987,6 +1165,7 @@ def plot_extended_mechanism(
         linewidth=2.0,
         linestyle="--",
         zorder=2,
+        label=entries["right_distal"],
     )
     # The rigid toe extension.
     if float(params.toe_length_mm) > 0.0:
@@ -996,7 +1175,7 @@ def plot_extended_mechanism(
             color=TOE_COLOR,
             linewidth=3.0,
             zorder=3,
-            label="rigid toe",
+            label=entries.get("toe", "Rigid toe"),
         )
     # The joints.
     axes.plot(  # type: ignore[attr-defined]
@@ -1007,7 +1186,7 @@ def plot_extended_mechanism(
         linestyle="none",
         color=CHASSIS_COLOR,
         zorder=4,
-        label="actuated motors A, B",
+        label="Motors A, B",
     )
     axes.plot(  # type: ignore[attr-defined]
         [knee_e[0]], [knee_e[1]], marker="o", markersize=6, linestyle="none",
@@ -1019,12 +1198,12 @@ def plot_extended_mechanism(
     )
     axes.plot(  # type: ignore[attr-defined]
         [foot[0]], [foot[1]], marker="D", markersize=8, linestyle="none",
-        color=FOOT_COLOR, zorder=5, label="foot P",
+        color=FOOT_COLOR, zorder=5, label="Foot / Toe",
     )
     if float(params.toe_length_mm) > 0.0:
         axes.plot(  # type: ignore[attr-defined]
             [toe[0]], [toe[1]], marker="^", markersize=8, linestyle="none",
-            color=TOE_COLOR, zorder=5, label="toe T",
+            color=TOE_COLOR, zorder=5, label="_nolegend_",
         )
 
     if card_rows:
