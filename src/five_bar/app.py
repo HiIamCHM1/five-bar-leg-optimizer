@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -85,7 +86,8 @@ from .io import export_csv, export_json, load_path, sample_paths
 from .kinematics import angle_diff, forward_kinematics
 from .optimizer import optimize_design
 from .packaging import (
-    FREEHAND_MIN_SPACING_MM,
+    FREEHAND_JITTER_TOL_MM,
+    FREEHAND_STROKE_SPACING_MM,
     REFERENCE_BASE_SPACING_MM,
     MotorMount,
     PackagedOptimizationResult,
@@ -93,9 +95,11 @@ from .packaging import (
     PackagingBox,
     evaluate_packaged_design,
     local_to_world,
+    normalize_stroke_spacing,
     optimize_packaged_design,
     slide_bounds,
     smooth_path_points,
+    translate_path_clamped,
     world_to_local,
 )
 from .types import (
@@ -108,6 +112,7 @@ from .types import (
 )
 
 __all__ = [
+    "AnimationClock",
     "AnimationEnvelope",
     "AnimationFrame",
     "OptimizeWorker",
@@ -117,7 +122,10 @@ __all__ = [
     "animation_envelope",
     "build_animation_frames",
     "build_extended_animation_frames",
+    "foot_arc_length",
+    "frame_index_at_distance",
     "interpolate_frames",
+    "interpolate_frames_at_distance",
     "run",
     "main",
 ]
@@ -163,6 +171,32 @@ LIVE_UPDATE_INTERVAL_MS = 30
 #: The pick radius of a chassis motor on the canvas, in mm. Kept for the
 #: callers that work in data coordinates.
 MOTOR_PICK_RADIUS_MM = 6.0
+
+#: The physical speed of the foot during the animation, in mm/s.
+#:
+#: The animation is parameterized by the arc length of the trajectory
+#: rather than by the sample index, so a path with many samples does not
+#: play slower than a sparse one. The same shape always moves at the same
+#: physical speed.
+DEFAULT_ANIMATION_SPEED_MM_S = 80.0
+
+#: The speed factors the speed selector of the animation offers.
+ANIMATION_SPEED_FACTORS: tuple[tuple[str, float], ...] = (
+    ("0.25x", 0.25),
+    ("0.5x", 0.5),
+    ("1.0x", 1.0),
+    ("1.5x", 1.5),
+    ("2.0x", 2.0),
+    ("3.0x", 3.0),
+)
+
+#: The index of the speed factor the selector starts at.
+ANIMATION_SPEED_DEFAULT_INDEX = 2
+
+#: The longest time step one animation tick may advance, in seconds.
+#:
+#: A stall of the window must not jump the foot across the whole path.
+MAX_ANIMATION_STEP_S = 0.25
 
 
 # --------------------------------------------------------------------------
@@ -417,6 +451,204 @@ def interpolate_frames(frames: list[AnimationFrame], phase: float) -> AnimationF
         valid=True,
         toe=toe,
     )
+
+
+def foot_arc_length(frames: list[AnimationFrame]) -> np.ndarray:
+    """The cumulative arc length of the foot trajectory, in mm.
+
+    The distances are measured along the polyline of the tracked foot, so
+    they hold for the mechanism and not only for the target path. A frame
+    without a tracked configuration carries no distance, so it repeats the
+    distance of the frame before it.
+
+    Parameters
+    ----------
+    frames : list[AnimationFrame]
+        The frames of the trajectory, in path order.
+
+    Returns
+    -------
+    (N,) float64
+        The distance from the first frame to every frame, in mm. The first
+        entry is zero, and the last one is the total length.
+    """
+    distances = np.zeros(len(frames), dtype=np.float64)
+    if not frames:
+        return distances
+    total = 0.0
+    previous: np.ndarray | None = None
+    for index, frame in enumerate(frames):
+        if frame.valid:
+            foot = np.asarray(frame.foot, dtype=np.float64).reshape(2)
+            if previous is not None:
+                total += float(np.hypot(*(foot - previous)))
+            previous = foot
+        distances[index] = total
+    return distances
+
+
+def frame_index_at_distance(distances: np.ndarray, distance_mm: float) -> float:
+    """The fractional frame index at an arc-length position.
+
+    The bracketing segment is found with ``np.searchsorted`` on the
+    cumulative distances, so the position does not depend on how many
+    samples the path was evaluated with.
+
+    Parameters
+    ----------
+    distances : (N,) float64
+        The cumulative arc length of the trajectory, in mm.
+    distance_mm : float
+        The wanted distance along the trajectory, in mm. It wraps around
+        the end of the trajectory.
+
+    Returns
+    -------
+    float
+        The fractional index of the frame, from 0 to N - 1.
+    """
+    values = np.asarray(distances, dtype=np.float64).reshape(-1)
+    count = int(values.size)
+    if count < 2:
+        return 0.0
+    total = float(values[-1])
+    if total <= 0.0:
+        return 0.0
+    position = float(distance_mm) % total
+    index = int(np.searchsorted(values, position, side="right")) - 1
+    index = min(max(index, 0), count - 2)
+    span = float(values[index + 1] - values[index])
+    if span <= 0.0:
+        return float(index)
+    fraction = (position - float(values[index])) / span
+    return float(index) + min(max(fraction, 0.0), 1.0)
+
+
+def interpolate_frames_at_distance(
+    frames: list[AnimationFrame],
+    distance_mm: float,
+    distances: np.ndarray | None = None,
+) -> AnimationFrame:
+    """The pose at a physical distance along the trajectory.
+
+    The two neighbouring frames are blended through their wrapped angle
+    difference, so the motion never takes the short way round a branch
+    cut of the tracked forward-kinematics branch.
+
+    Parameters
+    ----------
+    frames : list[AnimationFrame]
+        The frames to walk through.
+    distance_mm : float
+        The distance along the trajectory, in mm.
+    distances : (N,) float64 or None
+        The cumulative arc length of the trajectory. It is computed when it
+        is not given.
+
+    Returns
+    -------
+    AnimationFrame
+        The blended frame.
+
+    Raises
+    ------
+    ValueError
+        When the frame list is empty.
+    """
+    if not frames:
+        raise ValueError("there are no frames to interpolate")
+    if distances is None:
+        distances = foot_arc_length(frames)
+    count = len(frames)
+    index = frame_index_at_distance(distances, distance_mm)
+    lower = int(math.floor(index))
+    if not frames[lower].valid:
+        # A frame without a tracked configuration carries no pose, so the
+        # nearest frame that has one is shown instead.
+        valid = [position for position, frame in enumerate(frames) if frame.valid]
+        if not valid:
+            return frames[lower]
+        nearest = min(valid, key=lambda position: abs(position - lower))
+        return frames[nearest]
+    return interpolate_frames(frames, index / float(count))
+
+
+@dataclass
+class AnimationClock:
+    """The playback clock of the animated motion.
+
+    The clock walks the foot along the trajectory at a constant physical
+    speed, so the same shape always plays at the same rate, no matter how
+    many samples the evaluation produced and no matter how fine the
+    ``sample spacing [mm]`` of the run was.
+
+    Attributes
+    ----------
+    speed_mm_s : float
+        The physical speed of the foot, in mm/s.
+    distance_mm : float
+        The distance along the trajectory the foot has covered, in mm.
+    advanced_mm : float
+        The total distance the foot has walked since the trajectory was
+        loaded, in mm. It keeps counting when the trajectory wraps around.
+    total_length_mm : float
+        The total arc length of the trajectory, in mm.
+    closed : bool
+        True when the trajectory is a cycle.
+    """
+
+    speed_mm_s: float = DEFAULT_ANIMATION_SPEED_MM_S
+    distance_mm: float = 0.0
+    advanced_mm: float = 0.0
+    total_length_mm: float = 0.0
+    closed: bool = True
+
+    def set_trajectory(self, frames: list[AnimationFrame], closed: bool) -> None:
+        """Attach a trajectory to the clock and rewind it.
+
+        Parameters
+        ----------
+        frames : list[AnimationFrame]
+            The frames of the new trajectory.
+        closed : bool
+            True when the trajectory is a cycle.
+        """
+        distances = foot_arc_length(frames)
+        self.total_length_mm = float(distances[-1]) if distances.size else 0.0
+        self.closed = bool(closed)
+        self.distance_mm = 0.0
+        self.advanced_mm = 0.0
+
+    def advance(self, dt: float) -> float:
+        """Advance the clock by a time step.
+
+        Parameters
+        ----------
+        dt : float
+            The time step, in seconds.
+
+        Returns
+        -------
+        float
+            The new distance along the trajectory, in mm. A closed
+            trajectory wraps around at its end, and an open one plays from
+            the start again once it is done.
+        """
+        step = float(self.speed_mm_s) * max(float(dt), 0.0)
+        self.advanced_mm += step
+        self.distance_mm += step
+        total = float(self.total_length_mm)
+        if total > 0.0:
+            self.distance_mm = math.fmod(self.distance_mm, total)
+        return self.distance_mm
+
+    @property
+    def phase(self) -> float:
+        """The normalized position along the trajectory, from 0 to 1."""
+        total = float(self.total_length_mm)
+        if total <= 0.0:
+            return 0.0
+        return (float(self.distance_mm) / total) % 1.0
 
 
 def build_extended_animation_frames(
@@ -858,6 +1090,13 @@ class MainWindow(QMainWindow):
         self._worker: OptimizeWorker | None = None
         self._frames: list[AnimationFrame] = []
         self._phase = 0.0
+        #: The cumulative arc length of the loaded trajectory, in mm.
+        self._animation_distances: np.ndarray = np.zeros(0, dtype=np.float64)
+        #: The playback clock, which walks the foot at a constant physical
+        #: speed along the trajectory.
+        self._animation_clock = AnimationClock()
+        #: The wall clock reading of the last animation tick, in seconds.
+        self._animation_last_tick: float | None = None
 
         #: The raw vertices of the drawn target path A, in box coordinates.
         self._raw_path_points: list[tuple[float, float]] = []
@@ -1021,6 +1260,7 @@ class MainWindow(QMainWindow):
             ("Place Motors (Drag A / B)", "motors"),
             ("Draw: Click Waypoints", "waypoints"),
             ("Draw: Freehand Drag", "freehand"),
+            ("Move Path (Drag Curve)", "move"),
         ):
             self.canvas_mode_combo.addItem(label, mode)
         self.canvas_mode_combo.currentIndexChanged.connect(self._on_mode_changed)
@@ -1460,10 +1700,28 @@ class MainWindow(QMainWindow):
         self.animation_view.on_motor_dragged = self._on_motor_dragged
         self.animation_view.on_point_added = self._on_point_added
         self.animation_view.on_stroke_finished = self._on_stroke_finished
+        self.animation_view.on_path_snapshot = self._on_path_snapshot
+        self.animation_view.on_path_translated = self._on_path_translated
+        self.animation_view.on_path_drag_finished = self._on_path_drag_finished
         self.animation_button = QPushButton("Play / pause")
         self.animation_button.clicked.connect(self._on_animation_clicked)
         self.animation_fit_button = QPushButton("Fit / Reset View")
         self.animation_fit_button.clicked.connect(self._on_animation_fit_clicked)
+        self.animation_speed_combo = QComboBox()
+        for label, factor in ANIMATION_SPEED_FACTORS:
+            self.animation_speed_combo.addItem(label, float(factor))
+        self.animation_speed_combo.setCurrentIndex(ANIMATION_SPEED_DEFAULT_INDEX)
+        self.animation_speed_combo.setToolTip(
+            "Speed [0.25x .. 3.0x] of the animated foot"
+        )
+        self.animation_speed_combo.currentIndexChanged.connect(
+            self._on_animation_speed_changed
+        )
+        self._on_animation_speed_changed(self.animation_speed_combo.currentIndex())
+        self.animation_speed_label = QLabel("Speed")
+        self.animation_speed_label.setToolTip(
+            "Speed [0.25x .. 3.0x] of the animated foot"
+        )
         self.animation_slider = QSlider(Qt.Horizontal)
         self.animation_slider.setRange(0, 1000)
         self.animation_slider.setToolTip("Scrub through the motion")
@@ -1471,6 +1729,8 @@ class MainWindow(QMainWindow):
 
         controls = QHBoxLayout()
         controls.addWidget(self.animation_button)
+        controls.addWidget(self.animation_speed_label)
+        controls.addWidget(self.animation_speed_combo)
         controls.addWidget(self.animation_slider, 1)
         controls.addWidget(self.animation_fit_button)
         self.animation_page.layout().addLayout(controls)
@@ -2627,9 +2887,10 @@ class MainWindow(QMainWindow):
             The evaluated report.
         """
         if isinstance(params, ExtendedLinkParams):
-            self._frames = build_extended_animation_frames(params, report)
+            frames = build_extended_animation_frames(params, report)
         else:
-            self._frames = build_animation_frames(params, report)
+            frames = build_animation_frames(params, report)
+        self._load_frames(frames, closed=bool(self.current_path().closed))
         self.animation_view.set_trajectory(
             self._frames,
             params,
@@ -2644,6 +2905,26 @@ class MainWindow(QMainWindow):
             # The first pose is drawn straight away, so the canvas shows the
             # mechanism without waiting for the animation to start.
             self.animation_view.update(params, self._frames[0], trace=False)
+
+    def _load_frames(self, frames: list[AnimationFrame], closed: bool) -> None:
+        """Take a new trajectory and rewind the playback clock.
+
+        The cumulative arc length of the trajectory is measured once, so
+        the playback can walk the foot along it at a constant physical
+        speed.
+
+        Parameters
+        ----------
+        frames : list[AnimationFrame]
+            The frames of the new trajectory.
+        closed : bool
+            True when the trajectory is a cycle.
+        """
+        self._frames = list(frames)
+        self._animation_distances = foot_arc_length(self._frames)
+        self._animation_clock.set_trajectory(self._frames, closed=closed)
+        self._animation_last_tick = None
+        self._phase = 0.0
 
     def _load_startup_animation(self) -> None:
         """Fit the animation axes to the design and the path at startup.
@@ -2897,7 +3178,7 @@ class MainWindow(QMainWindow):
         """
         mode = str(self.canvas_mode_combo.currentData())
         self.animation_view.mode = mode
-        if mode in ("motors", "waypoints", "freehand"):
+        if mode in ("motors", "waypoints", "freehand", "move"):
             self.animation_view.disable_toolbar_pan()
 
     def _on_smoothing_slider_changed(self, value: int) -> None:
@@ -2983,8 +3264,88 @@ class MainWindow(QMainWindow):
         self._raw_for(self._target_path).append((float(values[0]), float(values[1])))
         self._refresh_drawn_path()
 
-    def _on_stroke_finished(self) -> None:
-        """React to the end of a freehand stroke."""
+    def _on_stroke_finished(
+        self,
+        points: np.ndarray | None = None,
+        count: int = 0,
+    ) -> None:
+        """React to the end of a freehand stroke.
+
+        The stroke is resampled at a uniform spacing before it is stored,
+        so the vertex density of the drawn path does not depend on how
+        fast the user dragged. The raw vertices the stroke added are
+        replaced by the resampled ones.
+
+        Parameters
+        ----------
+        points : (N, 2) float64 or None
+            The resampled stroke, or None when the stroke was too short to
+            be resampled.
+        count : int
+            The number of raw vertices the stroke added to the buffer.
+        """
+        raw = self._raw_for(self._target_path)
+        if points is not None and count > 0:
+            removed = min(int(count), len(raw))
+            del raw[len(raw) - removed:]
+            array = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+            raw.extend((float(x), float(y)) for x, y in array)
+        self._refresh_drawn_path()
+        self._after_packaging_change()
+
+    def _on_path_snapshot(self) -> np.ndarray:
+        """The vertices of the curve the move mode drags.
+
+        A built-in example is copied into the custom buffer first, so a
+        built-in curve can be dragged as well.
+
+        Returns
+        -------
+        (N, 2) float64
+            The vertices of the dragged curve, in the frame the canvas
+            draws in.
+        """
+        raw = self._raw_for(self._target_path)
+        if not raw:
+            points = np.asarray(
+                self.current_path().points, dtype=np.float64
+            ).reshape(-1, 2)
+            raw.extend((float(x), float(y)) for x, y in points)
+            self._refresh_drawn_path()
+        return np.asarray(raw, dtype=np.float64).reshape(-1, 2)
+
+    def _on_path_translated(
+        self, snapshot: np.ndarray, delta: np.ndarray
+    ) -> None:
+        """Slide the dragged curve along with the mouse.
+
+        The whole curve is translated rigidly, so its shape never changes,
+        and the translation is clamped, so the curve stops at the
+        clearance wall of the box.
+
+        Parameters
+        ----------
+        snapshot : (N, 2) float64
+            The vertices of the curve when the drag started.
+        delta : (2,) float64
+            The drag of the mouse since the press, in mm.
+        """
+        points = np.asarray(snapshot, dtype=np.float64).reshape(-1, 2)
+        if points.shape[0] == 0:
+            return
+        box = self.current_box() if self.packaging_check.isChecked() else None
+        moved = translate_path_clamped(
+            points, np.asarray(delta, dtype=np.float64).reshape(-1), box=box
+        )
+        raw = self._raw_for(self._target_path)
+        raw[:] = [(float(x), float(y)) for x, y in moved]
+        self._refresh_drawn_path()
+        # The live preview follows the curve while it is dragged, so the
+        # mechanism is seen under its new position at once.
+        self._request_live_update()
+
+    def _on_path_drag_finished(self) -> None:
+        """React to the end of a curve drag."""
         self._refresh_drawn_path()
         self._after_packaging_change()
 
@@ -3333,7 +3694,8 @@ class MainWindow(QMainWindow):
         self._show_figure(self.comparison_page, figure)
         # The compared design becomes the motion the animation plays.
         self._analysis_params = optimized
-        self._frames = build_animation_frames(optimized, optimized_report)
+        self._load_frames(build_animation_frames(optimized, optimized_report),
+                          closed=bool(path.closed))
         self.animation_view.set_trajectory(
             self._frames,
             optimized,
@@ -3359,6 +3721,11 @@ class MainWindow(QMainWindow):
             except Exception as exc:  # noqa: BLE001
                 self.status_label.setText(f"animation failed: {exc}")
                 return
+        self._animation_clock.distance_mm = 0.0
+        self._animation_clock.advanced_mm = 0.0
+        # The clock starts now, so the first tick measures the real time
+        # that has passed since the playback began.
+        self._animation_last_tick = time.perf_counter()
         self._phase = 0.0
         self.animation_timer.start()
         self.plot_tabs.setCurrentWidget(self.animation_page)
@@ -3366,6 +3733,25 @@ class MainWindow(QMainWindow):
     def _on_animation_fit_clicked(self) -> None:
         """Fit the animation axes to the whole trajectory again."""
         self.animation_view.fit_view()
+
+    def _on_animation_speed_changed(self, index: int) -> None:
+        """Take the playback speed from the speed selector.
+
+        The selector carries a factor of the default physical speed, so
+        the foot always moves at a speed the user can read off the
+        control.
+
+        Parameters
+        ----------
+        index : int
+            The new index of the speed picker.
+        """
+        factor = self.animation_speed_combo.itemData(index)
+        try:
+            value = float(factor)
+        except (TypeError, ValueError):
+            value = 1.0
+        self._animation_clock.speed_mm_s = DEFAULT_ANIMATION_SPEED_MM_S * value
 
     def _on_animation_slider_changed(self, value: int) -> None:
         """Scrub to the frame the slider points at.
@@ -3380,7 +3766,10 @@ class MainWindow(QMainWindow):
         self.animation_timer.stop()
         maximum = max(int(self.animation_slider.maximum()), 1)
         self._phase = float(value) / float(maximum)
-        frame = interpolate_frames(self._frames, self._phase)
+        self._animation_clock.distance_mm = self._phase * float(
+            self._animation_clock.total_length_mm
+        )
+        frame = self._frame_at_distance(self._animation_clock.distance_mm)
         self.animation_view.update(self._analysis_params, frame)
 
     def _sync_slider_to_phase(self) -> None:
@@ -3390,14 +3779,71 @@ class MainWindow(QMainWindow):
         self.animation_slider.setValue(int(round(self._phase * maximum)))
         self.animation_slider.blockSignals(False)
 
+    def _frame_at_distance(self, distance_mm: float) -> AnimationFrame:
+        """The pose at a physical distance along the trajectory.
+
+        Parameters
+        ----------
+        distance_mm : float
+            The distance along the trajectory, in mm.
+
+        Returns
+        -------
+        AnimationFrame
+            The blended pose.
+        """
+        return interpolate_frames_at_distance(
+            self._frames, distance_mm, self._animation_distances
+        )
+
+    def advance_animation(self, dt: float) -> AnimationFrame | None:
+        """Advance the animation by a time step and draw the new pose.
+
+        The foot moves along the trajectory at a constant physical speed,
+        so the same shape always plays at the same rate, no matter how
+        many samples it was evaluated with and how fine the sample
+        spacing of the run was.
+
+        Parameters
+        ----------
+        dt : float
+            The time step, in seconds.
+
+        Returns
+        -------
+        AnimationFrame or None
+            The pose that was drawn, or None when there is nothing to play.
+        """
+        if not self._frames or self._analysis_params is None:
+            return None
+        distance = self._animation_clock.advance(dt)
+        frame = self._frame_at_distance(distance)
+        self._phase = self._animation_clock.phase
+        self.animation_view.update(self._analysis_params, frame)
+        self._sync_slider_to_phase()
+        return frame
+
+    def _animation_dt(self) -> float:
+        """The time since the last animation tick, in seconds.
+
+        Returns
+        -------
+        float
+            The time step, in seconds. A stall of the window is capped, so
+            the foot never jumps across the whole path.
+        """
+        now = time.perf_counter()
+        previous = self._animation_last_tick
+        self._animation_last_tick = now
+        if previous is None:
+            return float(self.animation_timer.interval()) / 1000.0
+        return min(max(now - previous, 0.0), MAX_ANIMATION_STEP_S)
+
     def _on_animation_tick(self) -> None:
         """Advance the animation by one step."""
         if not self._frames or self._analysis_params is None:
             return
-        self._phase = (self._phase + 0.01) % 1.0
-        frame = interpolate_frames(self._frames, self._phase)
-        self.animation_view.update(self._analysis_params, frame)
-        self._sync_slider_to_phase()
+        self.advance_animation(self._animation_dt())
 
 
 class _AnimationView:
@@ -3574,7 +4020,8 @@ class _AnimationView:
         self.mount: MotorMount | None = None
         #: The artists of the packaging overlay, keyed by their role.
         self.packaging_artists: dict[str, Any] = {}
-        #: The interaction mode: "view", "motors", "waypoints", or "freehand".
+        #: The interaction mode: "view", "motors", "waypoints", "freehand",
+        #: or "move".
         self.mode: str = "view"
         #: True while the mechanism leaves the safe envelope of the box.
         self.out_of_box: bool = False
@@ -3586,13 +4033,27 @@ class _AnimationView:
         self._stroke_active: bool = False
         #: The last recorded point of the freehand stroke.
         self._stroke_last: np.ndarray = np.zeros(2, dtype=np.float64)
+        #: The raw vertices of the freehand stroke that is being recorded.
+        self._stroke_points: list[np.ndarray] = []
+        #: True while a curve is being dragged in the move mode.
+        self._move_active: bool = False
+        #: The position of the cursor when the curve drag started, in mm.
+        self._move_origin: np.ndarray = np.zeros(2, dtype=np.float64)
+        #: The vertices of the curve when the drag started, in mm.
+        self._move_snapshot: np.ndarray = np.zeros((0, 2), dtype=np.float64)
 
         #: Called with the pivot name and its new position while dragging.
         self.on_motor_dragged: Any = None
         #: Called with every new vertex of the drawn path.
         self.on_point_added: Any = None
-        #: Called when a freehand stroke ends.
+        #: Called when a freehand stroke ends, with the resampled stroke.
         self.on_stroke_finished: Any = None
+        #: Called for the vertices of the curve a move drag grabs.
+        self.on_path_snapshot: Any = None
+        #: Called with the dragged curve while a move drag is running.
+        self.on_path_translated: Any = None
+        #: Called when a move drag ends.
+        self.on_path_drag_finished: Any = None
 
         self.canvas.mpl_connect("scroll_event", self.on_scroll)
         self.canvas.mpl_connect("button_press_event", self.on_press)
@@ -4060,9 +4521,76 @@ class _AnimationView:
             self.on_point_added(point)
 
     def _notify_stroke_finished(self) -> None:
-        """Tell the window that a freehand stroke ended."""
+        """Tell the window that a freehand stroke ended.
+
+        The stroke is resampled at a uniform spacing first, so the vertex
+        density of the drawn path does not depend on how fast the user
+        dragged.
+        """
+        count = len(self._stroke_points)
+        points = self._resampled_stroke()
         if self.on_stroke_finished is not None:
-            self.on_stroke_finished()
+            self.on_stroke_finished(points, count)
+
+    def _resampled_stroke(self) -> np.ndarray | None:
+        """The freehand stroke, resampled at a uniform spacing.
+
+        Returns
+        -------
+        (N, 2) float64 or None
+            The resampled stroke, or None when the stroke was too short to
+            be resampled at all.
+        """
+        raw = list(self._stroke_points)
+        self._stroke_points = []
+        if len(raw) < 2:
+            return None
+        points = np.asarray(raw, dtype=np.float64).reshape(-1, 2)
+        steps = np.hypot(*np.diff(points, axis=0).T)
+        if float(np.sum(steps)) < 1e-6:
+            # The stroke never left the spot it started at.
+            return None
+        # The stroke is resampled as an open polyline, so it keeps the exact
+        # point it started at and the exact point it ended at. A cycle is
+        # closed again by the evaluator, which adds the closing segment.
+        return normalize_stroke_spacing(
+            points, spacing_mm=FREEHAND_STROKE_SPACING_MM
+        )
+
+    def _request_path_snapshot(self) -> np.ndarray:
+        """The vertices of the curve a move drag grabs.
+
+        Returns
+        -------
+        (N, 2) float64
+            The vertices of the curve, in the frame the canvas draws in.
+        """
+        if self.on_path_snapshot is None:
+            return np.zeros((0, 2), dtype=np.float64)
+        points = self.on_path_snapshot()
+        if points is None:
+            return np.zeros((0, 2), dtype=np.float64)
+        return np.asarray(points, dtype=np.float64).reshape(-1, 2)
+
+    def _notify_path_translated(
+        self, snapshot: np.ndarray, delta: np.ndarray
+    ) -> None:
+        """Tell the window that the dragged curve moved.
+
+        Parameters
+        ----------
+        snapshot : (N, 2) float64
+            The vertices of the curve when the drag started.
+        delta : (2,) float64
+            The drag of the mouse since the press, in mm.
+        """
+        if self.on_path_translated is not None:
+            self.on_path_translated(snapshot, delta)
+
+    def _notify_path_drag_finished(self) -> None:
+        """Tell the window that a curve drag ended."""
+        if self.on_path_drag_finished is not None:
+            self.on_path_drag_finished()
 
     def _toolbar_is_active(self) -> bool:
         """True when the navigation toolbar runs a pan or zoom mode.
@@ -4214,6 +4742,8 @@ class _AnimationView:
         In the view mode a left drag pans the canvas. In the motor mode a
         left press on a pivot drags it. In the two drawing modes a left
         press appends a vertex, and a left drag records a freehand stroke.
+        In the move mode a left drag slides the whole curve along with the
+        mouse.
 
         Parameters
         ----------
@@ -4258,7 +4788,17 @@ class _AnimationView:
         if self.mode == "freehand":
             self._stroke_active = True
             self._stroke_last = point
+            self._stroke_points = [point]
             self._notify_point(point)
+            return
+        if self.mode == "move":
+            # The curve is grabbed as a whole, so the drag is measured from
+            # the raw cursor position and not from the clamped one.
+            self._move_active = True
+            self._move_origin = self._data_point(event)
+            self._move_snapshot = self._request_path_snapshot()
+            self.canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self.canvas.draw_idle()
             return
 
         self._pan_origin = (float(event.x), float(event.y))
@@ -4278,11 +4818,18 @@ class _AnimationView:
             point = self._clamped_point(event)
             self._notify_motor(self._drag_target, point - self._drag_offset)
             return
+        if self._move_active:
+            point = self._data_point(event)
+            self._notify_path_translated(self._move_snapshot, point - self._move_origin)
+            return
         if self._stroke_active:
             point = self._clamped_point(event)
             gap = float(np.hypot(*(point - self._stroke_last)))
-            if gap >= FREEHAND_MIN_SPACING_MM:
+            if gap >= FREEHAND_JITTER_TOL_MM:
+                # Micro-jitter of the hand is ignored, so a shaky stroke
+                # does not fill the path with pointless vertices.
                 self._stroke_last = point
+                self._stroke_points.append(point)
                 self._notify_point(point)
             return
         if self._pan_origin is None or self._pan_limits is None:
@@ -4331,6 +4878,10 @@ class _AnimationView:
         if self._stroke_active:
             self._stroke_active = False
             self._notify_stroke_finished()
+        if self._move_active:
+            self._move_active = False
+            self._move_snapshot = np.zeros((0, 2), dtype=np.float64)
+            self._notify_path_drag_finished()
         self._pan_origin = None
         self._pan_limits = None
         self.canvas.setCursor(Qt.CursorShape.ArrowCursor)

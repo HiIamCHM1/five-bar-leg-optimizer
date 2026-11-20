@@ -22,9 +22,11 @@ from five_bar.packaging import (
     PackagingBox,
     evaluate_packaged_design,
     local_to_world,
+    normalize_stroke_spacing,
     optimize_packaged_design,
     slide_bounds,
     smooth_path_points,
+    translate_path_clamped,
     world_to_local,
 )
 from five_bar.types import EvalConfig, MechanismParams, TaskPath
@@ -562,3 +564,215 @@ def test_smoothing_is_nondestructive_and_reduces_sharp_corners() -> None:
     )
     assert np.all(clamped[:, 0] >= BOX.x_min)
     assert np.all(clamped[:, 0] <= BOX.x_max)
+
+
+# --------------------------------------------------------------------------
+# Gate 12: the freehand stroke does not depend on the mouse speed
+# --------------------------------------------------------------------------
+
+
+def _fast_stroke() -> np.ndarray:
+    """A 120 mm stroke drawn with five mouse events.
+
+    Returns
+    -------
+    (5, 2) float64
+        The raw vertices of the stroke, in mm.
+    """
+    return np.array(
+        [[0.0, 0.0], [30.0, 0.0], [60.0, 0.0], [90.0, 0.0], [120.0, 0.0]],
+        dtype=np.float64,
+    )
+
+
+def _slow_stroke() -> np.ndarray:
+    """The same 120 mm stroke drawn with a hundred mouse events.
+
+    Returns
+    -------
+    (100, 2) float64
+        The raw vertices of the stroke, in mm.
+    """
+    return np.column_stack(
+        [np.linspace(0.0, 120.0, 100), np.zeros(100, dtype=np.float64)]
+    )
+
+
+def test_normalize_stroke_spacing_ignores_the_mouse_speed() -> None:
+    """The fast and the slow stroke end up with the same vertices."""
+    fast = normalize_stroke_spacing(_fast_stroke())
+    slow = normalize_stroke_spacing(_slow_stroke())
+
+    # The same vertex density, whatever the mouse speed was.
+    assert fast.shape == slow.shape
+    assert fast.shape[0] == 41
+
+    # The very same vertices.
+    assert np.allclose(fast, slow)
+
+    # And they sit exactly 3 mm apart.
+    steps = np.hypot(*np.diff(fast, axis=0).T)
+    assert np.allclose(steps, 3.0)
+
+
+def test_normalize_stroke_spacing_keeps_the_endpoints_of_the_stroke() -> None:
+    """The stroke starts where the user started and ends where it ended."""
+    raw = np.array(
+        [[10.0, 20.0], [40.0, 20.0], [70.0, 55.0]], dtype=np.float64
+    )
+
+    normalized = normalize_stroke_spacing(raw)
+
+    assert normalized.shape[0] > raw.shape[0]
+    assert normalized[0] == pytest.approx(raw[0])
+    assert normalized[-1] == pytest.approx(raw[-1])
+    # The stroke keeps its length.
+    length = float(np.sum(np.hypot(*np.diff(raw, axis=0).T)))
+    resampled = float(np.sum(np.hypot(*np.diff(normalized, axis=0).T)))
+    assert resampled == pytest.approx(length)
+
+
+def test_normalize_stroke_spacing_gives_the_same_smoothing_for_every_speed() -> None:
+    """The smoothing levels 0 to 10 behave the same for every mouse speed."""
+    fast = normalize_stroke_spacing(_fast_stroke())
+    slow = normalize_stroke_spacing(_slow_stroke())
+
+    for level in range(0, 11):
+        assert np.array_equal(
+            smooth_path_points(fast, level=level),
+            smooth_path_points(slow, level=level),
+        )
+
+
+def test_normalize_stroke_spacing_survives_a_degenerate_stroke() -> None:
+    """A stroke that never moved is left alone."""
+    raw = np.array([[10.0, 20.0], [10.0, 20.0], [10.0, 20.0]], dtype=np.float64)
+
+    normalized = normalize_stroke_spacing(raw)
+
+    assert normalized.shape == raw.shape
+    assert np.allclose(normalized, raw)
+
+    # A single point is a stroke of no length.
+    single = np.array([[10.0, 20.0]], dtype=np.float64)
+    assert normalize_stroke_spacing(single).shape == single.shape
+
+    with pytest.raises(ValueError):
+        normalize_stroke_spacing(raw, spacing_mm=0.0)
+    with pytest.raises(ValueError):
+        normalize_stroke_spacing(np.zeros((3, 3), dtype=np.float64))
+
+
+def test_normalize_stroke_spacing_closes_a_cycle_without_a_repeated_point() -> None:
+    """A cycle never repeats its first vertex at the end."""
+    raw = np.array(
+        [[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]], dtype=np.float64
+    )
+
+    normalized = normalize_stroke_spacing(raw, spacing_mm=10.0, closed=True)
+
+    assert normalized.shape[0] == 16
+    assert not np.allclose(normalized[0], normalized[-1])
+
+
+# --------------------------------------------------------------------------
+# Gate 13: a dragged curve is moved rigidly
+# --------------------------------------------------------------------------
+
+
+def _pairwise_distances(points: np.ndarray) -> np.ndarray:
+    """The distances between every pair of points.
+
+    Parameters
+    ----------
+    points : (N, 2) float64
+        The vertices of the curve.
+
+    Returns
+    -------
+    (N, N) float64
+        The distance matrix of the vertices, in mm.
+    """
+    differences = points[:, None, :] - points[None, :, :]
+    return np.hypot(differences[:, :, 0], differences[:, :, 1])
+
+
+def test_translate_path_clamped_moves_the_curve_rigidly() -> None:
+    """Dragging hard against the wall never deforms the curve."""
+    points = np.array(
+        [[100.0, 100.0], [120.0, 110.0], [110.0, 130.0], [95.0, 125.0]],
+        dtype=np.float64,
+    )
+
+    moved = translate_path_clamped(points, np.array([1000.0, 1000.0]), box=BOX)
+
+    # Every pairwise distance survives the drag.
+    assert np.allclose(
+        _pairwise_distances(moved), _pairwise_distances(points), atol=1e-12
+    )
+    # And the curve really moved.
+    assert not np.allclose(moved, points)
+
+    # The curve stops at the clearance wall of the box.
+    assert np.all(moved[:, 0] >= BOX.x_min - 1e-12)
+    assert np.all(moved[:, 0] <= BOX.x_max + 1e-12)
+    assert np.all(moved[:, 1] >= BOX.y_min - 1e-12)
+    assert np.all(moved[:, 1] <= BOX.y_max + 1e-12)
+    # It really touches the wall it was dragged against.
+    assert float(np.max(moved[:, 0])) == pytest.approx(BOX.x_max)
+    assert float(np.max(moved[:, 1])) == pytest.approx(BOX.y_max)
+
+
+def test_translate_path_clamped_keeps_the_curve_inside_the_box() -> None:
+    """A curve that is dragged into a corner stops at the wall."""
+    points = np.array([[60.0, 60.0], [80.0, 70.0]], dtype=np.float64)
+
+    for delta in (
+        np.array([-500.0, -500.0]),
+        np.array([500.0, -500.0]),
+        np.array([-500.0, 500.0]),
+        np.array([500.0, 500.0]),
+        np.array([10.0, 10.0]),
+    ):
+        moved = translate_path_clamped(points, delta, box=BOX)
+        assert np.all(moved[:, 0] >= BOX.x_min - 1e-12)
+        assert np.all(moved[:, 0] <= BOX.x_max + 1e-12)
+        assert np.all(moved[:, 1] >= BOX.y_min - 1e-12)
+        assert np.all(moved[:, 1] <= BOX.y_max + 1e-12)
+        assert np.allclose(
+            _pairwise_distances(moved), _pairwise_distances(points), atol=1e-12
+        )
+
+
+def test_translate_path_clamped_without_a_box_translates_freely() -> None:
+    """Without a box the curve follows the mouse exactly."""
+    points = np.array([[10.0, 20.0], [30.0, 40.0]], dtype=np.float64)
+
+    moved = translate_path_clamped(points, np.array([5.0, -7.0]))
+
+    assert np.allclose(moved, points + np.array([5.0, -7.0]))
+    assert np.allclose(
+        _pairwise_distances(moved), _pairwise_distances(points), atol=1e-12
+    )
+
+
+def test_translate_path_clamped_handles_a_curve_wider_than_the_box() -> None:
+    """A curve that does not fit the box is centred as well as it can be."""
+    wide = np.array([[-50.0, 100.0], [300.0, 120.0]], dtype=np.float64)
+
+    moved = translate_path_clamped(wide, np.array([0.0, 0.0]), box=BOX)
+
+    # The curve is still a rigid translation of the original one.
+    assert np.allclose(
+        _pairwise_distances(moved), _pairwise_distances(wide), atol=1e-12
+    )
+    # The best compromise centres the two of them.
+    assert float(np.mean(moved[:, 0])) == pytest.approx(0.5 * BOX.width_mm)
+
+
+def test_translate_path_clamped_rejects_a_malformed_input() -> None:
+    """The shape of the input is checked."""
+    with pytest.raises(ValueError):
+        translate_path_clamped(np.zeros((3, 3), dtype=np.float64), np.zeros(2))
+    with pytest.raises(ValueError):
+        translate_path_clamped(np.zeros((3, 2), dtype=np.float64), np.zeros(3))

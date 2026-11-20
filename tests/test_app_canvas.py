@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import time
+from dataclasses import replace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -17,15 +18,28 @@ import pytest  # noqa: E402
 from matplotlib.backend_bases import MouseEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from five_bar.app import OUT_OF_BOX_MESSAGE, MainWindow  # noqa: E402
+from five_bar.app import (  # noqa: E402
+    OUT_OF_BOX_MESSAGE,
+    AnimationClock,
+    MainWindow,
+    build_animation_frames,
+    foot_arc_length,
+    interpolate_frames_at_distance,
+)
+from five_bar.evaluator import evaluate_design  # noqa: E402
 from five_bar.packaging import (  # noqa: E402
     FREEHAND_MIN_SPACING_MM,
+    FREEHAND_STROKE_SPACING_MM,
     PackagingBox,
     evaluate_packaged_design,
 )
+from five_bar.types import EvalConfig, MechanismParams, TaskPath  # noqa: E402
 
 #: The default packaging box of the application.
 BOX = PackagingBox(250.0, 250.0, 5.0)
+
+#: The design the window starts with.
+REFERENCE = MechanismParams(d=120.0, a=90.0, b=60.0)
 
 
 @pytest.fixture(scope="session")
@@ -448,3 +462,364 @@ def test_gui_export_carries_the_packaging_section(window, tmp_path) -> None:
     assert "envelope_violation_mm" in packaging
     assert packaging["envelope_ok"] in (True, False)
     assert "envelope" in packaging["violations"]
+
+
+# --------------------------------------------------------------------------
+# Gate 15: the freehand stroke does not depend on the mouse speed
+# --------------------------------------------------------------------------
+
+
+def _stroke_along(view, x_start: float, x_end: float, steps: int) -> None:
+    """Draw a horizontal freehand stroke with a given number of mouse events.
+
+    Parameters
+    ----------
+    view : _AnimationView
+        The canvas that receives the events.
+    x_start, x_end : float
+        The first and the last position of the stroke, in mm.
+    steps : int
+        The number of mouse moves between the press and the release.
+    """
+    y = 60.0
+    _press(view, x_start, y)
+    for index in range(1, steps + 1):
+        fraction = index / float(steps)
+        _motion(view, x_start + (x_end - x_start) * fraction, y)
+    _release(view, x_end, y)
+
+
+@pytest.mark.gui
+def test_gui_freehand_stroke_is_independent_of_the_mouse_speed(window) -> None:
+    """The same shape drawn fast and drawn slow ends up the same."""
+    view = window.animation_view
+    window.canvas_mode_combo.setCurrentIndex(3)  # freehand
+
+    # A fast drag: five mouse events over the same 120 mm.
+    _stroke_along(view, 60.0, 180.0, 4)
+    fast = np.asarray(window.raw_path_points, dtype=np.float64)
+
+    window.clear_path_button.click()
+
+    # A slow drag: a hundred and twenty mouse events over the same 120 mm.
+    _stroke_along(view, 60.0, 180.0, 120)
+    slow = np.asarray(window.raw_path_points, dtype=np.float64)
+
+    # The same vertex density, whatever the mouse speed was.
+    assert fast.shape == slow.shape
+    # The canvas snaps the stroke onto its pixels, so the count is one or
+    # two off the exact one of the headless gate.
+    assert 40 <= fast.shape[0] <= 42
+
+    # The very same vertices.
+    assert np.allclose(fast, slow)
+
+    # And they sit exactly one stroke spacing apart. The very last gap is
+    # the remainder of the stroke, so the end point is kept exactly.
+    steps = np.hypot(*np.diff(fast, axis=0).T)
+    assert np.allclose(steps[:-1], FREEHAND_STROKE_SPACING_MM)
+    assert 0.0 < steps[-1] <= FREEHAND_STROKE_SPACING_MM
+
+
+@pytest.mark.gui
+def test_gui_freehand_stroke_ignores_the_jitter_of_the_hand(window) -> None:
+    """A mouse that shakes while it is dragged does not fill the path."""
+    view = window.animation_view
+    window.canvas_mode_combo.setCurrentIndex(3)  # freehand
+
+    _press(view, 60.0, 60.0)
+    # Three moves that stay well inside the jitter tolerance.
+    for _ in range(3):
+        _motion(view, 60.4, 60.3)
+    _release(view, 60.4, 60.3)
+
+    # Only the point of the press is kept, the jitter is dropped.
+    assert len(window.raw_path_points) == 1
+
+
+# --------------------------------------------------------------------------
+# Gate 16: the animation plays at a constant physical speed
+# --------------------------------------------------------------------------
+
+
+def _frames_with(sample_count: int) -> list:
+    """The animation frames of a straight path sampled a given number of times.
+
+    Parameters
+    ----------
+    sample_count : int
+        The number of samples the path is evaluated with.
+
+    Returns
+    -------
+    list[AnimationFrame]
+        The frames of the evaluated path.
+    """
+    path = TaskPath(
+        points=np.array([[45.0, -120.0], [75.0, -120.0]], dtype=np.float64),
+        name="sweep-open",
+        closed=False,
+    )
+    length = 30.0
+    config = replace(
+        EvalConfig(), sample_spacing_mm=length / float(sample_count - 1)
+    )
+    report = evaluate_design(REFERENCE, path, config)
+    return build_animation_frames(REFERENCE, report)
+
+
+@pytest.mark.gui
+def test_gui_animation_covers_the_same_distance_in_one_second(window) -> None:
+    """The foot walks the same physical distance, whatever the sample count."""
+    coarse = _frames_with(10)
+    fine = _frames_with(80)
+    assert len(coarse) == 10
+    assert len(fine) == 80
+
+    covered = []
+    positions = []
+    for frames in (coarse, fine):
+        clock = AnimationClock()
+        clock.set_trajectory(frames, closed=False)
+        # Twenty five ticks of 40 ms are one second.
+        for _ in range(25):
+            clock.advance(0.04)
+        covered.append(clock.advanced_mm)
+        frame = interpolate_frames_at_distance(frames, clock.distance_mm)
+        positions.append(np.asarray(frame.foot, dtype=np.float64))
+
+    # The same physical distance is covered in the same second.
+    assert covered[0] == pytest.approx(80.0)
+    assert covered[1] == pytest.approx(80.0)
+    assert covered[0] == pytest.approx(covered[1])
+
+    # And the foot ends up at the very same place on the path.
+    assert positions[0] == pytest.approx(positions[1], abs=1e-9)
+
+
+@pytest.mark.gui
+def test_gui_animation_speed_follows_the_distance_and_not_the_sample_index(
+    window,
+) -> None:
+    """A sparse path and a dense path play at the same physical speed."""
+    coarse = _frames_with(10)
+    fine = _frames_with(80)
+
+    # The sparse path has fewer samples, but it is just as long.
+    assert len(coarse) < len(fine)
+    assert float(foot_arc_length(coarse)[-1]) == pytest.approx(
+        float(foot_arc_length(fine)[-1])
+    )
+
+    # Half a second of playback puts the foot at the same place on both.
+    clock = AnimationClock()
+    clock.set_trajectory(coarse, closed=False)
+    clock.advance(0.5)
+    coarse_frame = interpolate_frames_at_distance(coarse, clock.distance_mm)
+
+    clock = AnimationClock()
+    clock.set_trajectory(fine, closed=False)
+    clock.advance(0.5)
+    fine_frame = interpolate_frames_at_distance(fine, clock.distance_mm)
+
+    assert np.asarray(coarse_frame.foot, dtype=np.float64) == pytest.approx(
+        np.asarray(fine_frame.foot, dtype=np.float64), abs=1e-9
+    )
+
+
+@pytest.mark.gui
+def test_gui_animation_speed_selector_scales_the_physical_speed(window) -> None:
+    """The speed picker changes the physical speed of the foot."""
+    combo = window.animation_speed_combo
+    assert combo.count() == 6
+    assert combo.itemText(0) == "0.25x"
+    assert combo.itemText(combo.count() - 1) == "3.0x"
+    assert combo.currentData() == pytest.approx(1.0)
+
+    window.analyze_button.click()
+    assert window._animation_clock.speed_mm_s == pytest.approx(80.0)
+
+    combo.setCurrentIndex(0)
+    assert window._animation_clock.speed_mm_s == pytest.approx(20.0)
+    combo.setCurrentIndex(combo.count() - 1)
+    assert window._animation_clock.speed_mm_s == pytest.approx(240.0)
+
+    combo.setCurrentIndex(2)
+    assert window._animation_clock.speed_mm_s == pytest.approx(80.0)
+
+
+@pytest.mark.gui
+def test_gui_animation_tick_advances_the_foot_at_the_physical_speed(window) -> None:
+    """One tick of the timer moves the foot by the physical speed."""
+    window.analyze_button.click()
+    clock = window._animation_clock
+    total = clock.total_length_mm
+    assert total > 0.0
+
+    start = clock.distance_mm
+    window.advance_animation(0.5)
+
+    assert clock.advanced_mm == pytest.approx(40.0)
+    expected = (start + 40.0) % total
+    assert clock.distance_mm == pytest.approx(expected)
+    assert window._phase == pytest.approx(expected / total)
+
+
+# --------------------------------------------------------------------------
+# Gate 17: the move path mode drags a whole curve
+# --------------------------------------------------------------------------
+
+
+def _drag(view, start: tuple[float, float], end: tuple[float, float]) -> None:
+    """Drag the mouse from one position to another.
+
+    Parameters
+    ----------
+    view : _AnimationView
+        The canvas that receives the events.
+    start, end : tuple[float, float]
+        The first and the last position of the drag, in mm.
+    """
+    _press(view, start[0], start[1])
+    _motion(view, end[0], end[1])
+    _release(view, end[0], end[1])
+
+
+@pytest.mark.gui
+def test_gui_move_path_mode_is_offered_by_the_canvas_editor(window) -> None:
+    """The mode picker offers the move path mode."""
+    labels = [
+        window.canvas_mode_combo.itemText(index)
+        for index in range(window.canvas_mode_combo.count())
+    ]
+    assert "Move Path (Drag Curve)" in labels
+
+    index = window.canvas_mode_combo.findData("move")
+    assert index >= 0
+    window.canvas_mode_combo.setCurrentIndex(index)
+    assert window.animation_view.mode == "move"
+
+
+@pytest.mark.gui
+def test_gui_move_path_mode_drags_path_a(window) -> None:
+    """The curve of path A is dragged as a whole."""
+    view = window.animation_view
+    window.canvas_mode_combo.setCurrentIndex(4)  # move path
+
+    # Path A holds a built-in example, so there is no custom buffer yet.
+    assert window.raw_path_points == ()
+    before = np.asarray(window.packaged_example_points(), dtype=np.float64)
+    assert before.shape[0] >= 2
+
+    # The drag starts on the curve, and the example is copied into the
+    # custom buffer so a built-in curve can be dragged as well.
+    _press(view, 100.0, 100.0)
+    assert len(window.raw_path_points) == before.shape[0]
+
+    # The live preview follows the curve while it is dragged.
+    _motion(view, 130.0, 120.0)
+    assert window._live_timer.isActive() is True
+
+    _release(view, 130.0, 120.0)
+
+    after = np.asarray(window.raw_path_points, dtype=np.float64)
+    assert after.shape == before.shape
+
+    # The whole curve moved, and it moved rigidly.
+    shift = after - before
+    assert np.allclose(shift, shift[0])
+    assert np.allclose(shift[0], np.array([30.0, 20.0]), atol=1.0)
+
+    # And it stayed inside the safe envelope of the box.
+    for x, y in after:
+        assert BOX.x_min <= x <= BOX.x_max
+        assert BOX.y_min <= y <= BOX.y_max
+
+
+@pytest.mark.gui
+def test_gui_move_path_mode_drags_path_b(window) -> None:
+    """The curve of path B is dragged as a whole."""
+    view = window.animation_view
+    window.target_path_combo.setCurrentIndex(1)  # path B
+    window.canvas_mode_combo.setCurrentIndex(4)  # move path
+
+    assert window.raw_path_points == ()
+    before = np.asarray(window.packaged_example_points(), dtype=np.float64)
+    assert before.shape[0] >= 2
+
+    _press(view, 100.0, 100.0)
+    assert len(window.raw_path_points) == before.shape[0]
+
+    _motion(view, 90.0, 140.0)
+    _release(view, 90.0, 140.0)
+
+    after = np.asarray(window.raw_path_points, dtype=np.float64)
+    assert after.shape == before.shape
+
+    shift = after - before
+    assert np.allclose(shift, shift[0])
+    assert np.allclose(shift[0], np.array([-10.0, 40.0]), atol=1.0)
+
+    for x, y in after:
+        assert BOX.x_min <= x <= BOX.x_max
+        assert BOX.y_min <= y <= BOX.y_max
+
+
+@pytest.mark.gui
+def test_gui_move_path_mode_stops_at_the_clearance_wall(window) -> None:
+    """A curve dragged hard against the wall stops there, undeformed."""
+    view = window.animation_view
+    window.canvas_mode_combo.setCurrentIndex(4)  # move path
+
+    _press(view, 100.0, 100.0)
+    before = np.asarray(window.raw_path_points, dtype=np.float64)
+    assert before.shape[0] >= 2
+    shape = before - before[0]
+
+    # Drag the curve far outside the box.
+    _motion(view, 900.0, 900.0)
+    _release(view, 900.0, 900.0)
+
+    after = np.asarray(window.raw_path_points, dtype=np.float64)
+    assert after.shape == before.shape
+
+    # The curve is still the very same shape.
+    assert np.allclose(after - after[0], shape, atol=1e-9)
+
+    # And it sits against the clearance wall.
+    assert float(np.max(after[:, 0])) == pytest.approx(BOX.x_max)
+    assert float(np.max(after[:, 1])) == pytest.approx(BOX.y_max)
+
+
+@pytest.mark.gui
+def test_gui_move_path_mode_turns_the_toolbar_pan_off(window) -> None:
+    """The pan and the zoom of the toolbar step aside for the move mode."""
+    view = window.animation_view
+    view.toolbar.pan()
+    assert view._toolbar_is_active() is True
+
+    window.canvas_mode_combo.setCurrentIndex(4)  # move path
+
+    assert view._toolbar_is_active() is False
+
+
+@pytest.mark.gui
+def test_gui_move_path_mode_updates_the_evaluated_path(window) -> None:
+    """The dragged curve is the one the evaluation uses."""
+    view = window.animation_view
+    window.canvas_mode_combo.setCurrentIndex(4)  # move path
+
+    _press(view, 100.0, 100.0)
+    _motion(view, 120.0, 100.0)
+    _release(view, 120.0, 100.0)
+
+    raw = np.asarray(window.raw_path_points, dtype=np.float64)
+    smoothed = window.smoothed_path_points()
+    assert smoothed.shape == raw.shape
+
+    # The evaluation follows the dragged curve.
+    report = window.analyze()
+    assert report is not None
+    targets = np.asarray(window.packaged_target_points(), dtype=np.float64)
+    assert targets.shape == raw.shape
+    assert np.allclose(targets, smoothed)

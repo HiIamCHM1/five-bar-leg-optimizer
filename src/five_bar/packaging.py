@@ -54,7 +54,9 @@ __all__ = [
     "PackagedOptimizationResult",
     "clamp_point",
     "clamp_points",
+    "normalize_stroke_spacing",
     "smooth_path_points",
+    "translate_path_clamped",
     "world_to_local",
     "local_to_world",
     "evaluate_packaged_design",
@@ -74,6 +76,20 @@ MIN_MOUNT_SPACING_MM = 1e-3
 
 #: The smallest distance between two freehand stroke points, in mm.
 FREEHAND_MIN_SPACING_MM = 1.5
+
+#: The arc-length spacing a freehand stroke is resampled at, in mm.
+#:
+#: The stroke is recorded as the mouse moves, so its vertex density
+#: depends on how fast the user dragged. The stroke is resampled at this
+#: spacing when the drag ends, so the same shape always ends up with the
+#: same vertices, no matter how many mouse events it was drawn with.
+FREEHAND_STROKE_SPACING_MM = 3.0
+
+#: The distance below which a mouse move counts as micro-jitter, in mm.
+#:
+#: A hand never holds still, so the pointer jitters while it is dragged.
+#: Moves that stay this close to the last recorded point are ignored.
+FREEHAND_JITTER_TOL_MM = 1.0
 
 #: The largest smoothing level the path smoother accepts.
 SMOOTHING_MAX_LEVEL = 10
@@ -658,6 +674,195 @@ def smooth_path_points(
     if box is not None:
         result = box.clamp_points(result)
     return result
+
+
+# --------------------------------------------------------------------------
+# Freehand stroke normalization
+# --------------------------------------------------------------------------
+
+
+def normalize_stroke_spacing(
+    points: np.ndarray,
+    spacing_mm: float = 3.0,
+    closed: bool = False,
+) -> np.ndarray:
+    """Resample a polyline at a uniform arc-length spacing.
+
+    A freehand stroke is recorded as the mouse moves, so its vertex
+    density depends on how fast the user dragged: the same 120 mm shape
+    drawn with five mouse events carries five vertices, and the same
+    shape drawn with 120 events carries 120 of them. This function removes
+    that dependency. The polyline is resampled on a uniform
+    ``spacing_mm`` grid, so the same shape always ends up with the same
+    vertices, and the smoothing levels 0 to 10 behave the same way for
+    every drawing speed.
+
+    The rule is the one of :func:`five_bar.evaluator.resample_path`: the
+    first and the last vertex of an open polyline are kept, and the first
+    vertex of a cycle is never repeated at its end.
+
+    Parameters
+    ----------
+    points : (N, 2) float64
+        The raw vertices of the stroke, in mm.
+    spacing_mm : float
+        The target arc-length spacing, in mm. Must be finite and positive.
+    closed : bool
+        True when the polyline is a cycle.
+
+    Returns
+    -------
+    (M, 2) float64
+        The resampled vertices, in mm. A polyline that is too short to be
+        resampled is returned unchanged.
+
+    Raises
+    ------
+    ValueError
+        When the points do not have shape (N, 2) or the spacing is not a
+        finite positive length.
+    """
+    array = np.asarray(points, dtype=np.float64)
+    if array.ndim != 2 or array.shape[1] != 2:
+        raise ValueError(f"points must have shape (N, 2), got {array.shape}")
+    spacing = float(spacing_mm)
+    if not math.isfinite(spacing) or spacing <= 0.0:
+        raise ValueError(
+            f"spacing_mm must be finite and positive, got {spacing_mm!r}"
+        )
+    if array.shape[0] < 2:
+        return array.copy()
+
+    vertices = array
+    if closed:
+        vertices = np.vstack([array, array[:1]])
+    segment_vectors = vertices[1:] - vertices[:-1]
+    segment_lengths = np.hypot(segment_vectors[:, 0], segment_vectors[:, 1])
+    cumulative = np.concatenate(([0.0], np.cumsum(segment_lengths)))
+    total = float(cumulative[-1])
+    if total < 1e-9:
+        # Every vertex sits on the same spot, so there is nothing to resample.
+        return array.copy()
+
+    if closed:
+        # Arc positions 0, h, 2h, ... strictly below the total length, so
+        # the first vertex is never repeated at the end.
+        count = int(math.ceil(total / spacing))
+        positions = spacing * np.arange(count, dtype=np.float64)
+        positions = positions[positions < total - 1e-9]
+        if positions.size < 2:
+            # A loop shorter than one spacing still yields two samples.
+            positions = np.array([0.0, 0.5 * total], dtype=np.float64)
+    else:
+        # Arc positions 0, h, 2h, ... up to floor(L/h)*h, then the exact
+        # endpoint when the last grid position falls short of it.
+        count = int(math.floor(total / spacing))
+        positions = spacing * np.arange(count + 1, dtype=np.float64)
+        positions = positions[positions <= total + 1e-9]
+        if positions.size == 0:
+            positions = np.array([0.0], dtype=np.float64)
+        positions[-1] = min(float(positions[-1]), total)
+        if positions[-1] < total - 1e-9:
+            positions = np.append(positions, total)
+
+    index = np.searchsorted(cumulative, positions, side="right") - 1
+    index = np.clip(index, 0, max(segment_lengths.size - 1, 0))
+    span = segment_lengths[index]
+    fraction = np.zeros_like(positions)
+    movable = span > 0.0
+    fraction[movable] = (
+        positions[movable] - cumulative[index[movable]]
+    ) / span[movable]
+    fraction = np.clip(fraction, 0.0, 1.0)
+    return vertices[index] + fraction[:, None] * segment_vectors[index]
+
+
+# --------------------------------------------------------------------------
+# Rigid path translation
+# --------------------------------------------------------------------------
+
+
+def _clamp_translation(value: float, lower: float, upper: float) -> float:
+    """Clamp one translation into the range a rigid move allows.
+
+    Parameters
+    ----------
+    value : float
+        The wanted translation, in mm.
+    lower, upper : float
+        The lowest and the highest translation that keeps the path inside
+        the safe envelope, in mm.
+
+    Returns
+    -------
+    float
+        The clamped translation, in mm. A path that is wider than the
+        envelope has no valid translation at all, so the middle of the
+        range is returned as the best compromise.
+    """
+    if lower > upper:
+        # The path is wider than the safe envelope, so no translation keeps
+        # it inside. The middle of the range centres it as well as it can.
+        return 0.5 * (lower + upper)
+    return min(max(float(value), float(lower)), float(upper))
+
+
+def translate_path_clamped(
+    points: np.ndarray,
+    delta: np.ndarray,
+    box: PackagingBox | None = None,
+) -> np.ndarray:
+    """Translate a path rigidly, without leaving the safe envelope.
+
+    Every vertex is moved by the same vector, so the shape of the curve
+    never changes: nothing is squashed against the wall and no segment is
+    stretched. The translation itself is clamped, so the curve travels
+    right up to the clearance wall of the box and no further.
+
+    Parameters
+    ----------
+    points : (N, 2) float64
+        The vertices of the path, in box coordinates, in mm.
+    delta : (2,) float64
+        The wanted translation, in mm.
+    box : PackagingBox or None
+        The box the path has to stay inside. Without a box the
+        translation is applied as it is.
+
+    Returns
+    -------
+    (N, 2) float64
+        The translated vertices, in mm.
+
+    Raises
+    ------
+    ValueError
+        When the points do not have shape (N, 2) or the delta does not
+        hold two numbers.
+    """
+    array = np.asarray(points, dtype=np.float64)
+    if array.ndim != 2 or array.shape[1] != 2:
+        raise ValueError(f"points must have shape (N, 2), got {array.shape}")
+    shift = np.asarray(delta, dtype=np.float64).reshape(-1)
+    if shift.size != 2:
+        raise ValueError(f"delta must hold two components, got {shift.size}")
+    shift = np.array([float(shift[0]), float(shift[1])], dtype=np.float64)
+    if box is None or array.shape[0] == 0:
+        return array + shift
+
+    x = array[:, 0]
+    y = array[:, 1]
+    dx = _clamp_translation(
+        float(shift[0]),
+        box.x_min - float(np.min(x)),
+        box.x_max - float(np.max(x)),
+    )
+    dy = _clamp_translation(
+        float(shift[1]),
+        box.y_min - float(np.min(y)),
+        box.y_max - float(np.max(y)),
+    )
+    return array + np.array([dx, dy], dtype=np.float64)
 
 
 # --------------------------------------------------------------------------
