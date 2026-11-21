@@ -1,6 +1,7 @@
 """Task-based dimensional optimization of a planar five-bar leg mechanism."""
 
 from .actuators import LEFT_BRANCH_CONVENTION, evaluate_actuator_requirements
+from .clearance import check_physical_clearance
 from .gait import generate_walking_cycle
 from .leg_types import (
     ACTUATOR_ASSUMPTIONS,
@@ -11,9 +12,22 @@ from .leg_types import (
     ActuatorSpec,
     ActuatorSpecs,
     AssumedLoadCase,
+    BoxSpec,
+    CapsuleSpec,
+    CircleSpec,
+    ClearanceConfig,
+    ClearanceFinding,
+    ClearanceReport,
     CycleKinematics,
     GaitConfig,
+    HingeClearance,
+    JointCircleGeometry,
+    LinkGeometry,
+    MotorCanGeometry,
+    PairClearance,
+    PhysicalLegGeometry,
     WalkingCycle,
+    ZSpan,
 )
 from .types import (
     DEFAULT_VIOLATION_WEIGHTS,
@@ -64,4 +78,18 @@ __all__ = [
     "CycleKinematics",
     "LEFT_BRANCH_CONVENTION",
     "evaluate_actuator_requirements",
+    "check_physical_clearance",
+    "BoxSpec",
+    "CapsuleSpec",
+    "CircleSpec",
+    "ClearanceConfig",
+    "ClearanceFinding",
+    "ClearanceReport",
+    "HingeClearance",
+    "JointCircleGeometry",
+    "LinkGeometry",
+    "MotorCanGeometry",
+    "PairClearance",
+    "PhysicalLegGeometry",
+    "ZSpan",
 ]

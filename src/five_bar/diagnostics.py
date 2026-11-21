@@ -38,6 +38,7 @@ __all__ = [
     "CARD_TITLE",
     "CARD_ANCHOR",
     "draw_packaging_overlay",
+    "draw_clearance_witnesses",
     "draw_dimension_card",
     "update_dimension_card",
     "dimension_card_rows",
@@ -793,6 +794,71 @@ def draw_packaging_overlay(axes: object, box: PackagingBox) -> dict[str, Any]:
         "grid_lines": grid_lines,
         "cell_label": cell_label,
     }
+
+
+def draw_clearance_witnesses(
+    axes: object,
+    report: object,
+    *,
+    mount: MotorMount | None = None,
+    color: str = "tab:red",
+    marker_size: float = 5.0,
+    label: str | None = None,
+) -> list[Any]:
+    """Draw the closest pair of a clearance report.
+
+    The report carries the two boundary points of the closest pair, in the
+    chassis frame. They are drawn as a line with a marker at each end, so
+    the reader sees where the two parts face each other. A report without
+    a measured pair draws nothing at all.
+
+    Parameters
+    ----------
+    axes : Axes
+        The axes to draw on.
+    report : ClearanceReport
+        The evaluated report.
+    mount : MotorMount or None
+        The chassis motor placement. When it is given, the witnesses are
+        moved into the box frame, exactly like the mechanism itself.
+    color : str
+        The colour of the witness line and of its markers.
+    marker_size : float
+        The size of the two markers, in points.
+    label : str or None
+        The legend entry of the witness line. None leaves the line without
+        an entry.
+
+    Returns
+    -------
+    list[Any]
+        The artists that were created. The list is empty when the report
+        carries no witness.
+    """
+    witnesses = getattr(report, "witness_points_mm", None)
+    if witnesses is None:
+        return []
+    first, second = witnesses
+    points = np.vstack(
+        [
+            np.asarray(first, dtype=np.float64).reshape(1, 2),
+            np.asarray(second, dtype=np.float64).reshape(1, 2),
+        ]
+    )
+    if mount is not None:
+        points = local_to_world(points, mount)
+
+    (line,) = axes.plot(  # type: ignore[attr-defined]
+        points[:, 0],
+        points[:, 1],
+        color=color,
+        linewidth=1.6,
+        marker="o",
+        markersize=marker_size,
+        zorder=7,
+        label=_legend_label(label),
+    )
+    return [line]
 
 
 def plot_packaging_box(box: PackagingBox) -> Figure:
