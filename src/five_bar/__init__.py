@@ -1,7 +1,20 @@
 """Task-based dimensional optimization of a planar five-bar leg mechanism."""
 
+from .actuators import LEFT_BRANCH_CONVENTION, evaluate_actuator_requirements
 from .gait import generate_walking_cycle
-from .leg_types import GaitConfig, WalkingCycle
+from .leg_types import (
+    ACTUATOR_ASSUMPTIONS,
+    ActuatorCaseReport,
+    ActuatorEvalConfig,
+    ActuatorEvalReport,
+    ActuatorFinding,
+    ActuatorSpec,
+    ActuatorSpecs,
+    AssumedLoadCase,
+    CycleKinematics,
+    GaitConfig,
+    WalkingCycle,
+)
 from .types import (
     DEFAULT_VIOLATION_WEIGHTS,
     MODE_LEFT_LEFT,
@@ -40,4 +53,15 @@ __all__ = [
     "GaitConfig",
     "WalkingCycle",
     "generate_walking_cycle",
+    "ACTUATOR_ASSUMPTIONS",
+    "ActuatorCaseReport",
+    "ActuatorEvalConfig",
+    "ActuatorEvalReport",
+    "ActuatorFinding",
+    "ActuatorSpec",
+    "ActuatorSpecs",
+    "AssumedLoadCase",
+    "CycleKinematics",
+    "LEFT_BRANCH_CONVENTION",
+    "evaluate_actuator_requirements",
 ]
