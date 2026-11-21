@@ -1,5 +1,7 @@
 """Task-based dimensional optimization of a planar five-bar leg mechanism."""
 
+from .gait import generate_walking_cycle
+from .leg_types import GaitConfig, WalkingCycle
 from .types import (
     DEFAULT_VIOLATION_WEIGHTS,
     MODE_LEFT_LEFT,
@@ -35,4 +37,7 @@ __all__ = [
     "KinematicsResult",
     "PathEvalReport",
     "OptimizationResult",
+    "GaitConfig",
+    "WalkingCycle",
+    "generate_walking_cycle",
 ]
