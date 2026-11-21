@@ -2,6 +2,17 @@
 
 from .actuators import LEFT_BRANCH_CONVENTION, evaluate_actuator_requirements
 from .clearance import check_physical_clearance
+from .comparator import (
+    CandidateComparison,
+    CandidateDesign,
+    ComparisonCell,
+    ComparisonMatrixReport,
+    ComparisonScenarios,
+    EvaluationScenario,
+    MetricDelta,
+    TradeOffReason,
+    compare_candidate_designs,
+)
 from .gait import generate_walking_cycle
 from .leg_types import (
     ACTUATOR_ASSUMPTIONS,
@@ -92,4 +103,13 @@ __all__ = [
     "PairClearance",
     "PhysicalLegGeometry",
     "ZSpan",
+    "compare_candidate_designs",
+    "CandidateDesign",
+    "CandidateComparison",
+    "ComparisonCell",
+    "ComparisonMatrixReport",
+    "ComparisonScenarios",
+    "EvaluationScenario",
+    "MetricDelta",
+    "TradeOffReason",
 ]

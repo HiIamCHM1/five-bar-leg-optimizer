@@ -84,6 +84,8 @@ from .extended import (
 from .evaluator import evaluate_design
 from .io import export_csv, export_json, load_path, sample_paths
 from .kinematics import angle_diff, forward_kinematics
+from .leg_lab import LegLabWidget
+from .leg_types import CandidateDesign
 from .optimizer import optimize_design
 from .packaging import (
     FREEHAND_JITTER_TOL_MM,
@@ -1784,6 +1786,10 @@ class MainWindow(QMainWindow):
         The two panels live in a splitter, so the width of the sidebar can
         be dragged by the user. The sidebar never falls below 410 px,
         because the controls would not fit any more.
+
+        The splitter itself is the first page of the top-level workspace
+        tabs. The second page is the Robotic Leg Lab, which is a separate
+        workspace and never shares a control with the optimizer.
         """
         central = QWidget()
         outer = QHBoxLayout(central)
@@ -1806,7 +1812,20 @@ class MainWindow(QMainWindow):
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([435, 1150])
 
-        outer.addWidget(self.splitter)
+        # The Robotic Leg Lab is its own workspace. It reads the candidate of
+        # the optimizer through one signal, so the two workspaces never share
+        # a widget.
+        self.leg_lab = LegLabWidget()
+        self.leg_lab.optimizer_attached = True
+        self.leg_lab.current_candidate_requested.connect(
+            self._import_current_candidate
+        )
+
+        self.workspace_tabs = QTabWidget()
+        self.workspace_tabs.addTab(self.splitter, "Optimizer")
+        self.workspace_tabs.addTab(self.leg_lab, "Robotic Leg Lab")
+
+        outer.addWidget(self.workspace_tabs)
         self.setCentralWidget(central)
 
     # -- state --------------------------------------------------------------
@@ -2159,6 +2178,38 @@ class MainWindow(QMainWindow):
             toe_angle_deg=float(self.toe_angle_spin.value()),
         )
 
+    def _import_current_candidate(self) -> None:
+        """Hand the current optimizer design over to the Robotic Leg Lab.
+
+        The candidate carries the current link dimensions and the current
+        evaluation configuration. In packaging mode it also carries the
+        current box and the current mount, as a pair: the two belong
+        together, and a one-sided pair is not a valid placement.
+
+        Returns
+        -------
+        None
+            Nothing. The candidate shows up in the lab.
+        """
+        box: PackagingBox | None = None
+        mount: MotorMount | None = None
+        if self.packaging_check.isChecked():
+            box = self.current_box()
+            mount = self.current_mount()
+        try:
+            design = CandidateDesign(
+                name="Optimizer candidate",
+                params=self.current_extended_params(),
+                eval_config=self.current_config(),
+                mount=mount,
+                box=box,
+                source="optimizer workspace",
+            )
+        except ValueError as exc:
+            self.status_label.setText(f"The candidate was refused: {exc}")
+            return
+        self.leg_lab.import_candidate(design)
+
     def _dimension_rows(self, report: Any) -> list[tuple[str, str, str]]:
         """The rows of the stationary dimension and robustness card.
 
@@ -2508,6 +2559,7 @@ class MainWindow(QMainWindow):
         """
         self.animation_timer.stop()
         self._live_timer.stop()
+        self.leg_lab.stop_comparison()
         thread = self._thread
         if thread is not None:
             thread.quit()
