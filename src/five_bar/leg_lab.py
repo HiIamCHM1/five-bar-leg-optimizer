@@ -1,16 +1,9 @@
-"""The Robotic Leg Lab: the PySide6 adapter of the headless leg suite.
+"""Desktop adapter for the headless robotic-leg engineering suite.
 
-The lab is a thin shell around the four public operations of the suite. It
-never reproduces a kinematic, a torque, or a distance equation of its own:
-the gait, the actuator report, the clearance report, and the candidate matrix
-all come from :mod:`five_bar.gait`, :mod:`five_bar.actuators`,
-:mod:`five_bar.clearance`, and :mod:`five_bar.comparator`.
-
-The long comparison runs in a worker thread, exactly like the optimizer
-search of the other workspace, so the window stays responsive while a matrix
-is built.
-
-This module may import Qt. The five headless modules of the suite never do.
+The Lab owns presentation and workflow state. Gait generation, actuator
+checks, clearance checks, and candidate ranking remain in the Qt-free
+modules. Only candidate comparison uses a worker thread, and no worker is
+created while the widget is constructed.
 """
 
 from __future__ import annotations
@@ -18,27 +11,35 @@ from __future__ import annotations
 import json
 import math
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
-from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
+from matplotlib.patches import Circle, Polygon, Rectangle
+from PySide6.QtCore import QObject, QThread, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -51,7 +52,7 @@ from . import clearance as clearance_module
 from . import comparator as comparator_module
 from . import gait as gait_module
 from .diagnostics import draw_clearance_witnesses
-from .extended import ExtendedLinkParams
+from .extended import ExtendedLinkParams, extended_ik
 from .leg_types import (
     ACTUATOR_ASSUMPTIONS,
     ActuatorEvalConfig,
@@ -59,16 +60,14 @@ from .leg_types import (
     ActuatorSpecs,
     AssumedLoadCase,
     CandidateDesign,
-    CapsuleSpec,
     ClearanceConfig,
     ComparisonMatrixReport,
     ComparisonScenarios,
     EvaluationScenario,
     GaitConfig,
-    LinkGeometry,
     PhysicalLegGeometry,
+    WalkingCycle,
     WorkingMode,
-    ZSpan,
 )
 from .packaging import MotorMount, PackagingBox, local_to_world
 from .types import (
@@ -77,10 +76,12 @@ from .types import (
     MODE_RIGHT_RIGHT,
     MODE_X,
     EvalConfig,
+    TaskPath,
 )
 
 __all__ = [
     "ComparisonWorker",
+    "DesignDialog",
     "LegLabWidget",
     "MODE_CHOICES",
     "check_physical_clearance",
@@ -89,7 +90,6 @@ __all__ = [
     "generate_walking_cycle",
 ]
 
-#: The working modes the lab offers, with their readable names.
 MODE_CHOICES: tuple[tuple[str, WorkingMode], ...] = (
     ("O outward (-1, +1)", MODE_O),
     ("X inward (+1, -1)", MODE_X),
@@ -97,46 +97,20 @@ MODE_CHOICES: tuple[tuple[str, WorkingMode], ...] = (
     (">> right-right (+1, +1)", MODE_RIGHT_RIGHT),
 )
 
-#: The Z span of the link-only geometry of the lab.
-LINK_SPAN = ZSpan(0.0, 4.0)
-
-#: The link radii of the lab, in mm.
-LINK_RADII: tuple[float, float, float] = (5.0, 3.0, 3.0)
-
-#: The columns of the comparison matrix.
+OPTIMIZER_CANDIDATE_NAME = "Optimizer (Auto-Synced)"
 MATRIX_COLUMNS: tuple[str, ...] = (
-    "Design",
-    "Tier",
     "Rank",
+    "Design",
+    "Dimensions [mm]",
+    "Verdict",
     "Length [mm]",
-    "Worst utilization",
-    "Min clearance [mm]",
+    "Worst Motor Load",
+    "Min Gap [mm]",
 )
 
 
-# --------------------------------------------------------------------------
-# The four public operations
-# --------------------------------------------------------------------------
-
-
 def generate_walking_cycle(gait_config: GaitConfig, mount: MotorMount | None = None):
-    """Generate a walking cycle with the headless gait generator.
-
-    The call is forwarded at run time, so the lab always uses the very same
-    implementation as the rest of the suite.
-
-    Parameters
-    ----------
-    gait_config : GaitConfig
-        The configuration of the cycle.
-    mount : MotorMount or None
-        The chassis motor placement.
-
-    Returns
-    -------
-    WalkingCycle
-        The generated cycle.
-    """
+    """Forward to the headless analytical gait generator."""
     return gait_module.generate_walking_cycle(gait_config, mount=mount)
 
 
@@ -147,26 +121,7 @@ def evaluate_actuator_requirements(
     actuator_specs,
     config: ActuatorEvalConfig | None = None,
 ):
-    """Evaluate the actuator requirements with the headless evaluator.
-
-    Parameters
-    ----------
-    params : ExtendedLinkParams
-        The design under test.
-    cycle : WalkingCycle
-        The cycle of the cell.
-    load_cases : tuple[AssumedLoadCase, ...]
-        The assumed load cases.
-    actuator_specs : ActuatorSpecs
-        The output-side datasheet of each joint.
-    config : ActuatorEvalConfig or None
-        The evaluation configuration.
-
-    Returns
-    -------
-    ActuatorEvalReport
-        The report.
-    """
+    """Forward to the headless actuator evaluator."""
     return actuators_module.evaluate_actuator_requirements(
         params, cycle, load_cases, actuator_specs, config
     )
@@ -178,48 +133,13 @@ def check_physical_clearance(
     geometry: PhysicalLegGeometry,
     config: ClearanceConfig | None = None,
 ):
-    """Check the physical clearance with the headless evaluator.
-
-    Parameters
-    ----------
-    params : ExtendedLinkParams
-        The design under test.
-    cycle : WalkingCycle
-        The cycle of the cell.
-    geometry : PhysicalLegGeometry
-        The dimensions and the Z spans of the parts.
-    config : ClearanceConfig or None
-        The evaluation configuration.
-
-    Returns
-    -------
-    ClearanceReport
-        The report.
-    """
+    """Forward to the headless physical-clearance evaluator."""
     return clearance_module.check_physical_clearance(params, cycle, geometry, config)
 
 
 def compare_candidate_designs(designs, scenarios):
-    """Compare the candidates with the headless comparator.
-
-    Parameters
-    ----------
-    designs : Sequence[CandidateDesign]
-        The candidate designs.
-    scenarios : ComparisonScenarios or Sequence[EvaluationScenario]
-        The scenarios every design is evaluated against.
-
-    Returns
-    -------
-    ComparisonMatrixReport
-        The tiered, ranked, and traded-off matrix.
-    """
+    """Forward to the headless candidate comparator."""
     return comparator_module.compare_candidate_designs(designs, scenarios)
-
-
-# --------------------------------------------------------------------------
-# Helpers
-# --------------------------------------------------------------------------
 
 
 def _spin(
@@ -229,53 +149,19 @@ def _spin(
     decimals: int = 2,
     step: float = 1.0,
 ) -> QDoubleSpinBox:
-    """Build a double spin box.
-
-    Parameters
-    ----------
-    minimum, maximum : float
-        The allowed range.
-    value : float
-        The initial value.
-    decimals : int
-        The number of decimals shown.
-    step : float
-        The single step.
-
-    Returns
-    -------
-    QDoubleSpinBox
-        The new spin box.
-    """
     box = QDoubleSpinBox()
     box.setRange(minimum, maximum)
     box.setDecimals(decimals)
     box.setSingleStep(step)
     box.setValue(value)
-    box.setMinimumWidth(120)
+    box.setMinimumWidth(110)
     return box
 
 
 def _wrapped_label(text: str = "", *, bold: bool = False) -> QLabel:
-    """Build a label that wraps its text instead of stretching the layout.
-
-    Parameters
-    ----------
-    text : str
-        The text of the label.
-    bold : bool
-        True for a bold header.
-
-    Returns
-    -------
-    QLabel
-        The new label.
-    """
     label = QLabel(text)
     label.setWordWrap(True)
-    label.setAlignment(
-        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
-    )
+    label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
     label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
     if bold:
         font = label.font()
@@ -284,44 +170,21 @@ def _wrapped_label(text: str = "", *, bold: bool = False) -> QLabel:
     return label
 
 
-def _scroll_panel(widget: QWidget) -> QScrollArea:
-    """Put a widget into a scroll area that never clips it sideways.
-
-    Parameters
-    ----------
-    widget : QWidget
-        The panel to wrap.
-
-    Returns
-    -------
-    QScrollArea
-        The scroll area of the panel.
-    """
+def _scroll_panel(widget: QWidget, minimum_width: int = 0) -> QScrollArea:
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)
     scroll.setWidget(widget)
     scroll.setFrameShape(QScrollArea.Shape.NoFrame)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     scroll.setMinimumHeight(0)
-    scroll.setSizePolicy(
-        QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
-    )
+    scroll.setMinimumWidth(minimum_width)
+    scroll.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
     return scroll
 
 
-def _format_mm(value: float) -> str:
-    """Format a length in mm, and keep an infinite clearance honest.
-
-    Parameters
-    ----------
-    value : float
-        The length in mm.
-
-    Returns
-    -------
-    str
-        The formatted length.
-    """
+def _format_mm(value: float | None) -> str:
+    if value is None:
+        return "n/a"
     number = float(value)
     if math.isnan(number):
         return "n/a"
@@ -330,346 +193,581 @@ def _format_mm(value: float) -> str:
     return f"{number:.2f}"
 
 
-def _format_fraction(value: float) -> str:
-    """Format a utilization as a percentage, and keep a missing one honest.
-
-    Parameters
-    ----------
-    value : float
-        The utilization as a fraction.
-
-    Returns
-    -------
-    str
-        The formatted utilization.
-    """
-    number = float(value)
-    if math.isnan(number):
+def _format_fraction(value: float | None) -> str:
+    if value is None:
         return "n/a"
-    if math.isinf(number):
+    number = float(value)
+    if not math.isfinite(number):
         return "n/a"
     return f"{number * 100.0:.1f}%"
 
 
-# --------------------------------------------------------------------------
-# The worker
-# --------------------------------------------------------------------------
+def _source_tag(design: CandidateDesign) -> str:
+    text = design.source.strip().lower()
+    if design.name == OPTIMIZER_CANDIDATE_NAME or "optimizer" in text:
+        return "Auto-synced"
+    if "preset" in text or design.name == "Baseline":
+        return "Preset"
+    return "Custom"
+
+
+def _dimensions_text(design: CandidateDesign) -> str:
+    params = design.params
+    return (
+        f"d {params.d:.1f} · a_L {params.a_l:.1f} · b_L {params.b_l:.1f} · "
+        f"a_R {params.a_r:.1f} · b_R {params.b_r:.1f} · toe {params.toe_length_mm:.1f}"
+    )
+
+
+def _figure_and_toolbar(parent: QWidget, height: int = 400):
+    figure = Figure(figsize=(8.0, 4.8), layout="constrained")
+    canvas = FigureCanvasQTAgg(figure)
+    canvas.setParent(parent)
+    canvas.setMinimumHeight(height)
+    canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    toolbar = NavigationToolbar2QT(canvas, parent)
+    toolbar.setParent(parent)
+    return figure, canvas, toolbar
+
+
+def _capsule(start, end, radius: float, **kwargs) -> Polygon:
+    """Return a data-coordinate capsule patch for a link centreline."""
+    first = np.asarray(start, dtype=np.float64).reshape(2)
+    second = np.asarray(end, dtype=np.float64).reshape(2)
+    delta = second - first
+    angle = math.atan2(float(delta[1]), float(delta[0]))
+    angles_end = np.linspace(angle - math.pi / 2.0, angle + math.pi / 2.0, 17)
+    angles_start = np.linspace(angle + math.pi / 2.0, angle + 3.0 * math.pi / 2.0, 17)
+    points = np.vstack(
+        (
+            second + radius * np.column_stack((np.cos(angles_end), np.sin(angles_end))),
+            first + radius * np.column_stack((np.cos(angles_start), np.sin(angles_start))),
+        )
+    )
+    return Polygon(points, closed=True, **kwargs)
+
+
+def _resample_closed_path(points, count: int) -> np.ndarray:
+    """Resample a closed polyline at equal arc-length fractions."""
+    array = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    if array.shape[0] < 2 or not np.all(np.isfinite(array)):
+        raise ValueError("the Optimizer path needs at least two finite points")
+    if np.allclose(array[0], array[-1]):
+        array = array[:-1]
+    if array.shape[0] < 2:
+        raise ValueError("the Optimizer path needs two distinct points")
+    closed = np.vstack((array, array[0]))
+    lengths = np.hypot(*np.diff(closed, axis=0).T)
+    keep = np.concatenate(([True], lengths > 1e-12))
+    closed = closed[keep]
+    if closed.shape[0] < 3 or not np.allclose(closed[0], closed[-1]):
+        closed = np.vstack((closed, closed[0]))
+    lengths = np.hypot(*np.diff(closed, axis=0).T)
+    total = float(np.sum(lengths))
+    if total <= 1e-12:
+        raise ValueError("the Optimizer path has zero length")
+    cumulative = np.concatenate(([0.0], np.cumsum(lengths)))
+    targets = np.arange(int(count), dtype=np.float64) * total / int(count)
+    return np.column_stack(
+        [np.interp(targets, cumulative, closed[:, axis]) for axis in (0, 1)]
+    )
+
+
+class DesignDialog(QDialog):
+    """Modal editor for one custom or inspected candidate."""
+
+    def __init__(
+        self, design: CandidateDesign | None = None, parent: QWidget | None = None
+    ) -> None:
+        super().__init__(parent)
+        self._design = design
+        self.setWindowTitle("Edit Leg Design" if design is not None else "Add Custom Design")
+        self.setMinimumWidth(360)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        params = design.params if design is not None else ExtendedLinkParams.from_symmetric(100.0, 90.0, 60.0)
+        self.name_edit = QLineEdit(design.name if design is not None else "Custom Design")
+        self.d_spin = _spin(1.0, 2000.0, params.d)
+        self.a_l_spin = _spin(1.0, 2000.0, params.a_l)
+        self.b_l_spin = _spin(1.0, 2000.0, params.b_l)
+        self.a_r_spin = _spin(1.0, 2000.0, params.a_r)
+        self.b_r_spin = _spin(1.0, 2000.0, params.b_r)
+        self.toe_spin = _spin(0.0, 500.0, params.toe_length_mm)
+        self.toe_angle_spin = _spin(-180.0, 180.0, params.toe_angle_deg, 1)
+        self.mode_combo = QComboBox()
+        for label, mode in MODE_CHOICES:
+            self.mode_combo.addItem(label, mode)
+        mode = design.eval_config.mode if design is not None else MODE_O
+        self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(mode)))
+        for label, widget in (
+            ("Name", self.name_edit),
+            ("d [mm]", self.d_spin),
+            ("a_L [mm]", self.a_l_spin),
+            ("b_L [mm]", self.b_l_spin),
+            ("a_R [mm]", self.a_r_spin),
+            ("b_R [mm]", self.b_r_spin),
+            ("Toe [mm]", self.toe_spin),
+            ("Toe angle [deg]", self.toe_angle_spin),
+            ("Working mode", self.mode_combo),
+        ):
+            form.addRow(label, widget)
+        if design is not None and design.mount is not None:
+            self.d_spin.setEnabled(False)
+            form.addRow(_wrapped_label("Mounted designs keep d equal to the Optimizer motor spacing."))
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def candidate(self) -> CandidateDesign:
+        """Build the edited candidate."""
+        if not self.name_edit.text().strip():
+            raise ValueError("the design name cannot be empty")
+        config = (
+            replace(self._design.eval_config, mode=self.mode_combo.currentData())
+            if self._design is not None
+            else EvalConfig(mode=self.mode_combo.currentData())
+        )
+        return CandidateDesign(
+            name=self.name_edit.text().strip(),
+            params=ExtendedLinkParams(
+                d=float(self.d_spin.value()),
+                a_l=float(self.a_l_spin.value()),
+                b_l=float(self.b_l_spin.value()),
+                a_r=float(self.a_r_spin.value()),
+                b_r=float(self.b_r_spin.value()),
+                toe_length_mm=float(self.toe_spin.value()),
+                toe_angle_deg=float(self.toe_angle_spin.value()),
+            ),
+            eval_config=config,
+            mount=self._design.mount if self._design is not None else None,
+            box=self._design.box if self._design is not None else None,
+            source="custom",
+        )
 
 
 class ComparisonWorker(QObject):
-    """Runs the candidate comparison off the GUI thread.
-
-    The worker owns no widget. It reports the finished matrix through the
-    ``finished`` signal and any failure through the ``failed`` signal.
-    """
+    """Run candidate comparison without owning or touching widgets."""
 
     finished = Signal(object)
     failed = Signal(str)
 
     def __init__(self, designs, scenarios) -> None:
-        """Build the worker.
-
-        Parameters
-        ----------
-        designs : Sequence[CandidateDesign]
-            The candidate designs.
-        scenarios : ComparisonScenarios or Sequence[EvaluationScenario]
-            The scenarios every design is evaluated against.
-        """
         super().__init__()
         self._designs = tuple(designs)
         self._scenarios = scenarios
 
     @Slot()
     def run(self) -> None:
-        """Execute the comparison and publish its outcome."""
         try:
             report = compare_candidate_designs(self._designs, self._scenarios)
-        except Exception as exc:  # noqa: BLE001 - the GUI reports any failure
+        except Exception as exc:  # noqa: BLE001 - report worker failures in the GUI
             self.failed.emit(f"{type(exc).__name__}: {exc}")
         else:
             self.finished.emit(report)
 
 
-# --------------------------------------------------------------------------
-# The lab
-# --------------------------------------------------------------------------
-
-
 class LegLabWidget(QWidget):
-    """The Robotic Leg Lab workspace.
+    """Candidate browser, path bridge, and four-card engineering workspace."""
 
-    The widget owns the candidate list, the scenario inputs, and the four
-    actions of the suite: the gait, the actuator report, the clearance
-    report, and the candidate comparison. Every number it shows comes from
-    the headless modules.
-    """
-
-    #: Emitted when the user asks for the candidate of the optimizer.
     current_candidate_requested = Signal()
-
-    #: Emitted when a comparison finished.
     comparison_finished = Signal(object)
-
-    #: Emitted when a comparison failed.
     comparison_failed = Signal(str)
+    gait_to_optimizer_requested = Signal(object)
+    optimizer_path_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        """Build the lab.
-
-        Parameters
-        ----------
-        parent : QWidget or None
-            The owner of the widget.
-        """
         super().__init__(parent)
-        #: The imported candidates, in import order.
         self.candidates: list[CandidateDesign] = []
-        #: The candidate the lab currently works on.
         self.current_candidate: CandidateDesign | None = None
-        #: The matrix of the last comparison.
         self.matrix_report: ComparisonMatrixReport | None = None
-        #: True when an optimizer workspace drives the candidate import.
         self.optimizer_attached = False
-        #: The artists of the last witness overlay.
         self.witness_artists: list = []
-
-        self._cycle = None
+        self._cycle: WalkingCycle | None = None
+        self._actuator_report = None
+        self._clearance_report = None
+        self._candidate_verdicts: dict[str, str] = {}
+        self._optimizer_path: TaskPath | None = None
+        self._poses: dict[str, np.ndarray] | None = None
+        self._animation_index = 0.0
         self._thread: QThread | None = None
         self._worker: ComparisonWorker | None = None
-
         self._build_controls()
         self._build_results()
         self._assemble()
+        self._refresh_design_list()
+        self._show_empty_state()
 
     # -- construction -------------------------------------------------------
 
     def _build_controls(self) -> None:
-        """Build the control panel of the lab."""
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(6, 6, 10, 6)
-        layout.setSpacing(6)
+        layout.setContentsMargins(8, 8, 12, 8)
+        layout.setSpacing(8)
 
-        # -- the candidate ----------------------------------------------------
-        candidate_group = QGroupBox("Candidate")
-        form = QFormLayout(candidate_group)
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
-        form.setContentsMargins(6, 6, 6, 6)
-        self.name_edit = QLineEdit("Baseline")
-        self.name_edit.setMinimumWidth(140)
-        form.addRow("Name", self.name_edit)
-        self.d_spin = _spin(40.0, 400.0, 100.0)
-        self.a_l_spin = _spin(20.0, 250.0, 90.0)
-        self.b_l_spin = _spin(10.0, 150.0, 60.0)
-        self.a_r_spin = _spin(20.0, 250.0, 90.0)
-        self.b_r_spin = _spin(10.0, 150.0, 60.0)
-        self.toe_spin = _spin(0.0, 120.0, 0.0)
-        self.toe_angle_spin = _spin(-180.0, 180.0, 0.0, 1)
-        form.addRow("d [mm]", self.d_spin)
-        form.addRow("a_L [mm]", self.a_l_spin)
-        form.addRow("b_L [mm]", self.b_l_spin)
-        form.addRow("a_R [mm]", self.a_r_spin)
-        form.addRow("b_R [mm]", self.b_r_spin)
-        form.addRow("Toe [mm]", self.toe_spin)
-        form.addRow("Toe angle [deg]", self.toe_angle_spin)
-        layout.addWidget(candidate_group)
+        designs = QGroupBox("1. Leg Designs")
+        designs_layout = QVBoxLayout(designs)
+        self.design_table = QTableWidget(0, 2)
+        self.design_table.setHorizontalHeaderLabels(["Design", ""])
+        self.design_table.horizontalHeader().setVisible(False)
+        self.design_table.verticalHeader().setVisible(False)
+        self.design_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.design_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.design_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.design_table.setMinimumHeight(170)
+        self.design_table.setMaximumHeight(280)
+        self.design_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.design_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.design_table.cellClicked.connect(self._on_design_row_clicked)
+        designs_layout.addWidget(self.design_table)
+        self.empty_label = _wrapped_label(
+            "No leg designs loaded. Add a custom design, load JSON, or press Reset."
+        )
+        designs_layout.addWidget(self.empty_label)
 
-        buttons = QHBoxLayout()
-        self.add_candidate_button = QPushButton("Add")
-        self.add_candidate_button.clicked.connect(self.add_candidate_from_inputs)
-        self.import_current_button = QPushButton("Import current")
-        self.import_current_button.clicked.connect(self._on_import_current)
-        self.load_json_button = QPushButton("Load JSON ...")
+        button_grid = QGridLayout()
+        self.add_candidate_button = QPushButton("+ Add Custom Design")
+        self.add_candidate_button.clicked.connect(self.open_add_dialog)
+        self.load_json_button = QPushButton("Load JSON")
         self.load_json_button.clicked.connect(self.load_candidates_dialog)
-        buttons.addWidget(self.add_candidate_button)
-        buttons.addWidget(self.import_current_button)
-        buttons.addWidget(self.load_json_button)
-        layout.addLayout(buttons)
+        self.reset_button = QPushButton("Reset")
+        self.reset_button.clicked.connect(self.reset_designs)
+        self.clear_all_button = QPushButton("Clear All")
+        self.clear_all_button.clicked.connect(self.clear_all)
+        button_grid.addWidget(self.add_candidate_button, 0, 0, 1, 2)
+        button_grid.addWidget(self.load_json_button, 1, 0)
+        button_grid.addWidget(self.reset_button, 1, 1)
+        button_grid.addWidget(self.clear_all_button, 2, 0, 1, 2)
+        designs_layout.addLayout(button_grid)
+        self.import_current_button = QPushButton("Sync Optimizer Now")
+        self.import_current_button.clicked.connect(self._on_import_current)
+        self.import_current_button.setVisible(False)
+        designs_layout.addWidget(self.import_current_button)
+        layout.addWidget(designs)
 
-        self.candidate_combo = QComboBox()
-        self.candidate_combo.currentIndexChanged.connect(self._on_candidate_selected)
-        layout.addWidget(_wrapped_label("Imported candidates"))
-        layout.addWidget(self.candidate_combo)
+        scenario = QGroupBox("2. Shared Test Scenario")
+        scenario_layout = QVBoxLayout(scenario)
+        path_form = QFormLayout()
+        path_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self.path_source_combo = QComboBox()
+        self.path_source_combo.addItem("Standard Walking Gait", "standard")
+        self.path_source_combo.addItem("Optimizer's Custom Path", "custom")
+        self.path_source_combo.currentIndexChanged.connect(self._on_path_source_changed)
+        path_form.addRow("Path Source", self.path_source_combo)
+        scenario_layout.addLayout(path_form)
+        self.send_gait_button = QPushButton("Send Gait to Optimizer")
+        self.send_gait_button.clicked.connect(self.send_gait_to_optimizer)
+        scenario_layout.addWidget(self.send_gait_button)
+        self.path_note_label = _wrapped_label(
+            "Walking Gait keeps stance and swing loads separate. Send Gait to Optimizer copies the chassis-frame cycle to Path A."
+        )
+        scenario_layout.addWidget(self.path_note_label)
 
-        # -- the scenario -----------------------------------------------------
-        scenario_group = QGroupBox("Scenario")
-        scenario_form = QFormLayout(scenario_group)
-        scenario_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
-        scenario_form.setContentsMargins(6, 6, 6, 6)
-        self.mode_combo = QComboBox()
-        for label, mode in MODE_CHOICES:
-            self.mode_combo.addItem(label, mode)
-        self.mode_combo.setCurrentIndex(0)
-        scenario_form.addRow("Working mode", self.mode_combo)
+        gait_form = QFormLayout()
+        gait_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         self.ride_spin = _spin(20.0, 400.0, 120.0)
         self.travel_spin = _spin(1.0, 200.0, 20.0)
-        self.swing_spin = _spin(0.0, 200.0, 10.0)
+        self.swing_spin = _spin(0.1, 200.0, 10.0)
         self.period_spin = _spin(0.2, 10.0, 2.0)
-        self.duty_spin = _spin(0.06, 0.94, 0.6)
-        self.stride_spin = _spin(0.0, 400.0, 50.0)
-        self.samples_spin = _spin(20, 1000, 40)
-        self.samples_spin.setDecimals(0)
-        scenario_form.addRow("Ride height [mm]", self.ride_spin)
-        scenario_form.addRow("Stance travel [mm]", self.travel_spin)
-        scenario_form.addRow("Swing clearance [mm]", self.swing_spin)
-        scenario_form.addRow("Cycle period [s]", self.period_spin)
-        scenario_form.addRow("Duty factor", self.duty_spin)
-        scenario_form.addRow("Stride centre [mm]", self.stride_spin)
-        scenario_form.addRow("Samples", self.samples_spin)
+        self.duty_spin = _spin(0.25, 0.90, 0.6)
+        self.samples_spin = _spin(20, 1000, 40, 0)
+        self.stride_spin = _spin(0.0, 2000.0, 50.0)
+        for label, widget in (
+            ("Ride height [mm]", self.ride_spin),
+            ("Step length [mm]", self.travel_spin),
+            ("Foot lift [mm]", self.swing_spin),
+            ("Step period [s]", self.period_spin),
+            ("Duty factor", self.duty_spin),
+            ("Samples", self.samples_spin),
+            ("Fixed stride centre [mm]", self.stride_spin),
+        ):
+            gait_form.addRow(label, widget)
+        scenario_layout.addLayout(gait_form)
+        self.auto_center_check = QCheckBox("Auto-center stride under motors (x = d / 2)")
+        self.auto_center_check.setChecked(True)
+        self.auto_center_check.toggled.connect(self._on_auto_center_toggled)
+        scenario_layout.addWidget(self.auto_center_check)
+        self.stride_spin.setEnabled(False)
 
-        self.load_spin = _spin(0.0, 5000.0, 0.0)
-        scenario_form.addRow("Stance load [N]", self.load_spin)
+        motor_group = QGroupBox("Foot Load && Motor Limits")
+        motor_form = QFormLayout(motor_group)
+        motor_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self.load_spin = _spin(0.0, 5000.0, 30.0)
         self.stall_spin = _spin(0.01, 5000.0, 10.0)
         self.peak_spin = _spin(0.01, 5000.0, 12.0)
         self.continuous_spin = _spin(0.01, 5000.0, 5.0)
         self.no_load_spin = _spin(0.01, 500.0, 30.0)
         self.max_speed_spin = _spin(0.01, 500.0, 25.0)
-        scenario_form.addRow("Stall [N m]", self.stall_spin)
-        scenario_form.addRow("Peak [N m]", self.peak_spin)
-        scenario_form.addRow("Continuous [N m]", self.continuous_spin)
-        scenario_form.addRow("No-load speed [rad/s]", self.no_load_spin)
-        scenario_form.addRow("Max speed [rad/s]", self.max_speed_spin)
-
-        self.min_clearance_spin = _spin(0.0, 50.0, 0.0)
-        self.min_hinge_spin = _spin(0.0, 180.0, 0.0, 1)
-        scenario_form.addRow("Min clearance [mm]", self.min_clearance_spin)
-        scenario_form.addRow("Min hinge angle [deg]", self.min_hinge_spin)
-        layout.addWidget(scenario_group)
-
-        # -- the actions ------------------------------------------------------
-        action_group = QGroupBox("Actions")
-        action_layout = QVBoxLayout(action_group)
-        action_layout.setContentsMargins(6, 6, 6, 6)
-        self.gait_button = QPushButton("1 · Gait cycle")
-        self.gait_button.clicked.connect(self.run_gait)
-        self.actuator_button = QPushButton("2 · Actuator report")
-        self.actuator_button.clicked.connect(self.run_actuator)
-        self.clearance_button = QPushButton("3 · Clearance report")
-        self.clearance_button.clicked.connect(self.run_clearance)
-        self.compare_button = QPushButton("4 · Compare candidates")
-        self.compare_button.clicked.connect(self.run_comparison)
-        for button in (
-            self.gait_button,
-            self.actuator_button,
-            self.clearance_button,
-            self.compare_button,
+        for label, widget in (
+            ("Stance load [N]", self.load_spin),
+            ("Stall [N m]", self.stall_spin),
+            ("Peak [N m]", self.peak_spin),
+            ("Continuous [N m]", self.continuous_spin),
+            ("No-load [rad/s]", self.no_load_spin),
+            ("Max speed [rad/s]", self.max_speed_spin),
         ):
-            action_layout.addWidget(button)
-        self.ranking_combo = QComboBox()
-        self.ranking_combo.addItem("Rank by total length", "total_length")
-        self.ranking_combo.addItem("Rank by actuator margin", "actuator_margin")
-        self.ranking_combo.addItem("Rank by body clearance", "clearance")
-        action_layout.addWidget(self.ranking_combo)
-        layout.addWidget(action_group)
+            motor_form.addRow(label, widget)
+        scenario_layout.addWidget(motor_group)
+
+        clearance_group = QGroupBox("Physical Clearance Rules")
+        clearance_form = QFormLayout(clearance_group)
+        clearance_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self.min_clearance_spin = _spin(0.0, 50.0, 0.5)
+        self.min_hinge_spin = _spin(0.0, 180.0, 5.0, 1)
+        clearance_form.addRow("Min gap [mm]", self.min_clearance_spin)
+        clearance_form.addRow("Min hinge [deg]", self.min_hinge_spin)
+        scenario_layout.addWidget(clearance_group)
+        layout.addWidget(scenario)
+
+        actions = QGroupBox("Active Design")
+        actions_layout = QGridLayout(actions)
+        self.gait_button = QPushButton("Refresh Gait")
+        self.gait_button.clicked.connect(self.run_gait)
+        self.actuator_button = QPushButton("Actuator Report")
+        self.actuator_button.clicked.connect(self.run_actuator)
+        self.clearance_button = QPushButton("Clearance Report")
+        self.clearance_button.clicked.connect(self.run_clearance)
+        self.refresh_button = QPushButton("Refresh Active Design")
+        self.refresh_button.clicked.connect(self.refresh_active_design)
+        actions_layout.addWidget(self.refresh_button, 0, 0, 1, 2)
+        actions_layout.addWidget(self.gait_button, 1, 0)
+        actions_layout.addWidget(self.actuator_button, 1, 1)
+        actions_layout.addWidget(self.clearance_button, 2, 0, 1, 2)
+        layout.addWidget(actions)
+        self.status_label = _wrapped_label("Ready.")
+        layout.addWidget(self.status_label)
         layout.addStretch(1)
 
+        # Legacy edit state remains available to callers, but the visible
+        # workflow uses the modal editor and candidate cards.
+        self.name_edit = QLineEdit("Baseline")
+        self.d_spin = _spin(1.0, 2000.0, 100.0)
+        self.a_l_spin = _spin(1.0, 2000.0, 90.0)
+        self.b_l_spin = _spin(1.0, 2000.0, 60.0)
+        self.a_r_spin = _spin(1.0, 2000.0, 90.0)
+        self.b_r_spin = _spin(1.0, 2000.0, 60.0)
+        self.toe_spin = _spin(0.0, 500.0, 0.0)
+        self.toe_angle_spin = _spin(-180.0, 180.0, 0.0, 1)
+        self.mode_combo = QComboBox()
+        for label, mode in MODE_CHOICES:
+            self.mode_combo.addItem(label, mode)
+        self.candidate_combo = QComboBox()
+
+        for widget in (
+            self.ride_spin,
+            self.travel_spin,
+            self.swing_spin,
+            self.period_spin,
+            self.duty_spin,
+            self.samples_spin,
+            self.stride_spin,
+            self.load_spin,
+            self.stall_spin,
+            self.peak_spin,
+            self.continuous_spin,
+            self.no_load_spin,
+            self.max_speed_spin,
+            self.min_clearance_spin,
+            self.min_hinge_spin,
+        ):
+            widget.valueChanged.connect(self._on_scenario_changed)
         self.controls_panel = panel
-        self.controls_scroll = _scroll_panel(panel)
+        self.controls_scroll = _scroll_panel(panel, 340)
 
     def _build_results(self) -> None:
-        """Build the result panel of the lab."""
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(6, 6, 10, 6)
-        layout.setSpacing(6)
+        layout.setContentsMargins(8, 8, 12, 8)
+        layout.setSpacing(12)
 
-        self.status_label = _wrapped_label("Ready.")
-        self.verdict_label = _wrapped_label("No comparison yet.", bold=True)
-        self.findings_label = _wrapped_label("")
+        inspector = QGroupBox("Active Design Inspector")
+        inspector_layout = QVBoxLayout(inspector)
+        heading = QHBoxLayout()
+        self.inspector_name_label = _wrapped_label("No design selected", bold=True)
+        self.inspector_source_label = _wrapped_label("")
+        self.inspector_verdict_label = _wrapped_label("NOT VERIFIED", bold=True)
+        self.edit_design_button = QPushButton("Edit Dimensions")
+        self.edit_design_button.clicked.connect(self.edit_current_candidate)
+        self.edit_design_button.setEnabled(False)
+        heading.addWidget(self.inspector_name_label, 1)
+        heading.addWidget(self.inspector_source_label)
+        heading.addWidget(self.inspector_verdict_label)
+        heading.addWidget(self.edit_design_button)
+        inspector_layout.addLayout(heading)
+        self.dimensions_label = _wrapped_label("")
+        inspector_layout.addWidget(self.dimensions_label)
+        kpis = QHBoxLayout()
+        self.length_kpi = self._kpi_card("Total Moving Link Length", "n/a")
+        self.motor_kpi = self._kpi_card("Worst Motor Load", "n/a")
+        self.gap_kpi = self._kpi_card("Tightest Physical Gap", "n/a")
+        for card in (self.length_kpi, self.motor_kpi, self.gap_kpi):
+            kpis.addWidget(card, 1)
+        inspector_layout.addLayout(kpis)
+        layout.addWidget(inspector)
+
+        gait_card = QGroupBox("1. Live 5-Bar Leg && Gait Cycle Animation")
+        gait_layout = QVBoxLayout(gait_card)
+        self.gait_figure, self.gait_canvas, self.gait_toolbar = _figure_and_toolbar(gait_card)
+        self.animation_canvas = self.gait_canvas
+        gait_layout.addWidget(self.gait_toolbar)
+        gait_layout.addWidget(self.gait_canvas)
+        playback = QHBoxLayout()
+        self.animation_button = QPushButton("Play")
+        self.animation_button.clicked.connect(self.toggle_animation)
+        self.animation_speed_combo = QComboBox()
+        for label, factor in (("0.5x", 0.5), ("1.0x", 1.0), ("2.0x", 2.0)):
+            self.animation_speed_combo.addItem(label, factor)
+        self.animation_speed_combo.setCurrentIndex(1)
+        self.animation_slider = QSlider(Qt.Orientation.Horizontal)
+        self.animation_slider.setRange(0, 0)
+        self.animation_slider.valueChanged.connect(self._on_animation_slider)
+        self.phase_label = QLabel("STANCE")
+        self.phase_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.phase_label.setMinimumWidth(80)
+        playback.addWidget(self.animation_button)
+        playback.addWidget(QLabel("Speed"))
+        playback.addWidget(self.animation_speed_combo)
+        playback.addWidget(self.animation_slider, 1)
+        playback.addWidget(self.phase_label)
+        gait_layout.addLayout(playback)
+        self.telemetry_label = _wrapped_label("Time: n/a")
+        gait_layout.addWidget(self.telemetry_label)
+        layout.addWidget(gait_card)
+        self.animation_timer = QTimer(self)
+        self.animation_timer.setInterval(40)
+        self.animation_timer.timeout.connect(self._on_animation_tick)
+
+        clearance_card = QGroupBox("2. Physical Self-Collision && Clearance Map")
+        clearance_layout = QHBoxLayout(clearance_card)
+        clearance_plot = QVBoxLayout()
+        self.clearance_figure, self.clearance_canvas, self.clearance_toolbar = _figure_and_toolbar(clearance_card)
+        clearance_plot.addWidget(self.clearance_toolbar)
+        clearance_plot.addWidget(self.clearance_canvas)
+        clearance_layout.addLayout(clearance_plot, 1)
+        clearance_side = QVBoxLayout()
+        self.clearance_summary_label = _wrapped_label("No clearance report yet.")
+        self.clearance_finding_label = _wrapped_label("")
+        clearance_side.addWidget(self.clearance_summary_label)
+        clearance_side.addWidget(self.clearance_finding_label)
+        clearance_side.addStretch(1)
+        clearance_layout.addLayout(clearance_side)
+        layout.addWidget(clearance_card)
+
+        torque_card = QGroupBox("3. Actuator Torque–Speed Check")
+        torque_layout = QHBoxLayout(torque_card)
+        torque_plot = QVBoxLayout()
+        self.torque_figure, self.torque_canvas, self.torque_toolbar = _figure_and_toolbar(torque_card)
+        torque_plot.addWidget(self.torque_toolbar)
+        torque_plot.addWidget(self.torque_canvas)
+        torque_layout.addLayout(torque_plot, 1)
+        torque_side = QVBoxLayout()
+        self.zoom_loops_check = QCheckBox("Zoom to operating loops")
+        self.zoom_loops_check.setChecked(False)
+        self.zoom_loops_check.toggled.connect(self._on_zoom_loops_toggled)
+        torque_side.addWidget(self.zoom_loops_check)
+        self.peak_speed_bar = self._utilization_bar()
+        self.torque_speed_bar = self._utilization_bar()
+        self.continuous_bar = self._utilization_bar()
+        for label, bar in (
+            ("Peak Speed", self.peak_speed_bar),
+            ("Torque-at-Speed", self.torque_speed_bar),
+            ("Continuous RMS", self.continuous_bar),
+        ):
+            torque_side.addWidget(QLabel(label))
+            torque_side.addWidget(bar)
+        self.torque_summary_label = _wrapped_label("No actuator report yet.")
+        self.findings_label = _wrapped_label("No findings.")
         self.assumptions_label = _wrapped_label("\n".join(ACTUATOR_ASSUMPTIONS))
-        layout.addWidget(self.status_label)
-        layout.addWidget(self.verdict_label)
-        layout.addWidget(self.findings_label)
+        torque_side.addWidget(self.torque_summary_label)
+        torque_side.addWidget(self.findings_label)
+        torque_side.addWidget(_wrapped_label("Quasi-static assumptions", bold=True))
+        torque_side.addWidget(self.assumptions_label)
+        torque_side.addStretch(1)
+        torque_layout.addLayout(torque_side)
+        layout.addWidget(torque_card)
 
-        matrix_group = QGroupBox("Candidate matrix")
-        matrix_layout = QVBoxLayout(matrix_group)
-        matrix_layout.setContentsMargins(6, 6, 6, 6)
+        matrix_card = QGroupBox("4. Candidate Comparison Matrix")
+        matrix_layout = QVBoxLayout(matrix_card)
+        matrix_controls = QHBoxLayout()
+        self.ranking_combo = QComboBox()
+        self.ranking_combo.addItem("Total Length", "total_length")
+        self.ranking_combo.addItem("Actuator Margin", "actuator_margin")
+        self.ranking_combo.addItem("Physical Clearance", "clearance")
+        self.compare_button = QPushButton("Refresh / Compare")
+        self.compare_button.clicked.connect(self.run_comparison)
+        matrix_controls.addWidget(QLabel("Rank by"))
+        matrix_controls.addWidget(self.ranking_combo)
+        matrix_controls.addStretch(1)
+        matrix_controls.addWidget(self.compare_button)
+        matrix_layout.addLayout(matrix_controls)
         self.matrix_table = QTableWidget(0, len(MATRIX_COLUMNS))
         self.matrix_table.setHorizontalHeaderLabels(list(MATRIX_COLUMNS))
         self.matrix_table.verticalHeader().setVisible(False)
         self.matrix_table.setWordWrap(True)
         self.matrix_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.matrix_table.setSelectionBehavior(
-            QAbstractItemView.SelectionBehavior.SelectRows
-        )
+        self.matrix_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.matrix_table.setMinimumHeight(300)
+        self.matrix_table.setSortingEnabled(True)
         header = self.matrix_table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.matrix_table.cellClicked.connect(self._on_matrix_row_clicked)
         matrix_layout.addWidget(self.matrix_table)
-        layout.addWidget(matrix_group)
-
-        assumptions_group = QGroupBox("Actuator assumptions")
-        assumptions_layout = QVBoxLayout(assumptions_group)
-        assumptions_layout.setContentsMargins(6, 6, 6, 6)
-        assumptions_layout.addWidget(self.assumptions_label)
-        layout.addWidget(assumptions_group)
-
-        gait_group = QGroupBox("Gait cycle")
-        gait_layout = QVBoxLayout(gait_group)
-        gait_layout.setContentsMargins(6, 6, 6, 6)
-        self.gait_figure = Figure(figsize=(5.0, 4.0))
-        self.gait_canvas = FigureCanvasQTAgg(self.gait_figure)
-        gait_layout.addWidget(self.gait_canvas)
-        layout.addWidget(gait_group)
-
-        clearance_group = QGroupBox("Clearance witnesses")
-        clearance_layout = QVBoxLayout(clearance_group)
-        clearance_layout.setContentsMargins(6, 6, 6, 6)
-        self.clearance_figure = Figure(figsize=(5.0, 4.0))
-        self.clearance_canvas = FigureCanvasQTAgg(self.clearance_figure)
-        clearance_layout.addWidget(self.clearance_canvas)
-        layout.addWidget(clearance_group)
+        self.verdict_label = _wrapped_label("No comparison yet.", bold=True)
+        self.tradeoff_label = _wrapped_label("")
+        matrix_layout.addWidget(self.verdict_label)
+        matrix_layout.addWidget(self.tradeoff_label)
+        layout.addWidget(matrix_card)
         layout.addStretch(1)
-
         self.results_panel = panel
-        self.results_scroll = _scroll_panel(panel)
+        self.results_scroll = _scroll_panel(panel, 680)
+
+    @staticmethod
+    def _kpi_card(title: str, value: str) -> QGroupBox:
+        card = QGroupBox(title)
+        layout = QVBoxLayout(card)
+        label = _wrapped_label(value, bold=True)
+        label.setObjectName("kpiValue")
+        layout.addWidget(label)
+        card.setProperty("valueLabel", label)
+        return card
+
+    @staticmethod
+    def _utilization_bar() -> QProgressBar:
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setValue(0)
+        bar.setFormat("n/a")
+        bar.setMinimumWidth(210)
+        return bar
 
     def _assemble(self) -> None:
-        """Put the control panel and the result panel side by side."""
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(self.controls_scroll)
         splitter.addWidget(self.results_scroll)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([360, 900])
+        splitter.setSizes([360, 1100])
         self.lab_splitter = splitter
-
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(splitter)
 
-    # -- the candidate ------------------------------------------------------
+    # -- candidate management ----------------------------------------------
 
     @property
     def selected_candidate(self) -> CandidateDesign | None:
-        """The candidate the lab currently works on.
-
-        Returns
-        -------
-        CandidateDesign or None
-            The selected candidate, or None when none was imported.
-        """
         return self.current_candidate
 
     def import_candidate(self, design: CandidateDesign) -> CandidateDesign:
-        """Import a candidate into the lab.
-
-        A candidate with a known name replaces the earlier one, so the import
-        of the optimizer workspace can be repeated without piling up
-        duplicates.
-
-        Parameters
-        ----------
-        design : CandidateDesign
-            The candidate to import.
-
-        Returns
-        -------
-        CandidateDesign
-            The imported candidate.
-        """
+        """Upsert a candidate by name and inspect it immediately."""
         for index, existing in enumerate(self.candidates):
             if existing.name == design.name:
                 self.candidates[index] = design
@@ -677,25 +775,28 @@ class LegLabWidget(QWidget):
         else:
             self.candidates.append(design)
         self.current_candidate = design
+        self._candidate_verdicts[design.name] = "not_verified"
+        self._cycle = None
+        self._actuator_report = None
+        self._clearance_report = None
+        self._sync_mode_from_candidate()
+        self._refresh_design_list()
         self._refresh_candidate_combo(design.name)
+        self._update_inspector()
         self.status_label.setText(
-            f"Imported candidate {design.name!r}: "
-            f"{design.params.total_length:.1f} mm of moving length."
+            f"Imported {design.name!r}: {design.params.total_length:.1f} mm of moving links."
         )
+        try:
+            self.refresh_active_design()
+        except Exception as exc:  # noqa: BLE001 - keep a bad candidate inspectable
+            self.status_label.setText(f"Evaluation failed: {type(exc).__name__}: {exc}")
         return design
 
     def add_candidate_from_inputs(self) -> CandidateDesign | None:
-        """Build a candidate from the inputs of the lab and import it.
-
-        Returns
-        -------
-        CandidateDesign or None
-            The imported candidate, or None when the inputs are refused.
-        """
-        name = self.name_edit.text().strip() or "Candidate"
+        """Compatibility helper using the legacy edit state."""
         try:
             design = CandidateDesign(
-                name=name,
+                name=self.name_edit.text().strip() or "Candidate",
                 params=ExtendedLinkParams(
                     d=float(self.d_spin.value()),
                     a_l=float(self.a_l_spin.value()),
@@ -706,20 +807,74 @@ class LegLabWidget(QWidget):
                     toe_angle_deg=float(self.toe_angle_spin.value()),
                 ),
                 eval_config=self.current_eval_config(),
+                source="custom",
             )
         except ValueError as exc:
             self.status_label.setText(f"The candidate was refused: {exc}")
             return None
         return self.import_candidate(design)
 
-    def _refresh_candidate_combo(self, selected: str | None = None) -> None:
-        """Rebuild the candidate list of the combo box.
+    def open_add_dialog(self) -> CandidateDesign | None:
+        dialog = DesignDialog(parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        try:
+            return self.import_candidate(dialog.candidate())
+        except ValueError as exc:
+            self.status_label.setText(f"The candidate was refused: {exc}")
+            return None
 
-        Parameters
-        ----------
-        selected : str or None
-            The name of the candidate that stays selected.
-        """
+    def edit_current_candidate(self) -> CandidateDesign | None:
+        if self.current_candidate is None:
+            self.status_label.setText("Select a design before editing.")
+            return None
+        dialog = DesignDialog(self.current_candidate, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        try:
+            edited = dialog.candidate()
+        except ValueError as exc:
+            self.status_label.setText(f"The edit was refused: {exc}")
+            return None
+        previous = self.current_candidate.name
+        if edited.name != previous:
+            self.candidates = [c for c in self.candidates if c.name != previous]
+            self._candidate_verdicts.pop(previous, None)
+        return self.import_candidate(edited)
+
+    def _on_import_current(self) -> None:
+        if self.optimizer_attached:
+            self.current_candidate_requested.emit()
+        else:
+            self.add_candidate_from_inputs()
+
+    def _refresh_design_list(self) -> None:
+        selected = self.current_candidate.name if self.current_candidate is not None else None
+        self.design_table.blockSignals(True)
+        self.design_table.setRowCount(len(self.candidates))
+        for row, design in enumerate(self.candidates):
+            verdict = self._candidate_verdicts.get(design.name, "not_verified")
+            badge = {"pass": "PASS", "fail": "FAIL"}.get(verdict, "NOT VERIFIED")
+            text = (
+                f"{design.name}    [{_source_tag(design)}]    [{badge}]\n"
+                f"{_dimensions_text(design)}\n"
+                f"Total moving links: {design.params.total_length:.1f} mm"
+            )
+            item = QTableWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, design.name)
+            self.design_table.setItem(row, 0, item)
+            remove = QPushButton("×")
+            remove.setToolTip(f"Remove {design.name}")
+            remove.setMaximumWidth(34)
+            remove.clicked.connect(lambda _checked=False, name=design.name: self.remove_candidate(name))
+            self.design_table.setCellWidget(row, 1, remove)
+            self.design_table.setRowHeight(row, 76)
+            if design.name == selected:
+                self.design_table.selectRow(row)
+        self.design_table.blockSignals(False)
+        self.empty_label.setVisible(not self.candidates)
+
+    def _refresh_candidate_combo(self, selected: str | None = None) -> None:
         self.candidate_combo.blockSignals(True)
         self.candidate_combo.clear()
         for design in self.candidates:
@@ -731,58 +886,116 @@ class LegLabWidget(QWidget):
         self.candidate_combo.blockSignals(False)
 
     def _on_candidate_selected(self, index: int) -> None:
-        """Follow the selection of the combo box.
-
-        Parameters
-        ----------
-        index : int
-            The index of the selected entry.
-        """
         if 0 <= index < len(self.candidates):
-            self.current_candidate = self.candidates[index]
-            mode = self.current_candidate.eval_config.mode
-            position = self.mode_combo.findData((int(mode[0]), int(mode[1])))
-            if position >= 0:
-                self.mode_combo.setCurrentIndex(position)
+            self._select_candidate(self.candidates[index].name)
 
-    def _on_import_current(self) -> None:
-        """Ask for the candidate of the optimizer workspace."""
-        if self.optimizer_attached:
-            self.status_label.setText("Asking the optimizer workspace ...")
-            self.current_candidate_requested.emit()
+    def _on_design_row_clicked(self, row: int, column: int) -> None:
+        if 0 <= row < len(self.candidates):
+            self._select_candidate(self.candidates[row].name)
+
+    def _select_candidate(self, name: str) -> None:
+        design = next((candidate for candidate in self.candidates if candidate.name == name), None)
+        if design is None:
             return
-        self.add_candidate_from_inputs()
+        self.current_candidate = design
+        self._cycle = None
+        self._actuator_report = None
+        self._clearance_report = None
+        self._sync_mode_from_candidate()
+        self._refresh_design_list()
+        self._update_inspector()
+        try:
+            self.refresh_active_design()
+        except Exception as exc:  # noqa: BLE001
+            self.status_label.setText(f"Evaluation failed: {type(exc).__name__}: {exc}")
+
+    def _sync_mode_from_candidate(self) -> None:
+        if self.current_candidate is None:
+            return
+        index = self.mode_combo.findData(self.current_candidate.eval_config.mode)
+        if index >= 0:
+            self.mode_combo.setCurrentIndex(index)
+
+    def remove_candidate(self, name: str) -> CandidateDesign | None:
+        index = next((i for i, design in enumerate(self.candidates) if design.name == name), None)
+        if index is None:
+            return None
+        removed = self.candidates.pop(index)
+        self._candidate_verdicts.pop(name, None)
+        if self.current_candidate is not None and self.current_candidate.name == name:
+            self.current_candidate = self.candidates[min(index, len(self.candidates) - 1)] if self.candidates else None
+            self._cycle = None
+            self._actuator_report = None
+            self._clearance_report = None
+        self._refresh_design_list()
+        if self.current_candidate is None:
+            self._show_empty_state()
+        else:
+            self._select_candidate(self.current_candidate.name)
+        return removed
+
+    def clear_all(self) -> None:
+        """Empty the browser without hiding or disabling future actions."""
+        self.stop_comparison()
+        self.animation_timer.stop()
+        self.animation_button.setText("Play")
+        self.candidates.clear()
+        self._candidate_verdicts.clear()
+        self.current_candidate = None
+        self.matrix_report = None
+        self.matrix_table.setRowCount(0)
+        self._cycle = None
+        self._actuator_report = None
+        self._clearance_report = None
+        self._poses = None
+        self._optimizer_path = None
+        self._refresh_design_list()
+        self._refresh_candidate_combo()
+        self._show_empty_state()
+        self.status_label.setText("All designs cleared. Add a design or press Reset.")
+
+    def reset_designs(self) -> None:
+        """Restore the preset and request the current Optimizer design."""
+        self.clear_all()
+        baseline = CandidateDesign(
+            "Baseline",
+            ExtendedLinkParams.from_symmetric(100.0, 90.0, 60.0),
+            source="preset",
+        )
+        self.import_candidate(baseline)
+        if self.optimizer_attached:
+            self.current_candidate_requested.emit()
+
+    def _show_empty_state(self) -> None:
+        self.inspector_name_label.setText("No design selected")
+        self.inspector_source_label.setText("")
+        self.inspector_verdict_label.setText("NOT VERIFIED")
+        self.dimensions_label.setText("Add a custom design, load JSON, or press Reset to begin.")
+        self.edit_design_button.setEnabled(False)
+        for card in (self.length_kpi, self.motor_kpi, self.gap_kpi):
+            card.findChild(QLabel, "kpiValue").setText("n/a")
+        for figure, canvas, message in (
+            (self.gait_figure, self.gait_canvas, "No active gait cycle"),
+            (self.clearance_figure, self.clearance_canvas, "No active clearance report"),
+            (self.torque_figure, self.torque_canvas, "No active actuator report"),
+        ):
+            figure.clear()
+            axes = figure.add_subplot(111)
+            axes.text(0.5, 0.5, message, ha="center", va="center")
+            axes.set_axis_off()
+            canvas.draw_idle()
+        self.telemetry_label.setText("Time: n/a")
+        self.phase_label.setText("CUSTOM" if self.path_source_combo.currentData() == "custom" else "STANCE")
 
     # -- saved JSON ---------------------------------------------------------
 
     def load_candidates_dialog(self) -> list[CandidateDesign]:
-        """Ask for a JSON file and load its candidates.
-
-        Returns
-        -------
-        list[CandidateDesign]
-            The imported candidates.
-        """
         name, _filter = QFileDialog.getOpenFileName(
             self, "Load candidates", str(Path.cwd()), "JSON files (*.json);;All files (*)"
         )
-        if not name:
-            return []
-        return self.load_candidates_json(Path(name))
+        return self.load_candidates_json(Path(name)) if name else []
 
     def load_candidates_json(self, path: str | Path) -> list[CandidateDesign]:
-        """Load the candidates of a saved JSON file.
-
-        Parameters
-        ----------
-        path : str or Path
-            The file to read.
-
-        Returns
-        -------
-        list[CandidateDesign]
-            The imported candidates.
-        """
         try:
             payload = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
@@ -801,18 +1014,6 @@ class LegLabWidget(QWidget):
 
     @staticmethod
     def _design_from_dict(entry: dict) -> CandidateDesign:
-        """Build a candidate from its saved description.
-
-        Parameters
-        ----------
-        entry : dict
-            The saved description of one candidate.
-
-        Returns
-        -------
-        CandidateDesign
-            The candidate.
-        """
         raw = entry.get("params", entry)
         params = ExtendedLinkParams(
             d=float(raw["d"]),
@@ -847,42 +1048,21 @@ class LegLabWidget(QWidget):
             eval_config=config,
             mount=mount,
             box=box,
-            source=str(entry.get("source", "")),
+            source=str(entry.get("source", "custom")),
         )
 
-    # -- the scenario -------------------------------------------------------
+    # -- scenario contracts -------------------------------------------------
 
     def current_mode(self) -> WorkingMode:
-        """The working mode of the lab.
-
-        Returns
-        -------
-        WorkingMode
-            The selected working mode.
-        """
         data = self.mode_combo.currentData()
         return (int(data[0]), int(data[1]))
 
     def current_eval_config(self) -> EvalConfig:
-        """The evaluation configuration of the lab.
-
-        Returns
-        -------
-        EvalConfig
-            The configuration, built around the selected working mode.
-        """
         return EvalConfig(mode=self.current_mode())
 
     def current_gait_config(self) -> GaitConfig:
-        """The gait configuration of the lab.
-
-        Returns
-        -------
-        GaitConfig
-            The configuration of the cycle.
-        """
-        mount = self.current_candidate.mount if self.current_candidate else None
-        centre = None if mount is not None else float(self.stride_spin.value())
+        design = self.current_design()
+        centre = design.params.d / 2.0 if self.auto_center_check.isChecked() else float(self.stride_spin.value())
         return GaitConfig(
             ride_height_mm=float(self.ride_spin.value()),
             stance_travel_mm=float(self.travel_spin.value()),
@@ -894,13 +1074,6 @@ class LegLabWidget(QWidget):
         )
 
     def current_load_cases(self) -> tuple[AssumedLoadCase, ...]:
-        """The assumed load cases of the lab.
-
-        Returns
-        -------
-        tuple[AssumedLoadCase, ...]
-            The load cases of the scenario.
-        """
         return (
             AssumedLoadCase(
                 "lab_load", (0.0, float(self.load_spin.value())), is_static=True
@@ -908,13 +1081,6 @@ class LegLabWidget(QWidget):
         )
 
     def current_actuator_specs(self) -> ActuatorSpecs:
-        """The actuator datasheet of the lab.
-
-        Returns
-        -------
-        ActuatorSpecs
-            The output-side datasheet of each joint.
-        """
         spec = ActuatorSpec(
             stall_torque_nm=float(self.stall_spin.value()),
             peak_torque_nm=float(self.peak_spin.value()),
@@ -925,42 +1091,12 @@ class LegLabWidget(QWidget):
         return ActuatorSpecs.symmetric(spec)
 
     def current_geometry(self) -> PhysicalLegGeometry:
-        """The physical geometry of the lab.
-
-        Returns
-        -------
-        PhysicalLegGeometry
-            The link-only geometry of the scenario.
-        """
-        prox, dist, toe = LINK_RADII
-        return PhysicalLegGeometry(
-            links=LinkGeometry(
-                prox_l=CapsuleSpec(prox, LINK_SPAN),
-                dist_l=CapsuleSpec(dist, LINK_SPAN),
-                prox_r=CapsuleSpec(prox, LINK_SPAN),
-                dist_r=CapsuleSpec(dist, LINK_SPAN),
-                toe=CapsuleSpec(toe, LINK_SPAN),
-            )
-        )
+        return PhysicalLegGeometry.single_plane(self.current_design().params.d)
 
     def current_actuator_config(self) -> ActuatorEvalConfig:
-        """The effective actuator configuration of the lab.
-
-        Returns
-        -------
-        ActuatorEvalConfig
-            The configuration, carrying the working mode of the lab.
-        """
         return ActuatorEvalConfig(mode=self.current_mode())
 
     def current_clearance_config(self) -> ClearanceConfig:
-        """The effective clearance configuration of the lab.
-
-        Returns
-        -------
-        ClearanceConfig
-            The configuration, carrying the working mode of the lab.
-        """
         return ClearanceConfig(
             mode=self.current_mode(),
             min_clearance_mm=float(self.min_clearance_spin.value()),
@@ -968,13 +1104,6 @@ class LegLabWidget(QWidget):
         )
 
     def current_scenario(self) -> EvaluationScenario:
-        """The scenario of the lab.
-
-        Returns
-        -------
-        EvaluationScenario
-            The scenario every candidate is evaluated against.
-        """
         return EvaluationScenario(
             name="lab",
             gait_config=self.current_gait_config(),
@@ -986,90 +1115,125 @@ class LegLabWidget(QWidget):
         )
 
     def current_scenarios(self) -> ComparisonScenarios:
-        """The scenario bundle of the lab.
-
-        Returns
-        -------
-        ComparisonScenarios
-            The scenario and the ranking key of the lab.
-        """
         return ComparisonScenarios(
-            (self.current_scenario(),),
-            ranking_key=str(self.ranking_combo.currentData()),
+            (self.current_scenario(),), ranking_key=str(self.ranking_combo.currentData())
         )
 
     def current_design(self) -> CandidateDesign:
-        """The design the lab measures.
-
-        The selected candidate is used when there is one. Otherwise the
-        inputs of the lab are read, so the actions always have a design to
-        measure.
-
-        Returns
-        -------
-        CandidateDesign
-            The design.
-        """
         if self.current_candidate is not None:
             return self.current_candidate
-        params = ExtendedLinkParams(
-            d=float(self.d_spin.value()),
-            a_l=float(self.a_l_spin.value()),
-            b_l=float(self.b_l_spin.value()),
-            a_r=float(self.a_r_spin.value()),
-            b_r=float(self.b_r_spin.value()),
-            toe_length_mm=float(self.toe_spin.value()),
-            toe_angle_deg=float(self.toe_angle_spin.value()),
-        )
         return CandidateDesign(
             name=self.name_edit.text().strip() or "Baseline",
-            params=params,
+            params=ExtendedLinkParams(
+                d=float(self.d_spin.value()),
+                a_l=float(self.a_l_spin.value()),
+                b_l=float(self.b_l_spin.value()),
+                a_r=float(self.a_r_spin.value()),
+                b_r=float(self.b_r_spin.value()),
+                toe_length_mm=float(self.toe_spin.value()),
+                toe_angle_deg=float(self.toe_angle_spin.value()),
+            ),
             eval_config=self.current_eval_config(),
+            source="preset",
         )
 
-    # -- the four actions ---------------------------------------------------
+    def _on_auto_center_toggled(self, checked: bool) -> None:
+        self.stride_spin.setEnabled(not checked)
+        self._on_scenario_changed()
+
+    def _on_path_source_changed(self) -> None:
+        custom = self.path_source_combo.currentData() == "custom"
+        self.path_note_label.setText(
+            "Custom paths apply Stance load [N] as a constant vertical payload across the full cycle. The path is resampled periodically over Step period [s]."
+            if custom
+            else "Walking Gait keeps stance and swing loads separate. Send Gait to Optimizer copies the chassis-frame cycle to Path A."
+        )
+        self._on_scenario_changed()
+
+    def _on_scenario_changed(self, *_args) -> None:
+        self._cycle = None
+        self._actuator_report = None
+        self._clearance_report = None
+        if self.current_candidate is not None:
+            self._candidate_verdicts[self.current_candidate.name] = "not_verified"
+            self._refresh_design_list()
+            self._update_inspector()
+        self.status_label.setText("Scenario changed. Refresh the active design to update its reports.")
+
+    # -- bidirectional path bridge -----------------------------------------
+
+    def set_optimizer_path(self, path: TaskPath | None) -> None:
+        """Receive Path A in chassis coordinates from the Optimizer."""
+        self._optimizer_path = path
+
+    def _custom_cycle(self) -> WalkingCycle:
+        self.optimizer_path_requested.emit()
+        if self._optimizer_path is None:
+            raise ValueError("no Optimizer Path A is available")
+        design = self.current_design()
+        config = self.current_gait_config()
+        points = _resample_closed_path(self._optimizer_path.points, config.n_samples)
+        dt = config.cycle_period_s / config.n_samples
+        velocities = (np.roll(points, -1, axis=0) - np.roll(points, 1, axis=0)) / (2.0 * dt)
+        accelerations = (
+            np.roll(points, -1, axis=0)
+            - 2.0 * points
+            + np.roll(points, 1, axis=0)
+        ) / (dt * dt)
+        task_points = points if design.mount is None else local_to_world(points, design.mount)
+        return WalkingCycle(
+            config=config,
+            task_path=TaskPath(task_points, "Optimizer custom path", closed=True),
+            t_s=np.arange(config.n_samples, dtype=np.float64) * dt,
+            p_mm=points,
+            v_mm_s=velocities,
+            a_mm_s2=accelerations,
+            is_stance=np.ones(config.n_samples, dtype=bool),
+            phase_name=np.full(config.n_samples, "early_stance", dtype="<U12"),
+            stride_center_x_mm=float(np.mean(points[:, 0])),
+            mount=design.mount,
+            warnings=("Custom path applies Stance load as a constant vertical payload for the full cycle.",),
+        )
+
+    def send_gait_to_optimizer(self) -> TaskPath:
+        """Emit a chassis-frame walking cycle for Optimizer Path A."""
+        design = self.current_design()
+        cycle = generate_walking_cycle(self.current_gait_config(), mount=design.mount)
+        path = TaskPath(
+            points=np.asarray(cycle.p_mm, dtype=np.float64),
+            name="Leg Lab walking gait",
+            closed=True,
+        )
+        self.gait_to_optimizer_requested.emit(path)
+        self.status_label.setText("Walking gait sent to Optimizer Path A.")
+        return path
+
+    # -- evaluation actions -------------------------------------------------
 
     def run_gait(self):
-        """Generate the walking cycle of the current design.
-
-        Returns
-        -------
-        WalkingCycle
-            The generated cycle.
-        """
         design = self.current_design()
-        cycle = generate_walking_cycle(
+        cycle = self._custom_cycle() if self.path_source_combo.currentData() == "custom" else generate_walking_cycle(
             self.current_gait_config(), mount=design.mount
         )
         self._cycle = cycle
+        self._poses = extended_ik(design.params, cycle.p_mm, design.eval_config.mode)
+        self._animation_index = 0.0
+        self.animation_slider.blockSignals(True)
+        self.animation_slider.setRange(0, cycle.n_samples - 1)
+        self.animation_slider.setValue(0)
+        self.animation_slider.blockSignals(False)
         self._show_gait(cycle)
         self.status_label.setText(
-            f"Gait cycle of {design.name!r}: {cycle.n_samples} samples, "
-            f"{cycle.stance_duration_s:.2f} s of stance, "
-            f"{cycle.swing_duration_s:.2f} s of swing."
+            f"{design.name}: {cycle.n_samples} samples over {cycle.config.cycle_period_s:.2f} s."
         )
         return cycle
 
     def current_cycle(self):
-        """The cycle the lab measures.
-
-        Returns
-        -------
-        WalkingCycle
-            The cycle of the last gait action, generated on demand.
-        """
         if self._cycle is None:
             self._cycle = self.run_gait()
         return self._cycle
 
     def run_actuator(self):
-        """Evaluate the actuator requirements of the current design.
-
-        Returns
-        -------
-        ActuatorEvalReport
-            The report.
-        """
         design = self.current_design()
         cycle = self.current_cycle()
         report = evaluate_actuator_requirements(
@@ -1079,20 +1243,15 @@ class LegLabWidget(QWidget):
             self.current_actuator_specs(),
             self.current_actuator_config(),
         )
-        self.status_label.setText(
-            f"Actuator verdict of {design.name!r}: {report.verdict}."
-        )
+        self._actuator_report = report
+        self._show_torque(report)
         self._show_findings(self._actuator_findings(report))
+        self._update_inspector()
+        self._draw_animation_frame()
+        self.status_label.setText(f"Actuator verdict for {design.name}: {report.verdict}.")
         return report
 
     def run_clearance(self):
-        """Check the physical clearance of the current design.
-
-        Returns
-        -------
-        ClearanceReport
-            The report.
-        """
         design = self.current_design()
         cycle = self.current_cycle()
         report = check_physical_clearance(
@@ -1101,21 +1260,36 @@ class LegLabWidget(QWidget):
             self.current_geometry(),
             self.current_clearance_config(),
         )
-        self.status_label.setText(
-            f"Clearance verdict of {design.name!r}: "
-            f"{'pass' if report.passed else 'fail'}."
-        )
-        self._show_findings(self._clearance_findings(report))
+        self._clearance_report = report
         self._show_clearance(report, cycle)
+        self._update_active_verdict()
+        self.status_label.setText(
+            f"Clearance verdict for {design.name}: {'pass' if report.passed else 'fail'}."
+        )
         return report
 
+    def refresh_active_design(self) -> None:
+        """Refresh the three report-driven cards for the selected design."""
+        self.animation_timer.stop()
+        self.animation_button.setText("Play")
+        self.run_gait()
+        self.run_actuator()
+        self.run_clearance()
+        self._update_active_verdict()
+        self.status_label.setText(f"Active design refreshed: {self.current_design().name}.")
+
+    # -- worker-backed comparison ------------------------------------------
+
     def run_comparison(self) -> None:
-        """Compare the candidates in the background thread."""
         if self._thread is not None:
             return
+        if self.path_source_combo.currentData() == "custom":
+            self.status_label.setText(
+                "Custom-path inspection is available above. The headless comparison matrix currently accepts gait scenarios only."
+            )
+            return
         designs = self.candidates or [self.current_design()]
-        scenarios = self.current_scenarios()
-        worker = ComparisonWorker(designs, scenarios)
+        worker = ComparisonWorker(designs, self.current_scenarios())
         thread = QThread(self)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -1124,26 +1298,13 @@ class LegLabWidget(QWidget):
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
         thread.finished.connect(self._on_thread_finished)
-
         self._thread = thread
         self._worker = worker
         self.compare_button.setEnabled(False)
-        self.status_label.setText("Comparing the candidates ...")
+        self.status_label.setText("Comparing candidates ...")
         thread.start()
 
     def wait_for_comparison(self, timeout_ms: int = 20000) -> bool:
-        """Run the event loop until the comparison finished.
-
-        Parameters
-        ----------
-        timeout_ms : int
-            The longest wait, in milliseconds.
-
-        Returns
-        -------
-        bool
-            True when the comparison finished in time.
-        """
         deadline = time.monotonic() + timeout_ms / 1000.0
         application = QApplication.instance()
         while self._thread is not None and time.monotonic() < deadline:
@@ -1155,240 +1316,500 @@ class LegLabWidget(QWidget):
         return self._thread is None
 
     def stop_comparison(self, timeout_ms: int = 10000) -> None:
-        """Stop a running comparison.
-
-        Parameters
-        ----------
-        timeout_ms : int
-            The longest wait for the worker thread, in milliseconds.
-        """
         thread = self._thread
         if thread is None:
             return
         thread.quit()
         if not thread.wait(timeout_ms):
-            # The comparison is still running. Detach the thread so it is
-            # not destroyed together with the lab.
             thread.setParent(None)
         self._thread = None
         self._worker = None
         self.compare_button.setEnabled(True)
 
-    # -- the results ---------------------------------------------------------
-
     def _on_comparison_finished(self, report: object) -> None:
-        """Show a finished matrix.
-
-        Parameters
-        ----------
-        report : ComparisonMatrixReport
-            The matrix.
-        """
         self.show_comparison(report)
         self.comparison_finished.emit(report)
 
     def _on_comparison_failed(self, message: str) -> None:
-        """Show a failed comparison.
-
-        Parameters
-        ----------
-        message : str
-            The message of the failure.
-        """
         self.status_label.setText(f"The comparison failed: {message}")
         self.verdict_label.setText("The comparison failed.")
         self.comparison_failed.emit(message)
 
     def _on_thread_finished(self) -> None:
-        """Release the worker thread."""
         self._thread = None
         self._worker = None
         self.compare_button.setEnabled(True)
 
     def show_comparison(self, report: ComparisonMatrixReport) -> None:
-        """Show a comparison matrix.
-
-        The tiers, the ranks, and the trade-offs are visible right away. No
-        export file is needed to see them.
-
-        Parameters
-        ----------
-        report : ComparisonMatrixReport
-            The matrix to show.
-        """
         self.matrix_report = report
         self._fill_matrix(report)
         self.verdict_label.setText(self._verdict_text(report))
-        self.findings_label.setText(self._trade_off_text(report))
+        self.tradeoff_label.setText(self._trade_off_text(report))
+        for comparison in report.candidates:
+            self._candidate_verdicts[comparison.design.name] = comparison.tier
+        self._refresh_design_list()
+        self._update_inspector()
         self.status_label.setText(
-            f"Compared {len(report.candidates)} candidates over "
-            f"{len(report.scenario_names)} scenarios."
+            f"Compared {len(report.candidates)} candidates over {len(report.scenario_names)} scenarios."
         )
 
     def _fill_matrix(self, report: ComparisonMatrixReport) -> None:
-        """Fill the matrix table.
-
-        Parameters
-        ----------
-        report : ComparisonMatrixReport
-            The matrix to show.
-        """
         table = self.matrix_table
+        table.setSortingEnabled(False)
         table.setRowCount(len(report.candidates))
         for row, comparison in enumerate(report.candidates):
             values = (
-                comparison.design.name,
-                str(comparison.tier),
                 "" if comparison.rank is None else str(comparison.rank),
+                comparison.design.name,
+                _dimensions_text(comparison.design),
+                str(comparison.tier),
                 f"{comparison.design.params.total_length:.1f}",
                 _format_fraction(comparison.worst_actuator_utilization),
                 _format_mm(comparison.minimum_clearance_mm),
             )
             for column, value in enumerate(values):
-                table.setItem(row, column, QTableWidgetItem(value))
+                item = QTableWidgetItem(value)
+                item.setData(Qt.ItemDataRole.UserRole, comparison.design.name)
+                table.setItem(row, column, item)
+        table.setSortingEnabled(True)
+
+    def _on_matrix_row_clicked(self, row: int, _column: int) -> None:
+        item = self.matrix_table.item(row, 1)
+        if item is not None:
+            self._select_candidate(str(item.data(Qt.ItemDataRole.UserRole)))
 
     def _verdict_text(self, report: ComparisonMatrixReport) -> str:
-        """The one-line verdict of a matrix.
-
-        Parameters
-        ----------
-        report : ComparisonMatrixReport
-            The matrix.
-
-        Returns
-        -------
-        str
-            The verdict text.
-        """
         tiers = [comparison.tier for comparison in report.candidates]
-        passing = tiers.count("pass")
-        unverified = tiers.count("not_verified")
-        failing = tiers.count("fail")
         ranked = ", ".join(report.ranked_design_names) or "none"
         return (
-            f"Ranking {report.ranking_key}: {passing} pass, {unverified} not_verified, "
-            f"{failing} fail | ranked: {ranked}"
+            f"Ranking {report.ranking_key}: {tiers.count('pass')} pass, "
+            f"{tiers.count('not_verified')} not_verified, {tiers.count('fail')} fail | ranked: {ranked}"
         )
 
     def _trade_off_text(self, report: ComparisonMatrixReport) -> str:
-        """The trade-offs and the findings of a matrix.
-
-        Parameters
-        ----------
-        report : ComparisonMatrixReport
-            The matrix.
-
-        Returns
-        -------
-        str
-            The text of the findings.
-        """
-        lines: list[str] = []
-        for reason in report.tradeoffs:
-            lines.append(f"Trade-off: {reason.message}")
+        lines = [f"Trade-off: {reason.message}" for reason in report.tradeoffs]
         for comparison in report.candidates:
             for cell in comparison.cells:
-                for finding in cell.findings:
-                    lines.append(
-                        f"{comparison.design.name} / {cell.scenario_name}: {finding}"
-                    )
-        if not lines:
-            return "No findings."
-        return "\n".join(lines)
+                lines.extend(
+                    f"{comparison.design.name} / {cell.scenario_name}: {finding}"
+                    for finding in cell.findings
+                )
+        return "\n".join(lines) if lines else "No trade-offs or findings."
+
+    # -- inspector and summaries -------------------------------------------
+
+    def _active_verdict(self) -> str:
+        actuator = self._actuator_report
+        clearance = self._clearance_report
+        if actuator is None or clearance is None:
+            return "not_verified"
+        if actuator.verdict == "fail" or not clearance.passed:
+            return "fail"
+        if actuator.verdict == "not_verified":
+            return "not_verified"
+        return "pass"
+
+    def _update_active_verdict(self) -> None:
+        if self.current_candidate is not None:
+            self._candidate_verdicts[self.current_candidate.name] = self._active_verdict()
+            self._refresh_design_list()
+        self._update_inspector()
+
+    def _update_inspector(self) -> None:
+        design = self.current_candidate
+        if design is None:
+            return
+        self.inspector_name_label.setText(design.name)
+        self.inspector_source_label.setText(_source_tag(design))
+        verdict = self._candidate_verdicts.get(design.name, "not_verified")
+        self.inspector_verdict_label.setText(
+            {"pass": "PASS", "fail": "FAIL"}.get(verdict, "NOT VERIFIED")
+        )
+        self.dimensions_label.setText(
+            _dimensions_text(design)
+            + f" · Toe angle {design.params.toe_angle_deg:.1f} deg · Mode {design.eval_config.mode}"
+        )
+        self.edit_design_button.setEnabled(True)
+        self.length_kpi.findChild(QLabel, "kpiValue").setText(f"{design.params.total_length:.1f} mm")
+        worst = float("nan")
+        if self._actuator_report is not None:
+            worst = self._worst_utilization(self._actuator_report)
+        self.motor_kpi.findChild(QLabel, "kpiValue").setText(_format_fraction(worst))
+        gap = None if self._clearance_report is None else self._clearance_report.min_clearance_mm
+        self.gap_kpi.findChild(QLabel, "kpiValue").setText(
+            "n/a" if gap is None else f"{_format_mm(gap)} mm"
+        )
+
+    @staticmethod
+    def _worst_utilization(report) -> float:
+        values: list[float] = []
+        for case in getattr(report, "case_reports", ()) or ():
+            for name in ("speed_utilization", "torque_speed_utilization", "continuous_utilization"):
+                array = np.asarray(getattr(case, name, ()), dtype=np.float64).reshape(-1)
+                values.extend(float(value) for value in array if math.isfinite(float(value)))
+        return max(values) if values else float("nan")
+
+    # -- live animation -----------------------------------------------------
+
+    def toggle_animation(self) -> None:
+        if self.animation_timer.isActive():
+            self.animation_timer.stop()
+            self.animation_button.setText("Play")
+            return
+        if self._cycle is None:
+            self.run_gait()
+        self.animation_button.setText("Pause")
+        self.animation_timer.start()
+
+    def _on_animation_tick(self) -> None:
+        self.advance_animation(self.animation_timer.interval() / 1000.0)
+
+    def advance_animation(self, dt: float) -> int | None:
+        """Advance playback by wall time and return the displayed sample."""
+        if self._cycle is None:
+            return None
+        count = self._cycle.n_samples
+        speed = float(self.animation_speed_combo.currentData())
+        self._animation_index = (
+            self._animation_index + max(float(dt), 0.0) * speed * count / self._cycle.config.cycle_period_s
+        ) % count
+        self._draw_animation_frame()
+        return int(self._animation_index)
+
+    def _on_animation_slider(self, value: int) -> None:
+        if self._cycle is None:
+            return
+        self.animation_timer.stop()
+        self.animation_button.setText("Play")
+        self._animation_index = float(value)
+        self._draw_animation_frame()
+
+    def _show_gait(self, cycle) -> None:
+        self._draw_animation_frame()
+
+    def _draw_animation_frame(self) -> None:
+        cycle = self._cycle
+        if cycle is None or self._poses is None:
+            return
+        design = self.current_design()
+        index = int(self._animation_index) % cycle.n_samples
+        figure = self.gait_figure
+        figure.clear()
+        figure.set_layout_engine(None)
+        figure.subplots_adjust(right=0.76)
+        axes = figure.add_subplot(111)
+        axes.set_aspect("equal", adjustable="box")
+        axes.set_xlabel("Chassis x [mm]")
+        axes.set_ylabel("Chassis y [mm]")
+        axes.set_title(f"{design.name} · one chassis coordinate frame")
+        points = np.asarray(cycle.p_mm, dtype=np.float64).reshape(-1, 2)
+        custom = self.path_source_combo.currentData() == "custom"
+        if custom:
+            closed = np.vstack((points, points[0]))
+            axes.plot(closed[:, 0], closed[:, 1], color="tab:blue", linewidth=2.0, label="Custom path")
+        else:
+            labelled = set()
+            for sample in range(cycle.n_samples):
+                following = (sample + 1) % cycle.n_samples
+                stance = bool(cycle.is_stance[sample])
+                key = "stance" if stance else "swing"
+                axes.plot(
+                    points[[sample, following], 0],
+                    points[[sample, following], 1],
+                    color="tab:green" if stance else "tab:purple",
+                    linewidth=2.2,
+                    label=key.capitalize() if key not in labelled else "_nolegend_",
+                )
+                labelled.add(key)
+            height = -float(self.ride_spin.value())
+            stance_points = points[np.asarray(cycle.is_stance, dtype=bool)]
+            if stance_points.size:
+                low = float(np.min(stance_points[:, 0]))
+                high = float(np.max(stance_points[:, 0]))
+                axes.fill_between([low, high], [height - 3.0, height - 3.0], [height, height], color="tab:green", alpha=0.18, hatch="///", edgecolor="tab:green")
+        self._draw_pose(axes, design, self._poses, index, mount=None, capsules=False)
+        axes.grid(True, alpha=0.2)
+        axes.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0), fontsize=8)
+        self.gait_canvas.draw_idle()
+        self.animation_slider.blockSignals(True)
+        self.animation_slider.setValue(index)
+        self.animation_slider.blockSignals(False)
+        phase = "CUSTOM" if custom else ("STANCE" if cycle.is_stance[index] else "SWING")
+        self.phase_label.setText(phase)
+        q = np.asarray(self._poses["q"], dtype=np.float64)[index]
+        toe = np.asarray(self._poses["T"], dtype=np.float64)[index]
+        torque_text = "n/a"
+        report = self._actuator_report
+        cases = getattr(report, "case_reports", ()) or () if report is not None else ()
+        if cases:
+            torque = np.asarray(cases[0].torque_nm, dtype=np.float64)[index]
+            torque_text = f"{torque[0]:.3f}, {torque[1]:.3f} N m"
+        self.telemetry_label.setText(
+            f"Time: {cycle.t_s[index]:.3f} s   |   Foot (x, y): {toe[0]:.2f}, {toe[1]:.2f} mm   |   "
+            f"Hip q1, q2: {math.degrees(q[0]):.2f}, {math.degrees(q[1]):.2f} deg   |   "
+            f"Motor tau1, tau2: {torque_text}"
+        )
+
+    def _draw_pose(self, axes, design, poses, index: int, mount, capsules: bool) -> None:
+        params = design.params
+        a = np.asarray(params.base_left, dtype=np.float64)
+        b = np.asarray(params.base_right, dtype=np.float64)
+        e = np.asarray(poses["E"], dtype=np.float64)[index]
+        f = np.asarray(poses["F"], dtype=np.float64)[index]
+        p = np.asarray(poses["P"], dtype=np.float64)[index]
+        t = np.asarray(poses["T"], dtype=np.float64)[index]
+        points = np.vstack((a, b, e, f, p, t))
+        if mount is not None:
+            a, b, e, f, p, t = local_to_world(points, mount)
+        patch_map = {}
+        if capsules:
+            geometry = self.current_geometry()
+            for name, start, end, spec, color in (
+                ("prox_L", a, e, geometry.links.prox_l, "tab:blue"),
+                ("dist_L", e, p, geometry.links.dist_l, "tab:blue"),
+                ("prox_R", b, f, geometry.links.prox_r, "tab:orange"),
+                ("dist_R", f, p, geometry.links.dist_r, "tab:orange"),
+            ):
+                patch = _capsule(start, end, spec.radius_mm, facecolor=color, edgecolor=color, alpha=0.55)
+                axes.add_patch(patch)
+                patch_map[name] = patch
+            if params.toe_length_mm > 0.0:
+                patch = _capsule(p, t, geometry.links.toe.radius_mm, facecolor="tab:green", edgecolor="tab:green", alpha=0.65)
+                axes.add_patch(patch)
+                patch_map["toe"] = patch
+        else:
+            axes.plot([a[0], b[0]], [a[1], b[1]], color="0.2", linewidth=4.0, label="Chassis A-B")
+            axes.plot([a[0], e[0]], [a[1], e[1]], color="tab:blue", linewidth=2.6, label="Left proximal")
+            axes.plot([e[0], p[0]], [e[1], p[1]], color="tab:blue", linewidth=2.2, linestyle="--", label="Left distal")
+            axes.plot([b[0], f[0]], [b[1], f[1]], color="tab:orange", linewidth=2.6, label="Right proximal")
+            axes.plot([f[0], p[0]], [f[1], p[1]], color="tab:orange", linewidth=2.2, linestyle="--", label="Right distal")
+            if params.toe_length_mm > 0.0:
+                axes.plot([p[0], t[0]], [p[1], t[1]], color="tab:green", linewidth=3.0, label="Rigid toe")
+        axes.plot([a[0], b[0]], [a[1], b[1]], "s", color="0.15", markersize=8, label="Motors A, B")
+        axes.plot([t[0]], [t[1]], "D", color="tab:red", markersize=7, label="Foot / toe tip")
+        return patch_map
+
+    # -- clearance card -----------------------------------------------------
+
+    def _show_clearance(self, report, cycle) -> None:
+        figure = self.clearance_figure
+        figure.clear()
+        axes, zoom_axes = figure.subplots(
+            1, 2, gridspec_kw={"width_ratios": [1.15, 1.0]}
+        )
+        axes.set_aspect("equal", adjustable="box")
+        axes.set_xlabel("x [mm]")
+        axes.set_ylabel("y [mm]")
+        axes.set_title("Full Leg Hardware View")
+        design = self.current_design()
+        index = getattr(report, "worst_sample_index", None)
+        index = 0 if index is None else int(index)
+        if self._poses is None:
+            self._poses = extended_ik(design.params, cycle.p_mm, design.eval_config.mode)
+        mount = cycle.mount
+        geometry = self.current_geometry()
+        points = np.asarray(cycle.p_mm, dtype=np.float64).reshape(-1, 2)
+        if mount is not None:
+            points = local_to_world(points, mount)
+        closed = np.vstack((points, points[0]))
+        closest_pair = getattr(report, "closest_pair", None) or ()
+
+        def draw_hardware(target) -> None:
+            hardware_patches = {}
+            if geometry.bracket is not None:
+                cx, cy = geometry.bracket.center_xy_mm
+                sx, sy = geometry.bracket.size_xy_mm
+                corners = np.array([
+                    [cx - sx / 2.0, cy - sy / 2.0],
+                    [cx + sx / 2.0, cy - sy / 2.0],
+                    [cx + sx / 2.0, cy + sy / 2.0],
+                    [cx - sx / 2.0, cy + sy / 2.0],
+                ])
+                if mount is not None:
+                    corners = local_to_world(corners, mount)
+                bracket_patch = Polygon(corners, closed=True, facecolor="0.75", edgecolor="0.35", alpha=0.45, label="Chassis bracket")
+                target.add_patch(bracket_patch)
+                hardware_patches["chassis_bracket"] = bracket_patch
+            if geometry.motor_cans is not None:
+                motors = np.vstack((design.params.base_left, design.params.base_right))
+                if mount is not None:
+                    motors = local_to_world(motors, mount)
+                for point, spec, name, key in zip(motors, (geometry.motor_cans.motor_a, geometry.motor_cans.motor_b), ("Motor A", "Motor B"), ("motor_A", "motor_B")):
+                    patch = Circle(point, spec.radius_mm, facecolor="0.35", edgecolor="0.1", alpha=0.45, label=name)
+                    target.add_patch(patch)
+                    hardware_patches[key] = patch
+            target.plot(closed[:, 0], closed[:, 1], color="0.75", linewidth=1.0, label="Cycle")
+            hardware_patches.update(
+                self._draw_pose(target, design, self._poses, min(index, cycle.n_samples - 1), mount=mount, capsules=True)
+            )
+            for part_name in closest_pair:
+                patch = hardware_patches.get(part_name)
+                if patch is not None:
+                    patch.set_edgecolor("tab:red")
+                    patch.set_linewidth(2.5)
+            target.grid(True, alpha=0.2)
+
+        draw_hardware(axes)
+        axes.autoscale_view()
+        self.witness_artists = draw_clearance_witnesses(
+            axes, report, mount=mount, label="Closest-pair witness"
+        )
+        minimum = float(getattr(report, "min_clearance_mm", float("nan")))
+        witnesses = getattr(report, "witness_points_mm", None)
+        if witnesses is None:
+            zoom_axes.text(
+                0.5,
+                0.5,
+                "No active hardware pair",
+                ha="center",
+                va="center",
+                transform=zoom_axes.transAxes,
+            )
+            zoom_axes.set_axis_off()
+        else:
+            zoom_axes.set_aspect("equal", adjustable="box")
+            zoom_axes.set_xlabel("x [mm]")
+            zoom_axes.set_ylabel("y [mm]")
+            zoom_axes.set_title("Zoomed Witness Close-Up")
+            draw_hardware(zoom_axes)
+            draw_clearance_witnesses(
+                zoom_axes, report, mount=mount, label="Closest-pair witness"
+            )
+            witness_points = np.vstack(witnesses)
+            if mount is not None:
+                witness_points = local_to_world(witness_points, mount)
+            w_a, w_b = witness_points
+            middle = (w_a + w_b) / 2.0
+            gap_mm = minimum if math.isfinite(minimum) else 0.0
+            half_span = max(18.0, 1.8 * abs(gap_mm))
+            zoom_axes.set_xlim(middle[0] - half_span, middle[0] + half_span)
+            zoom_axes.set_ylim(middle[1] - half_span, middle[1] + half_span)
+            pair_text = " / ".join(closest_pair) if closest_pair else "Closest hardware pair"
+            gap_text = f"Gap {minimum:.2f} mm" if math.isfinite(minimum) else "Gap n/a"
+            zoom_axes.annotate(
+                f"{pair_text}\n{gap_text}",
+                xy=middle,
+                xytext=(10, 14),
+                textcoords="offset points",
+                color="tab:red",
+                fontweight="bold",
+                arrowprops={"arrowstyle": "->", "color": "tab:red"},
+            )
+        self.clearance_canvas.draw_idle()
+        closest = getattr(report, "closest_pair", None)
+        closest_text = " / ".join(closest) if closest else "No active hardware pair"
+        hinges = getattr(report, "hinge_summaries", ()) or ()
+        tightest = min(hinges, key=lambda hinge: hinge.min_angle_rad) if hinges else None
+        phase = getattr(report, "worst_phase", None) or "n/a"
+        timestamp = getattr(report, "worst_time_s", None)
+        self.clearance_summary_label.setText(
+            f"Closest Hardware Pair: {closest_text}\n"
+            f"Minimum Physical Gap: {_format_mm(minimum)} mm\n"
+            f"Required Min Gap: {self.min_clearance_spin.value():.2f} mm\n"
+            f"Timestamp / Phase: {_format_optional(timestamp, 's')} / {phase}\n"
+            f"Tightest Hinge Angle: {'n/a' if tightest is None else f'{math.degrees(tightest.min_angle_rad):.2f} deg ({tightest.hinge})'}"
+        )
+        passed = bool(report.passed)
+        self.clearance_finding_label.setText(
+            "PASS: Every active body pair and hinge satisfies the configured rules."
+            if passed
+            else "FAIL: At least one hardware pair or hinge violates the configured rules. Inspect the red witness and findings before using this design."
+        )
+
+    # -- actuator card ------------------------------------------------------
+
+    def _on_zoom_loops_toggled(self, _checked: bool) -> None:
+        if self._actuator_report is not None:
+            self._show_torque(self._actuator_report)
+
+    def _show_torque(self, report) -> None:
+        figure = self.torque_figure
+        figure.clear()
+        axes = figure.add_subplot(111)
+        axes.set_xlabel("Motor speed |q_dot| [rad/s]")
+        axes.set_ylabel("Motor torque |tau| [N m]")
+        axes.set_title("Operating loops inside the motor envelope")
+        spec = self.current_actuator_specs().left
+        max_speed = float(spec.max_operating_speed_rad_s)
+        no_load = float(spec.no_load_speed_rad_s)
+        stall = float(spec.stall_torque_nm)
+        peak = float(spec.peak_torque_nm)
+        speed_grid = np.linspace(0.0, max_speed, 200)
+        ceiling = np.minimum(peak, stall * np.maximum(0.0, 1.0 - speed_grid / no_load))
+        axes.fill_between(speed_grid, np.zeros_like(speed_grid), ceiling, color="tab:green", alpha=0.13, label="Safe envelope")
+        axes.plot(speed_grid, ceiling, color="tab:green", linewidth=1.8, label="Peak / stall-to-no-load limit")
+        axes.axvline(max_speed, color="tab:green", linestyle=":", linewidth=1.2)
+        axes.axhline(float(spec.continuous_torque_nm), color="tab:red", linestyle="--", linewidth=1.4, label="Continuous RMS limit")
+        cases = getattr(report, "case_reports", ()) or ()
+        operating_loops: list[np.ndarray] = []
+        if cases:
+            case = cases[0]
+            speed = np.abs(np.asarray(report.kinematics.q_dot_rad_s, dtype=np.float64))
+            torque = np.abs(np.asarray(case.torque_nm, dtype=np.float64))
+            for joint, color in ((0, "tab:blue"), (1, "tab:orange")):
+                loop = np.column_stack((speed[:, joint], torque[:, joint]))
+                loop = loop[np.all(np.isfinite(loop), axis=1)]
+                if loop.shape[0]:
+                    operating_loops.append(loop)
+                    loop = np.vstack((loop, loop[0]))
+                    axes.plot(loop[:, 0], loop[:, 1], color=color, linewidth=1.6, label="Left motor" if joint == 0 else "Right motor")
+        axes.set_xlim(left=0.0)
+        axes.set_ylim(bottom=0.0)
+        if self.zoom_loops_check.isChecked() and operating_loops:
+            loop_points = np.vstack(operating_loops)
+            x_min, x_max = np.min(loop_points[:, 0]), np.max(loop_points[:, 0])
+            y_min, y_max = np.min(loop_points[:, 1]), np.max(loop_points[:, 1])
+            x_padding = 0.25 * max(float(x_max - x_min), 1.0)
+            y_padding = 0.25 * max(float(y_max - y_min), 1.0)
+            axes.set_xlim(max(0.0, float(x_min) - x_padding), float(x_max) + x_padding)
+            axes.set_ylim(max(0.0, float(y_min) - y_padding), float(y_max) + y_padding)
+        axes.grid(True, alpha=0.22)
+        axes.legend(loc="best", fontsize=8)
+        self.torque_canvas.draw_idle()
+        self._update_utilization_bars(report)
+        if cases:
+            case = cases[0]
+            peak_torque = float(np.nanmax(np.abs(case.torque_nm)))
+            peak_speed = float(np.nanmax(np.abs(report.kinematics.q_dot_rad_s)))
+            self.torque_summary_label.setText(
+                f"Peak |tau|: {peak_torque:.3f} N m\nPeak |q_dot|: {peak_speed:.3f} rad/s\nVerdict: {report.verdict}"
+            )
+        else:
+            self.torque_summary_label.setText(f"Peak |tau|: n/a\nPeak |q_dot|: n/a\nVerdict: {report.verdict}")
+
+    def _update_utilization_bars(self, report) -> None:
+        cases = getattr(report, "case_reports", ()) or ()
+        for bar, name in (
+            (self.peak_speed_bar, "speed_utilization"),
+            (self.torque_speed_bar, "torque_speed_utilization"),
+            (self.continuous_bar, "continuous_utilization"),
+        ):
+            values = []
+            for case in cases:
+                array = np.asarray(getattr(case, name, ()), dtype=np.float64).reshape(-1)
+                values.extend(float(value) for value in array if math.isfinite(float(value)))
+            if not values:
+                bar.setValue(0)
+                bar.setFormat("n/a")
+                continue
+            worst = max(values)
+            bar.setValue(min(100, max(0, int(round(worst * 100.0)))))
+            bar.setFormat(f"{worst * 100.0:.1f}%")
 
     def _actuator_findings(self, report) -> list[str]:
-        """The readable findings of an actuator report.
-
-        Parameters
-        ----------
-        report : ActuatorEvalReport
-            The report.
-
-        Returns
-        -------
-        list[str]
-            The messages of the findings.
-        """
-        return [f"actuator: {finding.message}" for finding in report.findings]
+        lines = []
+        for finding in report.findings:
+            observed = getattr(finding, "observed", None)
+            suffix = "" if observed is None else f" (observed {observed:.4g})"
+            lines.append(f"actuator: {finding.message}{suffix}")
+        return lines
 
     def _clearance_findings(self, report) -> list[str]:
-        """The readable findings of a clearance report.
-
-        Parameters
-        ----------
-        report : ClearanceReport
-            The report.
-
-        Returns
-        -------
-        list[str]
-            The messages of the findings.
-        """
         return [f"clearance: {finding.message}" for finding in report.findings]
 
     def _show_findings(self, findings: list[str]) -> None:
-        """Show a list of findings.
+        self.findings_label.setText("\n".join(findings) if findings else "No findings.")
 
-        Parameters
-        ----------
-        findings : list[str]
-            The messages of the findings.
-        """
-        if findings:
-            self.findings_label.setText("\n".join(findings))
-        else:
-            self.findings_label.setText("No findings.")
 
-    def _show_gait(self, cycle) -> None:
-        """Draw the cycle of the gait action.
-
-        Parameters
-        ----------
-        cycle : WalkingCycle
-            The cycle.
-        """
-        figure = self.gait_figure
-        figure.clear()
-        axes = figure.add_subplot(111)
-        axes.set_aspect("equal", adjustable="datalim")
-        axes.set_xlabel("x [mm]")
-        axes.set_ylabel("y [mm]")
-        axes.set_title("Walking cycle")
-        points = np.asarray(cycle.p_mm, dtype=np.float64).reshape(-1, 2)
-        axes.plot(points[:, 0], points[:, 1], color="tab:blue", linewidth=1.4)
-        if cycle.mount is not None:
-            placed = local_to_world(points, cycle.mount)
-            axes.plot(
-                placed[:, 0], placed[:, 1], color="tab:orange", linewidth=1.0,
-                linestyle="--",
-            )
-        self.gait_canvas.draw_idle()
-
-    def _show_clearance(self, report, cycle) -> None:
-        """Draw the clearance witnesses of the clearance action.
-
-        The witnesses of a report live in the chassis frame. When the cycle
-        carries a mount they are moved into the box frame with the public
-        transform of the packaging module, exactly like the mechanism
-        itself.
-
-        Parameters
-        ----------
-        report : ClearanceReport
-            The clearance report.
-        cycle : WalkingCycle
-            The cycle the report was measured on.
-        """
-        figure = self.clearance_figure
-        figure.clear()
-        axes = figure.add_subplot(111)
-        axes.set_aspect("equal", adjustable="datalim")
-        axes.set_xlabel("x [mm]")
-        axes.set_ylabel("y [mm]")
-        axes.set_title("Clearance witnesses")
-        points = np.asarray(cycle.p_mm, dtype=np.float64).reshape(-1, 2)
-        axes.plot(points[:, 0], points[:, 1], color="0.75", linewidth=1.0)
-        self.witness_artists = draw_clearance_witnesses(
-            axes, report, mount=cycle.mount
-        )
-        self.clearance_canvas.draw_idle()
+def _format_optional(value: float | None, unit: str) -> str:
+    return "n/a" if value is None else f"{float(value):.3f} {unit}"

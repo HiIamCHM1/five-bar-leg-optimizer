@@ -815,6 +815,9 @@ def _excluded_pairs(
     if float(params.toe_length_mm) <= 0.0:
         exclude("foot_pad", "dist_L")
         exclude("foot_pad", "dist_R")
+        # With no toe, the pad is bolted directly to the coaxial P pin stack.
+        exclude("foot_pad", "spacer_P")
+        exclude("foot_pad", "bolt_P")
 
     return frozenset(excluded)
 

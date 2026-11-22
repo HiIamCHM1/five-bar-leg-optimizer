@@ -615,6 +615,29 @@ def test_foot_pad_is_centered_at_toe_tip_not_p() -> None:
     )
 
 
+def test_zero_toe_foot_pad_shares_the_p_pin_hardware() -> None:
+    """A zero-toe pad is bolted to P, but a toe-tip pad is not."""
+    geometry = PhysicalLegGeometry(
+        links=LINKS,
+        foot_pad=CircleSpec(10.0, SPAN),
+        bolt_heads=JointCircleGeometry.uniform(1.0, SPAN),
+        spacers=JointCircleGeometry.uniform(2.0, SPAN),
+    )
+    zero_toe = check_physical_clearance(
+        BASE_PARAMS, BASE_CYCLE, geometry, BASE_CONFIG
+    )
+    zero_toe_pairs = {summary.pair for summary in zero_toe.pair_summaries}
+
+    assert ("foot_pad", "spacer_P") not in zero_toe_pairs
+    assert ("bolt_P", "foot_pad") not in zero_toe_pairs
+    assert ("foot_pad", "spacer_E") in zero_toe_pairs
+
+    with_toe = check_physical_clearance(TOE_PARAMS, TOE_CYCLE, geometry, BASE_CONFIG)
+    with_toe_pairs = {summary.pair for summary in with_toe.pair_summaries}
+    assert ("foot_pad", "spacer_P") in with_toe_pairs
+    assert ("bolt_P", "foot_pad") in with_toe_pairs
+
+
 def test_no_active_body_pairs_are_infinite_and_pass() -> None:
     """Without an active body pair the minimum is the identity element."""
     links = LinkGeometry(
