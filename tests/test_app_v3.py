@@ -1016,10 +1016,18 @@ def test_package_has_no_undefined_names() -> None:
 # --------------------------------------------------------------------------
 
 
-def _run_fake_three_goals(window, monkeypatch) -> tuple[list[str], list[str]]:
+def _run_fake_three_goals(
+    window,
+    monkeypatch,
+    *,
+    toe_length_mm: float = 12.0,
+    objective_index: int = 1,
+    click_optimize: bool = False,
+    qt_app=None,
+) -> tuple[list[str], list[str]]:
     """Run the real worker/panel flow with deterministic, cheap searches."""
-    window.toe_length_spin.setValue(12.0)  # activate the extended engine
-    window.objective_combo.setCurrentIndex(1)
+    window.toe_length_spin.setValue(toe_length_mm)
+    window.objective_combo.setCurrentIndex(objective_index)
     calls: list[str] = []
 
     def fake_optimize(path, config, **kwargs):
@@ -1067,6 +1075,12 @@ def _run_fake_three_goals(window, monkeypatch) -> tuple[list[str], list[str]]:
         )
 
     monkeypatch.setattr("five_bar.app.optimize_extended_design", fake_optimize)
+    if click_optimize:
+        assert qt_app is not None
+        window.optimize_button.click()
+        _wait_for_search(qt_app, window)
+        return calls, []
+
     worker = window.build_optimize_worker(all_three_goals=True)
     progress: list[str] = []
     errors: list[str] = []
@@ -1108,6 +1122,82 @@ def test_gui_three_goal_storage_and_active_detail_switch(window, monkeypatch) ->
     assert window.current_extended_params().a_l == pytest.approx(
         window._goal_results["robust"].params.a_l
     )
+
+
+@pytest.mark.gui
+def test_gui_optimize_without_extended_toggles_still_compares_all_three(
+    qt_app, window, monkeypatch
+) -> None:
+    """The plain configuration still runs and displays all three goals."""
+    window.packaging_check.setChecked(False)
+    window.asymmetric_check.setChecked(False)
+    window.toe_length_spin.setValue(0.0)
+    window.ground_guard_check.setChecked(False)
+    window.secondary_path_check.setChecked(False)
+    assert window.uses_extended_engine() is False
+
+    calls, _progress = _run_fake_three_goals(
+        window,
+        monkeypatch,
+        toe_length_mm=0.0,
+        objective_index=0,
+        click_optimize=True,
+        qt_app=qt_app,
+    )
+
+    assert calls == ["size", "balanced", "robust"]
+    assert "failed" not in window.optimize_status.text().lower()
+    assert list(window._goal_results) == ["size", "balanced", "robust"]
+    for goal, result in window._goal_results.items():
+        assert result.params.is_symmetric is True
+        assert result.params.toe_length_mm == pytest.approx(0.0)
+        assert result.report.report_a.ground_guard_enabled is False
+        assert result.report.report_b is None
+        assert result.mount is None
+        check = window.goal_checkboxes[goal]
+        assert check.isEnabled() is True
+        assert f"{result.report.length:.1f} mm" in check.text()
+        assert f"μ={result.report.worst_margin:.2f}" in check.text()
+
+    assert window.active_goal_combo.isEnabled() is True
+    assert window.send_all_goals_button.isEnabled() is True
+    window.active_goal_combo.setCurrentIndex(
+        window.active_goal_combo.findData("robust")
+    )
+    assert window._analysis_params is window._goal_results["robust"].params
+
+    # Check 1 -> 3, then uncheck 3 -> 2 -> 1; hidden goals leave no artists.
+    window.goal_size_check.setChecked(True)
+    window.goal_balanced_check.setChecked(True)
+    window.goal_robust_check.setChecked(True)
+    window.advance_animation(0.04)
+    assert window._checked_goals() == ("size", "balanced", "robust")
+    for artists in window.animation_view._overlay_artists.values():
+        assert artists["left_proximal"].get_visible() is True
+
+    window.goal_robust_check.setChecked(False)
+    assert window._checked_goals() == ("size", "balanced")
+    assert all(
+        len(artist.get_xydata()) == 0
+        for artist in window.animation_view._overlay_artists["robust"].values()
+    )
+    window.goal_balanced_check.setChecked(False)
+    assert window._checked_goals() == ("size",)
+    assert window.animation_view._overlay_artists["size"][
+        "left_proximal"
+    ].get_visible() is True
+    assert all(
+        len(artist.get_xydata()) == 0
+        for artist in window.animation_view._overlay_artists["balanced"].values()
+    )
+
+    window.send_all_goals_button.click()
+    names = {candidate.name for candidate in window.leg_lab.candidates}
+    assert {
+        "Opt: Minimize Size",
+        "Opt: Balanced",
+        "Opt: Max Robustness",
+    } <= names
 
 
 @pytest.mark.gui

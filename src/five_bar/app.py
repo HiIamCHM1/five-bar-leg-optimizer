@@ -2544,7 +2544,7 @@ class MainWindow(QMainWindow):
         # The advanced engine works on the extended design, so the baseline
         # has to be handed over in the same shape.
         baseline_extended = None
-        if self.uses_extended_engine():
+        if self.uses_extended_engine() or all_three_goals:
             baseline_extended = ExtendedLinkParams(
                 d=baseline.d,
                 a_l=baseline.a,
@@ -2565,7 +2565,10 @@ class MainWindow(QMainWindow):
             box=box,
             mount=mount,
             allow_slide_b=bool(self.slide_b_check.isChecked()),
-            extended=self.uses_extended_engine(),
+            # The Optimize button always compares all three goals. That
+            # comparison uses the extended result type even when every
+            # advanced feature is switched off.
+            extended=bool(all_three_goals) or self.uses_extended_engine(),
             secondary_path=self.current_secondary_path(),
             objective_mode=str(self.objective_combo.currentData()),
             symmetric=not bool(self.asymmetric_check.isChecked()),

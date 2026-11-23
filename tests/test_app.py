@@ -163,13 +163,13 @@ def test_gui_imports_and_builds_offscreen(qt_app, monkeypatch) -> None:
 
         # The search runs in a worker thread, so the window never freezes.
         seen_threads: list[int] = []
-        real_optimize = app_module.optimize_design
+        real_optimize = app_module.optimize_extended_design
 
         def spy(path, config, **kwargs):
             seen_threads.append(threading.get_ident())
             return real_optimize(path, config, **kwargs)
 
-        monkeypatch.setattr(app_module, "optimize_design", spy)
+        monkeypatch.setattr(app_module, "optimize_extended_design", spy)
         instance.seeds_spin.setValue(1)
         instance.max_iter_spin.setValue(1)
         instance.population_spin.setValue(3)
@@ -184,7 +184,8 @@ def test_gui_imports_and_builds_offscreen(qt_app, monkeypatch) -> None:
         assert seen_threads[0] != threading.get_ident(), (
             "the search must not run on the GUI thread"
         )
-        assert instance._result is not None
+        assert list(instance._goal_results) == ["size", "balanced", "robust"]
+        assert len(seen_threads) == 3
     finally:
         instance.close()
 

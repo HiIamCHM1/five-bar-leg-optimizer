@@ -425,8 +425,8 @@ def test_gui_packaged_optimization_reports_a_verdict(window, qt_app) -> None:
         qt_app.processEvents()
         time.sleep(0.01)
 
-    result = window._packaged_result
-    assert result is not None
+    assert list(window._goal_results) == ["size", "balanced", "robust"]
+    result = window._goal_results["size"]
     assert result.report is not None
     assert "packaging mode" not in window.optimize_status.text().lower()
     assert "done:" in window.optimize_status.text()
