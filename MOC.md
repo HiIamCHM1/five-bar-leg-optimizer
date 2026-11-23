@@ -1,6 +1,8 @@
 # Five Bar production software MOC
 
-Verified against production source on 2026-11-21. This is a static source map; the GUI was not executed and numerical findings were not runtime-reproduced.
+Verified against production source on 2026-11-22. This is a static source map; the GUI was not executed and numerical findings were not runtime-reproduced.
+
+For the conceptual guide and worked equations, read [How It Works v4.1](<HOW_IT_WORKS.md_—_Five-Bar_Robotic_Leg_Optimizer_&_Lab_(v4.1).docx>).
 
 ## How to use this map
 
@@ -129,7 +131,7 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 1. [`evaluate_packaged_design()`](src/five_bar/packaging.py#L1065-L1197) transforms box targets into chassis coordinates and calls the core evaluator.
 2. Valid knees and feet are transformed back to box coordinates. Motors, tracked geometry, and original target points contribute envelope overshoot.
 3. The nested core report remains chassis-frame; packaged tracked arrays are box-frame.
-4. [`optimize_packaged_design()`](src/five_bar/packaging.py#L1380-L1647) searches `[a,b]` with B locked, or `[d,a,b]` with sliding B and [`slide_bounds()`](src/five_bar/packaging.py#L1291-L1329).
+4. [`optimize_packaged_design()`](src/five_bar/packaging.py#L1380-L1647) searches `[a,b]` with B locked, or `[d,a,b]` with sliding B. [`slide_bounds()`](src/five_bar/packaging.py#L1291-L1329) intersects the geometric A-to-B slide range with optional configured `d_bounds`.
 5. Candidates are densely scored, retained candidates are rechecked, and ordinary plus dense reports are returned with the final mount.
 
 ### Extended evaluation, optimization, and tolerance
@@ -137,19 +139,21 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 1. [`extended_ik()` and `extended_fk()`](src/five_bar/extended.py#L311-L510) model unequal links and an optional toe. Zero toe reduces the tracked tip to the core foot point.
 2. [`evaluate_extended_design()`](src/five_bar/extended.py#L1429-L1566) is a separate evaluator, not a wrapper around `evaluate_design()`. It adds envelope and ground policies and supports mounted paths.
 3. Dual evaluation combines violations and reasons, then computes one aggregate penalty. GUI plots, animation, and CSV use primary `report_a`.
-4. [`optimize_extended_design()`](src/five_bar/extended.py#L1795-L2127) supports `size`, `balanced`, and `robust` objectives. The GUI objective-mode setting does not affect plain or packaged optimization.
+4. [`optimize_extended_design()`](src/five_bar/extended.py#L1795-L2127) supports `size`, `balanced`, and `robust` objectives. Packaged `allow_slide_b=True` adds `d` to the search, rebuilds B along the original A-to-B ray, and returns the winning placement as `ExtendedOptimizationResult.mount`; the GUI writes its Motor B coordinates back to the spinboxes. The GUI objective-mode setting does not affect plain or packaged optimization.
 5. [`check_tolerance_robustness()`](src/five_bar/extended.py#L1574-L1719) perturbs only the four moving-link lengths. Symmetric designs produce four coupled corners; asymmetric designs produce sixteen independent corners.
 6. Tolerance corners use ordinary density and all configured paths and packaging policies. Post-optimization tolerance results do not change optimization `success`.
 
 ### Leg Lab gait, actuator, clearance, and comparison
 
-- Candidates use [`CandidateDesign`](src/five_bar/leg_types.py#L737-L754). Box and mount must occur together, and `params.d` must match mount spacing. Importing the optimizer candidate snapshots current GUI inputs through [`current_candidate_requested`](src/five_bar/app.py#L2181-L2211).
-- [`generate_walking_cycle()`](src/five_bar/gait.py#L232-L334) creates a uniform-time, endpoint-exclusive closed cycle with analytical position, velocity, acceleration, stance masks, and optional mounted task path.
+- Candidates use [`CandidateDesign`](src/five_bar/leg_types.py#L737-L754). Box and mount must occur together, and `params.d` must match mount spacing. [`MainWindow._import_current_candidate()`](src/five_bar/app.py#L2188-L2218) upserts `Optimizer (Auto-Synced)` after optimization and on entry to the Lab.
+- [`generate_walking_cycle()`](src/five_bar/gait.py#L232-L334) creates a uniform-time, endpoint-exclusive closed cycle with analytical position, velocity, acceleration, stance masks, and optional mounted task path. [`LegLabWidget._custom_cycle()`](src/five_bar/leg_lab.py#L1165-L1192) instead resamples Optimizer Path A, computes periodic derivatives, and marks every sample as stance.
 - [`evaluate_actuator_requirements()`](src/five_bar/actuators.py#L515-L867) uses exact cycle samples and extended IK, solves differential kinematics, computes quasi-static signed torque `-J^T F`, and checks output-side speed and torque limits. Any invalid sample invalidates the whole report.
 - [`check_physical_clearance()`](src/five_bar/clearance.py#L1248-L1611) performs sampled 2.5D body-pair and hinge checks. Z spans activate or skip pairs; Z separation is not added to XY distance.
 - [`compare_candidate_designs()`](src/five_bar/comparator.py#L60-L160) creates one fresh cycle per design/scenario cell, shares it between actuator and clearance checks, evaluates extended packaging, assigns fail/not-verified/pass tiers, ranks only all-pass candidates, and reports aggregate trade-offs.
 - Extended comparison evaluation arc-length-resamples the cycle path, so its arrays can have different lengths from the uniform-time actuator and clearance arrays.
-- [`LegLabWidget`](src/five_bar/leg_lab.py#L399-L443) runs gait, actuator, and clearance synchronously. Only [`ComparisonWorker`](src/five_bar/leg_lab.py#L359-L391) uses a `QThread`.
+- [`DesignDialog`](src/five_bar/leg_lab.py#L276-L351) edits candidate dimensions. [`LegLabWidget`](src/five_bar/leg_lab.py#L374-L443) runs gait, actuator, and clearance synchronously. Only [`ComparisonWorker`](src/five_bar/leg_lab.py#L353-L371) uses a `QThread`, and construction starts neither a worker nor a comparison.
+- [`LegLabWidget.send_gait_to_optimizer()`](src/five_bar/leg_lab.py#L1194-L1207) emits a chassis-frame Path A handoff. [`MainWindow._on_lab_gait_to_optimizer()`](src/five_bar/app.py#L2225-L2251) applies the box transform when packaging is active, and [`MainWindow._provide_optimizer_path_to_lab()`](src/five_bar/app.py#L2253-L2263) performs the inverse transform for custom-path evaluation.
+- The Leg Lab gait view locks a global 10%-margin bounding box for the whole cycle. Torque markers follow the animation sample, and the clearance card's `Sync with animation` toggle is off by default; when enabled, only its full-hardware subplot follows the live pose while the close-up remains at the worst-case witness.
 
 ### Export
 
@@ -187,7 +191,7 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 | [actuators.py](src/five_bar/actuators.py#L515-L867) | Exact-sample differential kinematics and actuator requirements |
 | [clearance.py](src/five_bar/clearance.py#L1248-L1611) | Physical body-pair, axial-skip and hinge-angle checks |
 | [comparator.py](src/five_bar/comparator.py#L348-L411) | Cell verdicts, tiers, ranking and trade-offs |
-| [leg_lab.py](src/five_bar/leg_lab.py#L1032-L1132) | Lab UI state, synchronous checks, candidate import and comparison worker |
+| [leg_lab.py](src/five_bar/leg_lab.py#L374-L443) | Lab splitter, candidate dialog, path bridge, synchronous checks, animation and comparison worker |
 
 ## Question routing
 
@@ -208,7 +212,8 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 | Why is an actuator design unverified? | [`ActuatorSpec`](src/five_bar/leg_types.py#L262-L310), [`evaluate_actuator_requirements()`](src/five_bar/actuators.py#L515-L867) |
 | Why did clearance pass, skip, or fail? | [`ClearanceReport`](src/five_bar/leg_types.py#L690-L734), [`check_physical_clearance()`](src/five_bar/clearance.py#L1248-L1611) |
 | How are candidates tiered and ranked? | [`compare_candidate_designs()`](src/five_bar/comparator.py#L60-L160), [ranking](src/five_bar/comparator.py#L537-L594) |
-| Which GUI action runs on a worker? | [`OptimizeWorker`](src/five_bar/app.py#L822-L919), [`ComparisonWorker`](src/five_bar/leg_lab.py#L359-L391) |
+| Which GUI action runs on a worker? | [`OptimizeWorker`](src/five_bar/app.py#L822-L919), [`ComparisonWorker`](src/five_bar/leg_lab.py#L353-L371) |
+| How do Optimizer and Lab exchange paths? | [`LegLabWidget.send_gait_to_optimizer()`](src/five_bar/leg_lab.py#L1194-L1207), [`MainWindow._provide_optimizer_path_to_lab()`](src/five_bar/app.py#L2253-L2263) |
 
 ## Gotchas
 
@@ -225,11 +230,11 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 
 - Static control flow in both path evaluators can leave FK-degenerate samples invalid without recording the degeneracy term. Feasibility does not separately require `n_valid == N`, so inspect validity alongside `feasible`.
 - Scalar FK and IK APIs do not select a branch by default. Callers must supply a branch or mode and check `selected_index` and selected outputs, not only reachability.
-- Extended optimization candidate constructors omit toe fields, producing zero-toe candidates even when the baseline has a toe. Packaged extended `allow_slide_b=True` does not add `d` to the search.
+- Extended optimization candidate constructors omit toe fields, producing zero-toe candidates even when the baseline has a toe.
 - GUI optimization controls remain editable, and completion does not verify that the snapshot still matches current controls. Result panels show the ordinary report rather than `verified_report`.
 - Export prefers the stored optimization `_result`, which is not invalidated by later edits, and fixed filenames overwrite previous exports. Direct exporters do not accept packaged or extended aggregate result objects without the GUI adapter.
 - Ordinary Compare is synchronous and core-only. It does not reproduce extended or packaged comparison semantics.
-- Leg Lab caches its gait cycle until gait is rerun. Candidate changes and control edits do not invalidate it, so standalone actuator or clearance actions can combine a new design with an old cycle; full comparison generates fresh cycles.
+- Leg Lab invalidates its active cycle when the candidate or scenario changes. Custom-path inspection supports the three active-design cards; the headless comparator still accepts gait scenarios rather than prebuilt custom cycles.
 - Optimizer and comparison `QThread.quit()` calls are not cooperative computational cancellation. Waiting or detaching does not prove the synchronous numerical work stopped.
 - Animation play/pause rewinds rather than resumes, and open paths currently wrap because the stored `closed` flag is not used by `AnimationClock.advance()`.
 - The listed implementation quirks are source-derived observations, not claims of runtime-tested failures.

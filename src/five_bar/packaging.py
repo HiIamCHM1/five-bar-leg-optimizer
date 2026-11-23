@@ -1288,7 +1288,11 @@ class PackagedOptimizationResult:
     improvement: float | None = None
 
 
-def slide_bounds(mount: MotorMount, box: PackagingBox) -> tuple[float, float]:
+def slide_bounds(
+    mount: MotorMount,
+    box: PackagingBox,
+    d_bounds: Sequence[float] | None = None,
+) -> tuple[float, float]:
     """The range of chassis spacings that keep both pivots inside the box.
 
     Parameters
@@ -1298,6 +1302,9 @@ def slide_bounds(mount: MotorMount, box: PackagingBox) -> tuple[float, float]:
         held fixed; only the spacing along that axis may change.
     box : PackagingBox
         The packaging box both pivots have to stay inside.
+    d_bounds : sequence of float or None
+        Optional configured lower and upper chassis spacing. The geometric
+        slide range is intersected with these bounds.
 
     Returns
     -------
@@ -1326,6 +1333,14 @@ def slide_bounds(mount: MotorMount, box: PackagingBox) -> tuple[float, float]:
             high = min(high, (lower - start) / component)
     if high < low:
         high = low
+    if d_bounds is not None:
+        configured = tuple(float(value) for value in d_bounds)
+        if len(configured) != 2:
+            raise ValueError("d_bounds must contain a lower and an upper spacing")
+        low = max(low, configured[0])
+        high = min(high, configured[1])
+        if high < low:
+            high = low
     return (float(low), float(high))
 
 
@@ -1461,14 +1476,9 @@ def optimize_packaged_design(
     seed_keyword = _seed_keyword()
 
     if allow_slide_b:
-        low, high = slide_bounds(mount, box)
-        # The spacing is a variable of the search, so the configured bounds
-        # constrain it. The slide range of the box and the configured bounds
-        # are intersected, so every candidate satisfies both.
-        low = max(low, float(config.d_bounds[0]))
-        high = min(high, float(config.d_bounds[1]))
-        if high < low:
-            high = low
+        # The geometric slide range and the configured spacing bounds are
+        # intersected, so every candidate satisfies both.
+        low, high = slide_bounds(mount, box, config.d_bounds)
         bounds = [
             (low, high),
             (float(config.a_bounds[0]), float(config.a_bounds[1])),

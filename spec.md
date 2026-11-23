@@ -2,7 +2,7 @@
 
 ## 1. Scope
 
-This document defines the geometry, kinematics, singularity metrics, path evaluation, penalty, and optimization problem for a planar five-bar leg. It is the contract for `src/five_bar/` and the four implementation phases in `tasks/`.
+This document defines the geometry, kinematics, singularity metrics, path evaluation, penalty, and optimization problem for a planar five-bar leg. It is the mathematical contract for `src/five_bar/`.
 
 The minimum application optimizes link dimensions for a prescribed foot path. It does not model dynamics, loads, balance, or hardware.
 
@@ -471,21 +471,16 @@ For a closed path, `progress` is the normalized cumulative arc length along the 
 MECH project 2/
 ├── pyproject.toml
 ├── spec.md
-├── tasks/
-│   ├── task_01_kinematics.md
-│   ├── task_02_evaluator.md
-│   ├── task_03_optimizer.md
-│   └── task_04_ui_app.md
 ├── src/five_bar/
 │   ├── __init__.py
 │   ├── types.py
 │   ├── kinematics.py
 │   ├── evaluator.py
 │   ├── optimizer.py
-│   ├── io.py            # task 04: path load/save, JSON/CSV export
-│   ├── diagnostics.py   # task 04: Matplotlib plots
-│   ├── app.py           # task 04: PySide6 GUI
-│   └── __main__.py      # task 04: entry point
+│   ├── io.py
+│   ├── diagnostics.py
+│   ├── app.py
+│   └── __main__.py
 └── tests/
     ├── test_kinematics.py
     ├── test_evaluator.py

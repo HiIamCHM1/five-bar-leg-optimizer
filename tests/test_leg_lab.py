@@ -9,8 +9,14 @@ from __future__ import annotations
 
 from test_app_leg_lab import (  # noqa: F401
     qt_app,
+    test_add_and_edit_modal_dialogs,
+    test_clear_all_and_reset_keep_lab_reusable,
     test_comparison_uses_existing_worker_pattern,
     test_current_optimizer_candidate_imports,
+    test_entering_lab_auto_syncs_one_optimizer_candidate,
+    test_large_canvases_toolbars_and_animation_controls,
+    test_optimizer_custom_path_is_periodic_constant_payload,
+    test_send_gait_loads_optimizer_path_a_in_both_frames,
     test_lab_assumptions_and_findings_are_visible,
     test_lab_calls_public_headless_functions,
     test_leg_lab_constructs_offscreen_without_running_comparison,

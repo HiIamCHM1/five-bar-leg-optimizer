@@ -23,7 +23,7 @@ from five_bar.extended import (
     optimize_extended_design,
 )
 from five_bar.io import sample_paths
-from five_bar.packaging import MotorMount, PackagingBox
+from five_bar.packaging import MotorMount, PackagingBox, slide_bounds
 from five_bar.types import EvalConfig, MechanismParams, TaskPath
 
 
@@ -566,3 +566,47 @@ def test_objective_modes_change_what_the_search_buys() -> None:
     assert result.objective_mode == "balanced"
     assert math.isfinite(result.objective)
     assert result.params.total_length > 0.0
+
+
+@pytest.mark.parametrize(
+    "symmetric, candidate",
+    [
+        (True, np.array([100.0, 90.0, 60.0])),
+        (False, np.array([100.0, 90.0, 60.0, 88.0, 62.0])),
+    ],
+)
+def test_extended_optimizer_slides_motor_b_and_returns_winning_mount(
+    monkeypatch, symmetric, candidate
+) -> None:
+    """Sliding B adds d to DE and every final report uses the slid mount."""
+    config = _dual_config()
+    observed: dict[str, object] = {}
+
+    def one_candidate(objective, bounds, **_kwargs):
+        observed["bounds"] = list(bounds)
+        objective(candidate.copy())
+        return None
+
+    monkeypatch.setattr("five_bar.extended.differential_evolution", one_candidate)
+    result = optimize_extended_design(
+        WALK_PATH,
+        config,
+        box=BOX,
+        mount=MOUNT,
+        symmetric=symmetric,
+        seeds=(0,),
+        max_iterations=0,
+        population_size=2,
+        allow_slide_b=True,
+    )
+
+    expected_mount = MOUNT.slid(100.0)
+    expected_slide = slide_bounds(MOUNT, BOX, config.d_bounds)
+    assert observed["bounds"][0] == pytest.approx(expected_slide)
+    assert len(observed["bounds"]) == len(candidate)
+    assert result.params.d == pytest.approx(100.0)
+    assert result.mount == expected_mount
+    assert result.mount.motor_a == MOUNT.motor_a
+    assert result.mount.motor_b == pytest.approx(expected_mount.motor_b)
+    assert result.report.report_a.mount == expected_mount
+    assert result.verified_report.report_a.mount == expected_mount

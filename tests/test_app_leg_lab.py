@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from PySide6.QtCore import QThread  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 
 from five_bar import leg_lab  # noqa: E402
 from five_bar.app import MainWindow  # noqa: E402
@@ -28,6 +29,7 @@ from five_bar.leg_types import (  # noqa: E402
     CandidateDesign,
 )
 from five_bar.packaging import MotorMount, PackagingBox, local_to_world  # noqa: E402
+from five_bar.types import TaskPath  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -249,8 +251,8 @@ def test_not_verified_and_assumptions_are_visible(window) -> None:
     assert "not_verified" in lab.verdict_label.text()
     table = lab.matrix_table
     assert table.rowCount() == 2
-    tier_cell = table.item(1, 1)
-    rank_cell = table.item(1, 2)
+    tier_cell = table.item(1, 3)
+    rank_cell = table.item(1, 0)
     assert tier_cell is not None
     assert "not_verified" in tier_cell.text()
     assert rank_cell is not None
@@ -320,6 +322,24 @@ def test_mounted_witness_plot_uses_public_transform(window, monkeypatch) -> None
     assert drawn.shape == (2, 2)
     assert np.allclose(drawn, expected, atol=1e-9)
 
+    zoom_axes = lab.clearance_figure.axes[1]
+    label = zoom_axes.texts[-1]
+    assert label.get_position() in (
+        (0.04, 0.96),
+        (0.96, 0.96),
+        (0.04, 0.04),
+        (0.96, 0.04),
+    )
+    corner = label.get_position()
+    assert label.get_horizontalalignment() == ("left" if corner[0] < 0.5 else "right")
+    assert label.get_verticalalignment() == ("top" if corner[1] > 0.5 else "bottom")
+    assert np.allclose(label.xy, np.mean(expected, axis=0))
+    assert label.arrow_patch is not None
+    callout = label.get_bbox_patch()
+    assert callout is not None
+    assert callout.get_facecolor() == pytest.approx((1.0, 1.0, 1.0, 0.95))
+    assert callout.get_edgecolor()[:3] == pytest.approx((0.8627451, 0.14901961, 0.14901961))
+
 
 def test_unmounted_witness_plot_stays_in_the_chassis_frame(window, monkeypatch) -> None:
     """Without a mount the witnesses stay where the report put them."""
@@ -370,3 +390,257 @@ def test_lab_assumptions_and_findings_are_visible(window) -> None:
 
     for assumption in ACTUATOR_ASSUMPTIONS:
         assert assumption in lab.assumptions_label.text()
+
+
+def test_entering_lab_auto_syncs_one_optimizer_candidate(window) -> None:
+    """Opening the Lab upserts the current design without a worker."""
+    window.a_spin.setValue(97.0)
+    window.workspace_tabs.setCurrentIndex(1)
+
+    lab = window.leg_lab
+    assert lab._thread is None
+    assert [design.name for design in lab.candidates] == [
+        "Optimizer (Auto-Synced)"
+    ]
+    assert lab.selected_candidate.params.a_l == pytest.approx(97.0)
+    assert "Auto-synced" in lab.design_table.item(0, 0).text()
+
+
+def test_clear_all_and_reset_keep_lab_reusable(window) -> None:
+    """Clear All exposes the empty state and Reset restores both sources."""
+    lab = window.leg_lab
+    lab.clear_all_button.click()
+    assert lab.candidates == []
+    assert lab.selected_candidate is None
+    assert lab.empty_label.isVisibleTo(lab)
+    assert lab._thread is None
+
+    lab.reset_button.click()
+    assert [design.name for design in lab.candidates] == [
+        "Baseline",
+        "Optimizer (Auto-Synced)",
+    ]
+    assert lab.selected_candidate.name == "Optimizer (Auto-Synced)"
+
+
+def test_add_and_edit_modal_dialogs(window, monkeypatch) -> None:
+    """The Add and Edit actions use the same clean dimension dialog."""
+    lab = window.leg_lab
+
+    def accept_add(dialog) -> int:
+        dialog.name_edit.setText("Presentation Leg")
+        dialog.a_l_spin.setValue(101.0)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(leg_lab.DesignDialog, "exec", accept_add)
+    lab.add_candidate_button.click()
+    assert lab.selected_candidate.name == "Presentation Leg"
+    assert lab.selected_candidate.params.a_l == pytest.approx(101.0)
+    assert lab.selected_candidate.source == "custom"
+
+    def accept_edit(dialog) -> int:
+        dialog.b_r_spin.setValue(63.0)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(leg_lab.DesignDialog, "exec", accept_edit)
+    lab.edit_design_button.click()
+    assert lab.selected_candidate.params.b_r == pytest.approx(63.0)
+    assert len(lab.candidates) == 1
+
+
+def test_send_gait_loads_optimizer_path_a_in_both_frames(window) -> None:
+    """The gait bridge switches tabs and applies the box transform once."""
+    lab = window.leg_lab
+    sent = lab.send_gait_to_optimizer()
+    assert window.workspace_tabs.currentIndex() == 0
+    assert window._target_path == "A"
+    assert window.current_path().closed
+    assert np.allclose(window.current_path().points, sent.points)
+
+    window.packaging_check.setChecked(True)
+    sent = lab.send_gait_to_optimizer()
+    expected = local_to_world(sent.points, window.current_mount())
+    assert np.allclose(window.current_path().points, expected)
+
+
+def test_optimizer_custom_path_is_periodic_constant_payload(window) -> None:
+    """Custom Path A becomes a uniform-time, all-stance WalkingCycle."""
+    angles = np.linspace(0.0, 2.0 * np.pi, 32, endpoint=False)
+    points = np.column_stack((50.0 + 25.0 * np.cos(angles), -110.0 + 15.0 * np.sin(angles)))
+    window._path = TaskPath(points=points, name="Custom loop", closed=True)
+    window._raw_path_points = []
+    lab = window.leg_lab
+    lab.path_source_combo.setCurrentIndex(1)
+
+    cycle = lab.run_gait()
+    assert cycle.n_samples == int(lab.samples_spin.value())
+    assert np.all(cycle.is_stance)
+    assert np.all(np.isfinite(cycle.v_mm_s))
+    assert np.all(np.isfinite(cycle.a_mm_s2))
+    assert "constant vertical payload" in lab.path_note_label.text()
+    assert lab.phase_label.text() == "CUSTOM"
+
+
+def test_large_canvases_toolbars_and_animation_controls(window, monkeypatch) -> None:
+    """Every chart has a save toolbar and playback uses deferred drawing."""
+    lab = window.leg_lab
+    assert lab.animation_timer.interval() == 50
+    for canvas in (lab.gait_canvas, lab.clearance_canvas, lab.torque_canvas):
+        assert canvas.minimumHeight() >= 360
+    assert lab.gait_toolbar is not None
+    assert lab.clearance_toolbar is not None
+    assert lab.torque_toolbar is not None
+
+    lab.run_gait()
+
+    def reject_synchronous_draw(*_args, **_kwargs):
+        raise AssertionError("animation used canvas.draw() instead of draw_idle()")
+
+    for canvas in (lab.gait_canvas, lab.clearance_canvas, lab.torque_canvas):
+        monkeypatch.setattr(canvas, "draw", reject_synchronous_draw)
+
+    lab.animation_slider.setValue(5)
+    assert int(lab._animation_index) == 5
+    assert not lab.animation_timer.isActive()
+    lab.animation_button.click()
+    assert lab.animation_timer.isActive()
+    before = lab._animation_index
+    lab.advance_animation(0.25)
+    assert lab._animation_index != before
+    lab.animation_button.click()
+    assert not lab.animation_timer.isActive()
+
+
+def test_gait_axes_keep_one_precomputed_global_bounding_box(window) -> None:
+    """Playing and scrubbing never refit the gait axes to the current pose."""
+    lab = window.leg_lab
+    lab.run_gait()
+    axes = lab.gait_figure.axes[0]
+    limits = (axes.get_xlim(), axes.get_ylim())
+    static_artists = tuple(axes.lines)
+    pose_artists = dict(lab._gait_pose_artists)
+
+    lab.animation_slider.setValue(7)
+    assert lab.gait_figure.axes[0] is axes
+    assert tuple(axes.lines[: len(static_artists)]) == static_artists
+    assert all(lab._gait_pose_artists[name] is artist for name, artist in pose_artists.items())
+    assert axes.get_xlim() == pytest.approx(limits[0])
+    assert axes.get_ylim() == pytest.approx(limits[1])
+    lab.advance_animation(0.5)
+    assert lab.gait_figure.axes[0] is axes
+    assert all(lab._gait_pose_artists[name] is artist for name, artist in pose_artists.items())
+    assert axes.get_xlim() == pytest.approx(limits[0])
+    assert axes.get_ylim() == pytest.approx(limits[1])
+    assert lab._gait_axis_limits == pytest.approx(limits[0] + limits[1])
+
+
+def test_torque_markers_follow_slider_without_being_recreated(window) -> None:
+    """The two operating-point artists move to the exact selected sample."""
+    lab = window.leg_lab
+    lab.run_gait()
+    lab.run_actuator()
+    left = lab.torque_left_marker
+    right = lab.torque_right_marker
+    figure = lab.torque_figure
+
+    lab.animation_slider.setValue(9)
+    report = lab._actuator_report
+    case = report.case_reports[0]
+    speed = np.abs(report.kinematics.q_dot_rad_s)
+    torque = np.abs(case.torque_nm)
+    assert np.asarray(left.get_xydata()) == pytest.approx(
+        np.array([[speed[9, 0], torque[9, 0]]])
+    )
+    assert np.asarray(right.get_xydata()) == pytest.approx(
+        np.array([[speed[9, 1], torque[9, 1]]])
+    )
+
+    lab.animation_slider.setValue(13)
+    assert lab.torque_left_marker is left
+    assert lab.torque_right_marker is right
+    assert lab.torque_figure is figure
+    assert np.asarray(left.get_xydata()) == pytest.approx(
+        np.array([[speed[13, 0], torque[13, 0]]])
+    )
+
+
+def test_clearance_sync_moves_only_the_full_hardware_pose(window, monkeypatch) -> None:
+    """Live playback reuses artists and locks the left axes and close-up."""
+    lab = window.leg_lab
+    lab.refresh_active_design()
+    assert not lab.clearance_sync_check.isChecked()
+    assert "Worst-Case" in lab.clearance_figure.axes[0].get_title()
+
+    def patch_points(axes):
+        return np.concatenate(
+            [patch.get_xy() for patch in axes.patches if hasattr(patch, "get_xy")],
+            axis=0,
+        )
+
+    frozen_left = patch_points(lab.clearance_figure.axes[0])
+    lab.animation_slider.setValue(3)
+    assert patch_points(lab.clearance_figure.axes[0]) == pytest.approx(frozen_left)
+
+    lab.clearance_sync_check.setChecked(True)
+    left_axes = lab.clearance_figure.axes[0]
+    right_axes = lab.clearance_figure.axes[1]
+    live_left = patch_points(left_axes)
+    frozen_right = patch_points(right_axes)
+    left_limits = (left_axes.get_xlim(), left_axes.get_ylim())
+    left_patches = tuple(left_axes.patches)
+    left_pose_artists = dict(lab._clearance_left_pose_artists)
+    assert "Live Pose" in left_axes.get_title()
+    assert not np.allclose(live_left, frozen_left)
+    assert lab._clearance_axis_limits == pytest.approx(left_limits[0] + left_limits[1])
+
+    def reject_synchronous_draw(*_args, **_kwargs):
+        raise AssertionError("synchronized playback used canvas.draw()")
+
+    monkeypatch.setattr(lab.clearance_canvas, "draw", reject_synchronous_draw)
+    lab.animation_slider.setValue(8)
+    assert lab.clearance_figure.axes[0] is left_axes
+    assert lab.clearance_figure.axes[1] is right_axes
+    assert tuple(left_axes.patches) == left_patches
+    assert all(
+        lab._clearance_left_pose_artists[name] is artist
+        for name, artist in left_pose_artists.items()
+    )
+    assert left_axes.get_xlim() == pytest.approx(left_limits[0])
+    assert left_axes.get_ylim() == pytest.approx(left_limits[1])
+    assert not np.allclose(patch_points(left_axes), live_left)
+    assert patch_points(right_axes) == pytest.approx(frozen_right)
+    assert "Worst-Case" in right_axes.get_title()
+
+    lab.advance_animation(0.05)
+    assert left_axes.get_xlim() == pytest.approx(left_limits[0])
+    assert left_axes.get_ylim() == pytest.approx(left_limits[1])
+    assert patch_points(right_axes) == pytest.approx(frozen_right)
+
+
+def test_extended_optimization_writes_slid_motor_b_to_spinboxes(
+    window, monkeypatch
+) -> None:
+    """The GUI exposes the winning mount instead of hiding it in the result."""
+    window.packaging_check.setChecked(True)
+    winning_mount = window.current_mount().slid(100.0)
+    params = ExtendedLinkParams.from_symmetric(100.0, 90.0, 60.0)
+    result = SimpleNamespace(
+        params=params,
+        mount=winning_mount,
+        tolerance=None,
+        report=SimpleNamespace(report_a=SimpleNamespace()),
+    )
+    for name in (
+        "_show_extended_report",
+        "_update_dimension_card",
+        "_refresh_plots",
+        "_set_optimize_status",
+        "_import_current_candidate",
+    ):
+        monkeypatch.setattr(window, name, lambda *_args, **_kwargs: None)
+
+    window._on_extended_optimize_finished(result)
+
+    assert window.motor_b_x_spin.value() == pytest.approx(winning_mount.motor_b[0])
+    assert window.motor_b_y_spin.value() == pytest.approx(winning_mount.motor_b[1])
+    assert window.current_mount() == winning_mount

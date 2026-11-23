@@ -54,6 +54,7 @@ from .packaging import (
     MotorMount,
     PackagingBox,
     local_to_world,
+    slide_bounds,
     spacing_is_pinned,
     world_to_local,
 )
@@ -880,6 +881,10 @@ class ExtendedOptimizationResult:
         True for a seed that found a feasible design.
     tolerance : ToleranceReport or None
         The robustness check of the selected design, when one was run.
+    mount : MotorMount or None
+        The selected motor placement. With sliding B this is the winning
+        mount rebuilt along the original A-to-B ray; otherwise it is the
+        supplied mount, or None for an unpackaged search.
     """
 
     success: bool
@@ -898,6 +903,7 @@ class ExtendedOptimizationResult:
     seed_best_objective: np.ndarray
     seed_feasible: np.ndarray
     tolerance: ToleranceReport | None = None
+    mount: MotorMount | None = None
 
 
 # --------------------------------------------------------------------------
@@ -1815,9 +1821,11 @@ def optimize_extended_design(
     """Search the link dimensions of an extended leg.
 
     Without a motor mount the search covers d, a, and b in the chassis
-    frame. With a mount the chassis spacing is fixed by the placement of the
-    pivots, and the search covers the four link lengths only; the paths
-    then live in box coordinates.
+    frame. With a mount the chassis spacing is normally fixed by the pivot
+    placement, and the search covers the link lengths only. When
+    ``allow_slide_b=True``, spacing is included as the first search variable
+    and pivot B is rebuilt along the original A-to-B ray for every candidate;
+    the paths then live in box coordinates.
 
     The candidates are scored at the verification density, because the
     ordinary sampling can miss the critical samples of a path altogether.
@@ -1886,6 +1894,7 @@ def optimize_extended_design(
         raise ValueError(f"tolerance must be finite and non-negative, got {tolerance!r}")
 
     use_packaging = box is not None and mount is not None
+    sliding = use_packaging and bool(allow_slide_b)
     spacing = 0.0
     if use_packaging:
         assert box is not None and mount is not None
@@ -1893,18 +1902,25 @@ def optimize_extended_design(
         spacing = mount.distance
         if not mount.is_valid:
             raise ValueError("the motor placement is degenerate")
+        bounds = []
+        if sliding:
+            bounds.append(slide_bounds(mount, box, config.d_bounds))
         if symmetric:
-            bounds = [
-                (float(config.a_bounds[0]), float(config.a_bounds[1])),
-                (float(config.b_bounds[0]), float(config.b_bounds[1])),
-            ]
+            bounds.extend(
+                [
+                    (float(config.a_bounds[0]), float(config.a_bounds[1])),
+                    (float(config.b_bounds[0]), float(config.b_bounds[1])),
+                ]
+            )
         else:
-            bounds = [
-                (float(config.a_bounds[0]), float(config.a_bounds[1])),
-                (float(config.b_bounds[0]), float(config.b_bounds[1])),
-                (float(config.a_bounds[0]), float(config.a_bounds[1])),
-                (float(config.b_bounds[0]), float(config.b_bounds[1])),
-            ]
+            bounds.extend(
+                [
+                    (float(config.a_bounds[0]), float(config.a_bounds[1])),
+                    (float(config.b_bounds[0]), float(config.b_bounds[1])),
+                    (float(config.a_bounds[0]), float(config.a_bounds[1])),
+                    (float(config.b_bounds[0]), float(config.b_bounds[1])),
+                ]
+            )
     else:
         if symmetric:
             bounds = [
@@ -1927,20 +1943,22 @@ def optimize_extended_design(
     def build(candidate: np.ndarray) -> ExtendedLinkParams:
         """The design of one candidate vector."""
         if use_packaging:
+            offset = 1 if sliding else 0
+            candidate_spacing = float(candidate[0]) if sliding else spacing
             if symmetric:
                 return ExtendedLinkParams(
-                    d=spacing,
-                    a_l=float(candidate[0]),
-                    b_l=float(candidate[1]),
-                    a_r=float(candidate[0]),
-                    b_r=float(candidate[1]),
+                    d=candidate_spacing,
+                    a_l=float(candidate[offset]),
+                    b_l=float(candidate[offset + 1]),
+                    a_r=float(candidate[offset]),
+                    b_r=float(candidate[offset + 1]),
                 )
             return ExtendedLinkParams(
-                d=spacing,
-                a_l=float(candidate[0]),
-                b_l=float(candidate[1]),
-                a_r=float(candidate[2]),
-                b_r=float(candidate[3]),
+                d=candidate_spacing,
+                a_l=float(candidate[offset]),
+                b_l=float(candidate[offset + 1]),
+                a_r=float(candidate[offset + 2]),
+                b_r=float(candidate[offset + 3]),
             )
         if symmetric:
             return ExtendedLinkParams(
@@ -1958,6 +1976,13 @@ def optimize_extended_design(
             b_r=float(candidate[4]),
         )
 
+    def mount_for(candidate: np.ndarray) -> MotorMount | None:
+        """Rebuild pivot B on the fixed A-to-B ray for a sliding candidate."""
+        if sliding:
+            assert mount is not None
+            return mount.slid(float(candidate[0]))
+        return mount
+
     def score(candidate: np.ndarray) -> tuple[float, ExtendedDualReport]:
         """The objective and the report of one candidate."""
         params = build(candidate)
@@ -1967,7 +1992,7 @@ def optimize_extended_design(
             config,
             secondary_path=secondary_path,
             box=box,
-            mount=mount,
+            mount=mount_for(candidate),
             ground_guard_enabled=ground_guard_enabled,
             ground_clearance_mm=ground_clearance_mm,
             density_factor=float(config.verify_density_factor),
@@ -2049,7 +2074,7 @@ def optimize_extended_design(
             config,
             secondary_path=secondary_path,
             box=box,
-            mount=mount,
+            mount=mount_for(vector),
             ground_guard_enabled=ground_guard_enabled,
             ground_clearance_mm=ground_clearance_mm,
             density_factor=float(config.verify_density_factor),
@@ -2064,6 +2089,7 @@ def optimize_extended_design(
         selected = fallback
     vector, objective_value = selected
     params = build(vector)
+    final_mount = mount_for(vector)
 
     report = evaluate_extended_design(
         params,
@@ -2071,7 +2097,7 @@ def optimize_extended_design(
         config,
         secondary_path=secondary_path,
         box=box,
-        mount=mount,
+        mount=final_mount,
         ground_guard_enabled=ground_guard_enabled,
         ground_clearance_mm=ground_clearance_mm,
         allow_slide_b=allow_slide_b,
@@ -2082,7 +2108,7 @@ def optimize_extended_design(
         config,
         secondary_path=secondary_path,
         box=box,
-        mount=mount,
+        mount=final_mount,
         ground_guard_enabled=ground_guard_enabled,
         ground_clearance_mm=ground_clearance_mm,
         density_factor=float(config.verify_density_factor),
@@ -2100,7 +2126,7 @@ def optimize_extended_design(
             config,
             secondary_path=secondary_path,
             box=box,
-            mount=mount,
+            mount=final_mount,
             ground_guard_enabled=ground_guard_enabled,
             ground_clearance_mm=ground_clearance_mm,
             tol_mm=tol_mm,
@@ -2124,4 +2150,5 @@ def optimize_extended_design(
         seed_best_objective=seed_best_objective,
         seed_feasible=seed_feasible,
         tolerance=tolerance_report,
+        mount=final_mount,
     )

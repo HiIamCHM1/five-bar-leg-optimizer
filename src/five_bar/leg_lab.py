@@ -230,21 +230,25 @@ def _figure_and_toolbar(parent: QWidget, height: int = 400):
     return figure, canvas, toolbar
 
 
-def _capsule(start, end, radius: float, **kwargs) -> Polygon:
-    """Return a data-coordinate capsule patch for a link centreline."""
+def _capsule_points(start, end, radius: float) -> np.ndarray:
+    """Return the data-coordinate outline for a link centreline capsule."""
     first = np.asarray(start, dtype=np.float64).reshape(2)
     second = np.asarray(end, dtype=np.float64).reshape(2)
     delta = second - first
     angle = math.atan2(float(delta[1]), float(delta[0]))
     angles_end = np.linspace(angle - math.pi / 2.0, angle + math.pi / 2.0, 17)
     angles_start = np.linspace(angle + math.pi / 2.0, angle + 3.0 * math.pi / 2.0, 17)
-    points = np.vstack(
+    return np.vstack(
         (
             second + radius * np.column_stack((np.cos(angles_end), np.sin(angles_end))),
             first + radius * np.column_stack((np.cos(angles_start), np.sin(angles_start))),
         )
     )
-    return Polygon(points, closed=True, **kwargs)
+
+
+def _capsule(start, end, radius: float, **kwargs) -> Polygon:
+    """Return a data-coordinate capsule patch for a link centreline."""
+    return Polygon(_capsule_points(start, end, radius), closed=True, **kwargs)
 
 
 def _resample_closed_path(points, count: int) -> np.ndarray:
@@ -394,6 +398,14 @@ class LegLabWidget(QWidget):
         self._optimizer_path: TaskPath | None = None
         self._poses: dict[str, np.ndarray] | None = None
         self._animation_index = 0.0
+        self._gait_axis_limits: tuple[float, float, float, float] | None = None
+        self._gait_axes = None
+        self._gait_pose_artists: dict[str, object] = {}
+        self._clearance_axis_limits: tuple[float, float, float, float] | None = None
+        self._clearance_left_axes = None
+        self._clearance_left_pose_artists: dict[str, object] = {}
+        self.torque_left_marker = None
+        self.torque_right_marker = None
         self._thread: QThread | None = None
         self._worker: ComparisonWorker | None = None
         self._build_controls()
@@ -639,7 +651,7 @@ class LegLabWidget(QWidget):
         gait_layout.addWidget(self.telemetry_label)
         layout.addWidget(gait_card)
         self.animation_timer = QTimer(self)
-        self.animation_timer.setInterval(40)
+        self.animation_timer.setInterval(50)
         self.animation_timer.timeout.connect(self._on_animation_tick)
 
         clearance_card = QGroupBox("2. Physical Self-Collision && Clearance Map")
@@ -650,6 +662,10 @@ class LegLabWidget(QWidget):
         clearance_plot.addWidget(self.clearance_canvas)
         clearance_layout.addLayout(clearance_plot, 1)
         clearance_side = QVBoxLayout()
+        self.clearance_sync_check = QCheckBox("Sync with animation")
+        self.clearance_sync_check.setChecked(False)
+        self.clearance_sync_check.toggled.connect(self._on_clearance_sync_toggled)
+        clearance_side.addWidget(self.clearance_sync_check)
         self.clearance_summary_label = _wrapped_label("No clearance report yet.")
         self.clearance_finding_label = _wrapped_label("")
         clearance_side.addWidget(self.clearance_summary_label)
@@ -948,6 +964,14 @@ class LegLabWidget(QWidget):
         self._actuator_report = None
         self._clearance_report = None
         self._poses = None
+        self._gait_axis_limits = None
+        self._gait_axes = None
+        self._gait_pose_artists = {}
+        self._clearance_axis_limits = None
+        self._clearance_left_axes = None
+        self._clearance_left_pose_artists = {}
+        self.torque_left_marker = None
+        self.torque_right_marker = None
         self._optimizer_path = None
         self._refresh_design_list()
         self._refresh_candidate_combo()
@@ -974,6 +998,10 @@ class LegLabWidget(QWidget):
         self.edit_design_button.setEnabled(False)
         for card in (self.length_kpi, self.motor_kpi, self.gap_kpi):
             card.findChild(QLabel, "kpiValue").setText("n/a")
+        self._gait_axes = None
+        self._gait_pose_artists = {}
+        self._clearance_left_axes = None
+        self._clearance_left_pose_artists = {}
         for figure, canvas, message in (
             (self.gait_figure, self.gait_canvas, "No active gait cycle"),
             (self.clearance_figure, self.clearance_canvas, "No active clearance report"),
@@ -1217,6 +1245,9 @@ class LegLabWidget(QWidget):
         )
         self._cycle = cycle
         self._poses = extended_ik(design.params, cycle.p_mm, design.eval_config.mode)
+        self._gait_axis_limits = self._fixed_gait_limits(
+            design, self._poses, cycle.p_mm
+        )
         self._animation_index = 0.0
         self.animation_slider.blockSignals(True)
         self.animation_slider.setRange(0, cycle.n_samples - 1)
@@ -1484,12 +1515,105 @@ class LegLabWidget(QWidget):
         self._animation_index = float(value)
         self._draw_animation_frame()
 
-    def _show_gait(self, cycle) -> None:
-        self._draw_animation_frame()
+    @staticmethod
+    def _fixed_gait_limits(design, poses, target_points) -> tuple[float, float, float, float]:
+        """Bound every drawable point of the cycle, with a 10% margin."""
+        chunks = [
+            np.asarray(design.params.base_left, dtype=np.float64).reshape(1, 2),
+            np.asarray(design.params.base_right, dtype=np.float64).reshape(1, 2),
+            np.asarray(target_points, dtype=np.float64).reshape(-1, 2),
+        ]
+        angles = np.asarray(poses["q"], dtype=np.float64).reshape(-1, 2)
+        valid = np.all(np.isfinite(angles), axis=1)
+        for name in ("E", "F", "P", "T"):
+            values = np.asarray(poses[name], dtype=np.float64).reshape(-1, 2)
+            if np.any(valid):
+                chunks.append(values[valid])
+        points = np.concatenate(chunks, axis=0)
+        points = points[np.all(np.isfinite(points), axis=1)]
+        if points.shape[0] == 0:
+            points = np.zeros((1, 2), dtype=np.float64)
+        xmin, ymin = np.min(points, axis=0)
+        xmax, ymax = np.max(points, axis=0)
 
-    def _draw_animation_frame(self) -> None:
-        cycle = self._cycle
-        if cycle is None or self._poses is None:
+        def padded(low: float, high: float) -> tuple[float, float]:
+            span = float(high - low)
+            margin = 0.1 * span if span > 0.0 else 0.1 * max(abs(float(low)), 1.0)
+            return float(low - margin), float(high + margin)
+
+        x_limits = padded(float(xmin), float(xmax))
+        y_limits = padded(float(ymin), float(ymax))
+        return x_limits[0], x_limits[1], y_limits[0], y_limits[1]
+
+    @staticmethod
+    def _fixed_clearance_limits(
+        design, poses, target_points, geometry, mount
+    ) -> tuple[float, float, float, float]:
+        """Bound all hardware and path geometry across the valid cycle samples."""
+        def world(values) -> np.ndarray:
+            array = np.asarray(values, dtype=np.float64).reshape(-1, 2)
+            return local_to_world(array, mount) if mount is not None else array
+
+        chunks = [world(target_points)]
+        angles = np.asarray(poses["q"], dtype=np.float64).reshape(-1, 2)
+        valid = np.all(np.isfinite(angles), axis=1)
+        for name in ("E", "F", "P", "T"):
+            values = np.asarray(poses[name], dtype=np.float64).reshape(-1, 2)
+            if np.any(valid):
+                chunks.append(world(values[valid]))
+        motors = world(np.vstack((design.params.base_left, design.params.base_right)))
+        chunks.append(motors)
+        if geometry.bracket is not None:
+            cx, cy = geometry.bracket.center_xy_mm
+            sx, sy = geometry.bracket.size_xy_mm
+            chunks.append(world(np.array([
+                [cx - sx / 2.0, cy - sy / 2.0],
+                [cx + sx / 2.0, cy - sy / 2.0],
+                [cx + sx / 2.0, cy + sy / 2.0],
+                [cx - sx / 2.0, cy + sy / 2.0],
+            ])))
+        points = np.concatenate(chunks, axis=0)
+        points = points[np.all(np.isfinite(points), axis=1)]
+        if points.shape[0] == 0:
+            points = np.zeros((1, 2), dtype=np.float64)
+        xmin, ymin = np.min(points, axis=0)
+        xmax, ymax = np.max(points, axis=0)
+
+        link_specs = (
+            geometry.links.prox_l,
+            geometry.links.dist_l,
+            geometry.links.prox_r,
+            geometry.links.dist_r,
+            geometry.links.toe,
+        )
+        radius = max(float(spec.radius_mm) for spec in link_specs)
+        xmin -= radius
+        xmax += radius
+        ymin -= radius
+        ymax += radius
+        if geometry.motor_cans is not None:
+            for point, spec in zip(
+                motors,
+                (geometry.motor_cans.motor_a, geometry.motor_cans.motor_b),
+            ):
+                motor_radius = float(spec.radius_mm)
+                xmin = min(xmin, float(point[0]) - motor_radius)
+                xmax = max(xmax, float(point[0]) + motor_radius)
+                ymin = min(ymin, float(point[1]) - motor_radius)
+                ymax = max(ymax, float(point[1]) + motor_radius)
+
+        def padded(low: float, high: float) -> tuple[float, float]:
+            span = float(high - low)
+            margin = 0.1 * span if span > 0.0 else 0.1 * max(abs(float(low)), 1.0)
+            return float(low - margin), float(high + margin)
+
+        x_limits = padded(float(xmin), float(xmax))
+        y_limits = padded(float(ymin), float(ymax))
+        return x_limits[0], x_limits[1], y_limits[0], y_limits[1]
+
+    def _show_gait(self, cycle) -> None:
+        """Build the static gait scene once, then reuse its pose artists."""
+        if self._poses is None:
             return
         design = self.current_design()
         index = int(self._animation_index) % cycle.n_samples
@@ -1498,10 +1622,19 @@ class LegLabWidget(QWidget):
         figure.set_layout_engine(None)
         figure.subplots_adjust(right=0.76)
         axes = figure.add_subplot(111)
+        self._gait_axes = axes
         axes.set_aspect("equal", adjustable="box")
         axes.set_xlabel("Chassis x [mm]")
         axes.set_ylabel("Chassis y [mm]")
         axes.set_title(f"{design.name} · one chassis coordinate frame")
+        if self._gait_axis_limits is None:
+            self._gait_axis_limits = self._fixed_gait_limits(
+                design, self._poses, cycle.p_mm
+            )
+        xmin, xmax, ymin, ymax = self._gait_axis_limits
+        axes.set_xlim(xmin, xmax)
+        axes.set_ylim(ymin, ymax)
+        axes.set_autoscale_on(False)
         points = np.asarray(cycle.p_mm, dtype=np.float64).reshape(-1, 2)
         custom = self.path_source_combo.currentData() == "custom"
         if custom:
@@ -1527,13 +1660,123 @@ class LegLabWidget(QWidget):
                 low = float(np.min(stance_points[:, 0]))
                 high = float(np.max(stance_points[:, 0]))
                 axes.fill_between([low, high], [height - 3.0, height - 3.0], [height, height], color="tab:green", alpha=0.18, hatch="///", edgecolor="tab:green")
-        self._draw_pose(axes, design, self._poses, index, mount=None, capsules=False)
+        a, b = self._pose_points(design, self._poses, index, None)[:2]
+        axes.plot([a[0], b[0]], [a[1], b[1]], color="0.2", linewidth=4.0, label="Chassis A-B")
+        axes.plot([a[0], b[0]], [a[1], b[1]], "s", color="0.15", markersize=8, label="Motors A, B")
+        self._gait_pose_artists = self._create_pose_artists(
+            axes, design, self._poses, index, mount=None, capsules=False, geometry=None
+        )
         axes.grid(True, alpha=0.2)
         axes.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0), fontsize=8)
+        self._draw_animation_frame()
+
+    @staticmethod
+    def _pose_points(design, poses, index: int, mount) -> tuple[np.ndarray, ...]:
+        points = np.vstack((
+            np.asarray(design.params.base_left, dtype=np.float64),
+            np.asarray(design.params.base_right, dtype=np.float64),
+            np.asarray(poses["E"], dtype=np.float64)[index],
+            np.asarray(poses["F"], dtype=np.float64)[index],
+            np.asarray(poses["P"], dtype=np.float64)[index],
+            np.asarray(poses["T"], dtype=np.float64)[index],
+        ))
+        if mount is not None:
+            points = local_to_world(points, mount)
+        return tuple(points)
+
+    def _create_pose_artists(
+        self, axes, design, poses, index: int, mount, capsules: bool, geometry
+    ) -> dict[str, object]:
+        """Create only the artists that change as the leg moves."""
+        a, b, e, f, p, t = self._pose_points(design, poses, index, mount)
+        artists: dict[str, object] = {}
+        if capsules:
+            geometry = self.current_geometry() if geometry is None else geometry
+            for name, start, end, spec, color in (
+                ("prox_L", a, e, geometry.links.prox_l, "tab:blue"),
+                ("dist_L", e, p, geometry.links.dist_l, "tab:blue"),
+                ("prox_R", b, f, geometry.links.prox_r, "tab:orange"),
+                ("dist_R", f, p, geometry.links.dist_r, "tab:orange"),
+            ):
+                patch = _capsule(start, end, spec.radius_mm, facecolor=color, edgecolor=color, alpha=0.55)
+                axes.add_patch(patch)
+                artists[name] = patch
+            if design.params.toe_length_mm > 0.0:
+                patch = _capsule(p, t, geometry.links.toe.radius_mm, facecolor="tab:green", edgecolor="tab:green", alpha=0.65)
+                axes.add_patch(patch)
+                artists["toe"] = patch
+        else:
+            for name, start, end, color, width, style, label in (
+                ("prox_L", a, e, "tab:blue", 2.6, "-", "Left proximal"),
+                ("dist_L", e, p, "tab:blue", 2.2, "--", "Left distal"),
+                ("prox_R", b, f, "tab:orange", 2.6, "-", "Right proximal"),
+                ("dist_R", f, p, "tab:orange", 2.2, "--", "Right distal"),
+            ):
+                (artist,) = axes.plot(
+                    [start[0], end[0]], [start[1], end[1]], color=color,
+                    linewidth=width, linestyle=style, label=label,
+                )
+                artists[name] = artist
+            if design.params.toe_length_mm > 0.0:
+                (artist,) = axes.plot(
+                    [p[0], t[0]], [p[1], t[1]], color="tab:green",
+                    linewidth=3.0, label="Rigid toe",
+                )
+                artists["toe"] = artist
+        (artists["foot"],) = axes.plot(
+            [t[0]], [t[1]], "D", color="tab:red", markersize=7,
+            label="Foot / toe tip",
+        )
+        return artists
+
+    @staticmethod
+    def _update_pose_artists(
+        artists, design, poses, index: int, mount, capsules: bool, geometry
+    ) -> None:
+        """Move persistent link and foot artists without clearing their axes."""
+        a, b, e, f, p, t = LegLabWidget._pose_points(design, poses, index, mount)
+        if capsules:
+            for name, start, end, spec in (
+                ("prox_L", a, e, geometry.links.prox_l),
+                ("dist_L", e, p, geometry.links.dist_l),
+                ("prox_R", b, f, geometry.links.prox_r),
+                ("dist_R", f, p, geometry.links.dist_r),
+            ):
+                artists[name].set_xy(_capsule_points(start, end, spec.radius_mm))
+            if "toe" in artists:
+                artists["toe"].set_xy(
+                    _capsule_points(p, t, geometry.links.toe.radius_mm)
+                )
+        else:
+            for name, start, end in (
+                ("prox_L", a, e),
+                ("dist_L", e, p),
+                ("prox_R", b, f),
+                ("dist_R", f, p),
+            ):
+                artists[name].set_data([start[0], end[0]], [start[1], end[1]])
+            if "toe" in artists:
+                artists["toe"].set_data([p[0], t[0]], [p[1], t[1]])
+        artists["foot"].set_data([t[0]], [t[1]])
+
+    def _draw_animation_frame(self) -> None:
+        cycle = self._cycle
+        if cycle is None or self._poses is None:
+            return
+        if self._gait_axes is None:
+            self._show_gait(cycle)
+            return
+        design = self.current_design()
+        index = int(self._animation_index) % cycle.n_samples
+        self._update_pose_artists(
+            self._gait_pose_artists, design, self._poses, index,
+            mount=None, capsules=False, geometry=None,
+        )
         self.gait_canvas.draw_idle()
         self.animation_slider.blockSignals(True)
         self.animation_slider.setValue(index)
         self.animation_slider.blockSignals(False)
+        custom = self.path_source_combo.currentData() == "custom"
         phase = "CUSTOM" if custom else ("STANCE" if cycle.is_stance[index] else "SWING")
         self.phase_label.setText(phase)
         q = np.asarray(self._poses["q"], dtype=np.float64)[index]
@@ -1549,73 +1792,68 @@ class LegLabWidget(QWidget):
             f"Hip q1, q2: {math.degrees(q[0]):.2f}, {math.degrees(q[1]):.2f} deg   |   "
             f"Motor tau1, tau2: {torque_text}"
         )
+        self._update_torque_markers(index)
+        if self.clearance_sync_check.isChecked() and self._clearance_report is not None:
+            self._update_clearance_frame(index)
 
-    def _draw_pose(self, axes, design, poses, index: int, mount, capsules: bool) -> None:
-        params = design.params
-        a = np.asarray(params.base_left, dtype=np.float64)
-        b = np.asarray(params.base_right, dtype=np.float64)
-        e = np.asarray(poses["E"], dtype=np.float64)[index]
-        f = np.asarray(poses["F"], dtype=np.float64)[index]
-        p = np.asarray(poses["P"], dtype=np.float64)[index]
-        t = np.asarray(poses["T"], dtype=np.float64)[index]
-        points = np.vstack((a, b, e, f, p, t))
-        if mount is not None:
-            a, b, e, f, p, t = local_to_world(points, mount)
-        patch_map = {}
-        if capsules:
-            geometry = self.current_geometry()
-            for name, start, end, spec, color in (
-                ("prox_L", a, e, geometry.links.prox_l, "tab:blue"),
-                ("dist_L", e, p, geometry.links.dist_l, "tab:blue"),
-                ("prox_R", b, f, geometry.links.prox_r, "tab:orange"),
-                ("dist_R", f, p, geometry.links.dist_r, "tab:orange"),
-            ):
-                patch = _capsule(start, end, spec.radius_mm, facecolor=color, edgecolor=color, alpha=0.55)
-                axes.add_patch(patch)
-                patch_map[name] = patch
-            if params.toe_length_mm > 0.0:
-                patch = _capsule(p, t, geometry.links.toe.radius_mm, facecolor="tab:green", edgecolor="tab:green", alpha=0.65)
-                axes.add_patch(patch)
-                patch_map["toe"] = patch
-        else:
+    def _draw_pose(self, axes, design, poses, index: int, mount, capsules: bool) -> dict:
+        """Compatibility helper for callers that need a one-shot pose drawing."""
+        artists = self._create_pose_artists(
+            axes, design, poses, index, mount, capsules,
+            self.current_geometry() if capsules else None,
+        )
+        a, b = self._pose_points(design, poses, index, mount)[:2]
+        if not capsules:
             axes.plot([a[0], b[0]], [a[1], b[1]], color="0.2", linewidth=4.0, label="Chassis A-B")
-            axes.plot([a[0], e[0]], [a[1], e[1]], color="tab:blue", linewidth=2.6, label="Left proximal")
-            axes.plot([e[0], p[0]], [e[1], p[1]], color="tab:blue", linewidth=2.2, linestyle="--", label="Left distal")
-            axes.plot([b[0], f[0]], [b[1], f[1]], color="tab:orange", linewidth=2.6, label="Right proximal")
-            axes.plot([f[0], p[0]], [f[1], p[1]], color="tab:orange", linewidth=2.2, linestyle="--", label="Right distal")
-            if params.toe_length_mm > 0.0:
-                axes.plot([p[0], t[0]], [p[1], t[1]], color="tab:green", linewidth=3.0, label="Rigid toe")
         axes.plot([a[0], b[0]], [a[1], b[1]], "s", color="0.15", markersize=8, label="Motors A, B")
-        axes.plot([t[0]], [t[1]], "D", color="tab:red", markersize=7, label="Foot / toe tip")
-        return patch_map
+        return {name: artist for name, artist in artists.items() if name != "foot"}
 
     # -- clearance card -----------------------------------------------------
 
+    def _on_clearance_sync_toggled(self, _checked: bool) -> None:
+        if self._clearance_report is not None and self._cycle is not None:
+            self._show_clearance(self._clearance_report, self._cycle)
+
     def _show_clearance(self, report, cycle) -> None:
+        """Build static hardware scenes and persistent left-pose artists."""
         figure = self.clearance_figure
         figure.clear()
         axes, zoom_axes = figure.subplots(
             1, 2, gridspec_kw={"width_ratios": [1.15, 1.0]}
         )
+        self._clearance_left_axes = axes
         axes.set_aspect("equal", adjustable="box")
         axes.set_xlabel("x [mm]")
         axes.set_ylabel("y [mm]")
-        axes.set_title("Full Leg Hardware View")
         design = self.current_design()
-        index = getattr(report, "worst_sample_index", None)
-        index = 0 if index is None else int(index)
+        worst_index = getattr(report, "worst_sample_index", None)
+        worst_index = 0 if worst_index is None else int(worst_index)
+        synchronized = self.clearance_sync_check.isChecked()
+        index = int(self._animation_index) % cycle.n_samples if synchronized else worst_index
+        axes.set_title(
+            "Full Leg Hardware View · Live Pose"
+            if synchronized
+            else "Full Leg Hardware View · Worst-Case Pose"
+        )
         if self._poses is None:
             self._poses = extended_ik(design.params, cycle.p_mm, design.eval_config.mode)
         mount = cycle.mount
         geometry = self.current_geometry()
+        self._clearance_axis_limits = self._fixed_clearance_limits(
+            design, self._poses, cycle.p_mm, geometry, mount
+        )
+        xmin, xmax, ymin, ymax = self._clearance_axis_limits
+        axes.set_xlim(xmin, xmax)
+        axes.set_ylim(ymin, ymax)
+        axes.set_autoscale_on(False)
         points = np.asarray(cycle.p_mm, dtype=np.float64).reshape(-1, 2)
         if mount is not None:
             points = local_to_world(points, mount)
         closed = np.vstack((points, points[0]))
         closest_pair = getattr(report, "closest_pair", None) or ()
 
-        def draw_hardware(target) -> None:
-            hardware_patches = {}
+        def draw_hardware(target, pose_index: int, highlight: bool = True) -> dict[str, object]:
+            hardware_patches: dict[str, object] = {}
             if geometry.bracket is not None:
                 cx, cy = geometry.bracket.center_xy_mm
                 sx, sy = geometry.bracket.size_xy_mm
@@ -1630,29 +1868,39 @@ class LegLabWidget(QWidget):
                 bracket_patch = Polygon(corners, closed=True, facecolor="0.75", edgecolor="0.35", alpha=0.45, label="Chassis bracket")
                 target.add_patch(bracket_patch)
                 hardware_patches["chassis_bracket"] = bracket_patch
+            motors = np.vstack((design.params.base_left, design.params.base_right))
+            if mount is not None:
+                motors = local_to_world(motors, mount)
             if geometry.motor_cans is not None:
-                motors = np.vstack((design.params.base_left, design.params.base_right))
-                if mount is not None:
-                    motors = local_to_world(motors, mount)
                 for point, spec, name, key in zip(motors, (geometry.motor_cans.motor_a, geometry.motor_cans.motor_b), ("Motor A", "Motor B"), ("motor_A", "motor_B")):
                     patch = Circle(point, spec.radius_mm, facecolor="0.35", edgecolor="0.1", alpha=0.45, label=name)
                     target.add_patch(patch)
                     hardware_patches[key] = patch
             target.plot(closed[:, 0], closed[:, 1], color="0.75", linewidth=1.0, label="Cycle")
-            hardware_patches.update(
-                self._draw_pose(target, design, self._poses, min(index, cycle.n_samples - 1), mount=mount, capsules=True)
+            target.plot(motors[:, 0], motors[:, 1], "s", color="0.15", markersize=8, label="Motors A, B")
+            pose_artists = self._create_pose_artists(
+                target, design, self._poses, min(pose_index, cycle.n_samples - 1),
+                mount=mount, capsules=True, geometry=geometry,
             )
-            for part_name in closest_pair:
-                patch = hardware_patches.get(part_name)
-                if patch is not None:
-                    patch.set_edgecolor("tab:red")
-                    patch.set_linewidth(2.5)
+            hardware_patches.update(pose_artists)
+            if highlight:
+                for part_name in closest_pair:
+                    patch = hardware_patches.get(part_name)
+                    if patch is not None:
+                        patch.set_edgecolor("tab:red")
+                        patch.set_linewidth(2.5)
             target.grid(True, alpha=0.2)
+            return pose_artists
 
-        draw_hardware(axes)
-        axes.autoscale_view()
-        self.witness_artists = draw_clearance_witnesses(
-            axes, report, mount=mount, label="Closest-pair witness"
+        self._clearance_left_pose_artists = draw_hardware(
+            axes, index, highlight=not synchronized
+        )
+        self.witness_artists = (
+            []
+            if synchronized
+            else draw_clearance_witnesses(
+                axes, report, mount=mount, label="Closest-pair witness"
+            )
         )
         minimum = float(getattr(report, "min_clearance_mm", float("nan")))
         witnesses = getattr(report, "witness_points_mm", None)
@@ -1670,8 +1918,8 @@ class LegLabWidget(QWidget):
             zoom_axes.set_aspect("equal", adjustable="box")
             zoom_axes.set_xlabel("x [mm]")
             zoom_axes.set_ylabel("y [mm]")
-            zoom_axes.set_title("Zoomed Witness Close-Up")
-            draw_hardware(zoom_axes)
+            zoom_axes.set_title("Worst-Case Witness Close-Up")
+            draw_hardware(zoom_axes, worst_index)
             draw_clearance_witnesses(
                 zoom_axes, report, mount=mount, label="Closest-pair witness"
             )
@@ -1686,14 +1934,35 @@ class LegLabWidget(QWidget):
             zoom_axes.set_ylim(middle[1] - half_span, middle[1] + half_span)
             pair_text = " / ".join(closest_pair) if closest_pair else "Closest hardware pair"
             gap_text = f"Gap {minimum:.2f} mm" if math.isfinite(minimum) else "Gap n/a"
+            x_fraction = 0.5
+            y_fraction = 0.5
+            if half_span > 0.0:
+                x_fraction = float((middle[0] - (middle[0] - half_span)) / (2.0 * half_span))
+                y_fraction = float((middle[1] - (middle[1] - half_span)) / (2.0 * half_span))
+            corners = ((0.04, 0.96), (0.96, 0.96), (0.04, 0.04), (0.96, 0.04))
+            corner = max(
+                corners,
+                key=lambda point: (
+                    (point[0] - x_fraction) ** 2 + (point[1] - y_fraction) ** 2
+                ),
+            )
             zoom_axes.annotate(
                 f"{pair_text}\n{gap_text}",
                 xy=middle,
-                xytext=(10, 14),
-                textcoords="offset points",
-                color="tab:red",
+                xytext=corner,
+                textcoords="axes fraction",
+                ha="left" if corner[0] < 0.5 else "right",
+                va="top" if corner[1] > 0.5 else "bottom",
+                color="#dc2626",
                 fontweight="bold",
-                arrowprops={"arrowstyle": "->", "color": "tab:red"},
+                bbox={
+                    "boxstyle": "round,pad=0.35",
+                    "facecolor": "white",
+                    "edgecolor": "#dc2626",
+                    "alpha": 0.95,
+                },
+                arrowprops={"arrowstyle": "->", "color": "#dc2626", "linewidth": 0.8},
+                zorder=10,
             )
         self.clearance_canvas.draw_idle()
         closest = getattr(report, "closest_pair", None)
@@ -1715,6 +1984,27 @@ class LegLabWidget(QWidget):
             if passed
             else "FAIL: At least one hardware pair or hinge violates the configured rules. Inspect the red witness and findings before using this design."
         )
+
+    def _update_clearance_frame(self, index: int) -> None:
+        """Move only the synchronized left pose, leaving axes and close-up fixed."""
+        cycle = self._cycle
+        if (
+            cycle is None
+            or self._poses is None
+            or self._clearance_left_axes is None
+            or not self._clearance_left_pose_artists
+        ):
+            return
+        self._update_pose_artists(
+            self._clearance_left_pose_artists,
+            self.current_design(),
+            self._poses,
+            index,
+            mount=cycle.mount,
+            capsules=True,
+            geometry=self.current_geometry(),
+        )
+        self.clearance_canvas.draw_idle()
 
     # -- actuator card ------------------------------------------------------
 
@@ -1763,8 +2053,19 @@ class LegLabWidget(QWidget):
             y_padding = 0.25 * max(float(y_max - y_min), 1.0)
             axes.set_xlim(max(0.0, float(x_min) - x_padding), float(x_max) + x_padding)
             axes.set_ylim(max(0.0, float(y_min) - y_padding), float(y_max) + y_padding)
+        (self.torque_left_marker,) = axes.plot(
+            [], [], "o", color="tab:blue", markeredgecolor="white",
+            markeredgewidth=1.2, markersize=9, linestyle="none",
+            label="Left current sample", zorder=6,
+        )
+        (self.torque_right_marker,) = axes.plot(
+            [], [], "o", color="tab:orange", markeredgecolor="white",
+            markeredgewidth=1.2, markersize=9, linestyle="none",
+            label="Right current sample", zorder=6,
+        )
         axes.grid(True, alpha=0.22)
         axes.legend(loc="best", fontsize=8)
+        self._update_torque_markers(int(self._animation_index))
         self.torque_canvas.draw_idle()
         self._update_utilization_bars(report)
         if cases:
@@ -1776,6 +2077,30 @@ class LegLabWidget(QWidget):
             )
         else:
             self.torque_summary_label.setText(f"Peak |tau|: n/a\nPeak |q_dot|: n/a\nVerdict: {report.verdict}")
+
+    def _update_torque_markers(self, index: int) -> None:
+        """Move the persistent operating-point artists to one cycle sample."""
+        left = self.torque_left_marker
+        right = self.torque_right_marker
+        if left is None or right is None:
+            return
+        report = self._actuator_report
+        cases = getattr(report, "case_reports", ()) or () if report is not None else ()
+        if not cases:
+            left.set_data([], [])
+            right.set_data([], [])
+            self.torque_canvas.draw_idle()
+            return
+        speed = np.abs(np.asarray(report.kinematics.q_dot_rad_s, dtype=np.float64))
+        torque = np.abs(np.asarray(cases[0].torque_nm, dtype=np.float64))
+        for joint, marker in ((0, left), (1, right)):
+            if 0 <= index < speed.shape[0] and 0 <= index < torque.shape[0]:
+                point = np.array([speed[index, joint], torque[index, joint]])
+                if np.all(np.isfinite(point)):
+                    marker.set_data([float(point[0])], [float(point[1])])
+                    continue
+            marker.set_data([], [])
+        self.torque_canvas.draw_idle()
 
     def _update_utilization_bars(self, report) -> None:
         cases = getattr(report, "case_reports", ()) or ()

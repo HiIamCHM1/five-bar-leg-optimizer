@@ -1820,10 +1820,17 @@ class MainWindow(QMainWindow):
         self.leg_lab.current_candidate_requested.connect(
             self._import_current_candidate
         )
+        self.leg_lab.gait_to_optimizer_requested.connect(
+            self._on_lab_gait_to_optimizer
+        )
+        self.leg_lab.optimizer_path_requested.connect(
+            self._provide_optimizer_path_to_lab
+        )
 
         self.workspace_tabs = QTabWidget()
         self.workspace_tabs.addTab(self.splitter, "Optimizer")
         self.workspace_tabs.addTab(self.leg_lab, "Robotic Leg Lab")
+        self.workspace_tabs.currentChanged.connect(self._on_workspace_changed)
 
         outer.addWidget(self.workspace_tabs)
         self.setCentralWidget(central)
@@ -2198,17 +2205,60 @@ class MainWindow(QMainWindow):
             mount = self.current_mount()
         try:
             design = CandidateDesign(
-                name="Optimizer candidate",
+                name="Optimizer (Auto-Synced)",
                 params=self.current_extended_params(),
                 eval_config=self.current_config(),
                 mount=mount,
                 box=box,
-                source="optimizer workspace",
+                source="optimizer auto-synced",
             )
         except ValueError as exc:
             self.status_label.setText(f"The candidate was refused: {exc}")
             return
         self.leg_lab.import_candidate(design)
+
+    def _on_workspace_changed(self, index: int) -> None:
+        """Auto-sync the current Optimizer design when the Lab is opened."""
+        if int(index) == 1:
+            self._import_current_candidate()
+
+    def _on_lab_gait_to_optimizer(self, path: TaskPath) -> None:
+        """Load a Lab walking cycle into Path A and show the Optimizer."""
+        local = np.asarray(path.points, dtype=np.float64).reshape(-1, 2)
+        self._path = TaskPath(
+            points=local,
+            name="Leg Lab walking gait",
+            closed=True,
+        )
+        self._target_path = "A"
+        self.target_path_combo.blockSignals(True)
+        self.target_path_combo.setCurrentIndex(
+            max(0, self.target_path_combo.findData("A"))
+        )
+        self.target_path_combo.blockSignals(False)
+        if self.packaging_check.isChecked():
+            placed = local_to_world(local, self.current_mount())
+            self._raw_path_points = [
+                (float(x), float(y)) for x, y in placed
+            ]
+        else:
+            self._raw_path_points = []
+        self.closed_check.setChecked(True)
+        self._sync_path_controls()
+        self._refresh_drawn_path()
+        self._after_packaging_change()
+        self._request_live_update()
+        self.workspace_tabs.setCurrentIndex(0)
+
+    def _provide_optimizer_path_to_lab(self) -> None:
+        """Return Path A to the Lab in chassis coordinates."""
+        path = self._path_for("A")
+        points = np.asarray(path.points, dtype=np.float64).reshape(-1, 2)
+        if self.packaging_check.isChecked():
+            points = world_to_local(points, self.current_mount())
+        self.leg_lab.set_optimizer_path(
+            TaskPath(points=points, name=path.name, closed=True)
+        )
 
     def _dimension_rows(self, report: Any) -> list[tuple[str, str, str]]:
         """The rows of the stationary dimension and robustness card.
@@ -2558,6 +2608,7 @@ class MainWindow(QMainWindow):
             The close event.
         """
         self.animation_timer.stop()
+        self.leg_lab.animation_timer.stop()
         self._live_timer.stop()
         self.leg_lab.stop_comparison()
         thread = self._thread
@@ -3584,6 +3635,7 @@ class MainWindow(QMainWindow):
                 config = EvalConfig()
             self._refresh_plots(result.report, params, config)
         self._set_optimize_status(result)
+        self._import_current_candidate()
 
     def _on_packaged_optimize_finished(self, result: PackagedOptimizationResult) -> None:
         """Take the result of a packaging-aware search.
@@ -3618,6 +3670,7 @@ class MainWindow(QMainWindow):
                 config = EvalConfig()
             self._refresh_plots(result.report.report, params, config)
         self._set_optimize_status(result)
+        self._import_current_candidate()
 
     def _on_extended_optimize_finished(self, result: Any) -> None:
         """Take the result of an advanced search.
@@ -3628,6 +3681,9 @@ class MainWindow(QMainWindow):
             The finished result.
         """
         params = result.params
+        if self.packaging_check.isChecked() and result.mount is not None:
+            self.motor_b_x_spin.setValue(float(result.mount.motor_b[0]))
+            self.motor_b_y_spin.setValue(float(result.mount.motor_b[1]))
         self.a_spin.setValue(params.a_l)
         self.b_spin.setValue(params.b_l)
         self.a_l_spin.setValue(params.a_l)
@@ -3650,6 +3706,7 @@ class MainWindow(QMainWindow):
             config = EvalConfig()
         self._refresh_plots(result.report.report_a, params, config)
         self._set_optimize_status(result)
+        self._import_current_candidate()
 
     def _on_tolerance_clicked(self) -> None:
         """Check the current design against the fabrication tolerance."""

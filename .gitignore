@@ -46,6 +46,15 @@ ehthumbs.db
 # Local scratch and export artifacts
 scratch_*.py
 *.tmp
+.assemble.py
+.frag_*.md
+.gen_*.py
+.style_guide_overview.md
+.verify_doc.py
+.pytest_tmp_*/
+artifacts/
+*-design.json
+*-motion.csv
 
 # Local sandbox diagnostic artifacts
 acl-recovery-*/

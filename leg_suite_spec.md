@@ -34,7 +34,7 @@ The following observations come from `extended.py`. They are design constraints,
 11. **Pinned exclusions need hardware rules.** Excluding a knee's two links must not exclude a bolt at that knee from unrelated links. Conversely, checking a bolt against its own shaft interface would create a permanent false collision.
 12. **A frozen dataclass does not freeze NumPy arrays.** New array contracts copy inputs and set `write=False`. Reports use tuples instead of mutable dictionaries.
 13. **Invalid samples cannot be skipped.** One unreachable, ambiguous, residual-exceeding, or singular sample prevents actuator and clearance verification. NaN output is not a safe clearance or a zero load.
-14. **The ground-guard reference differs between task text and code.** Existing code uses `min(P_y, T_y)`, while `task6.md` names `T` with a separate `P` constraint. V4 does not alter that behavior. Comparator reports identify the existing evaluator as the source of any `ground` failure rather than reinterpreting it.
+14. **The ground-guard reference follows the existing code.** Existing code uses `min(P_y, T_y)`. V4 does not alter that behavior. Comparator reports identify the existing evaluator as the source of any `ground` failure rather than reinterpreting it.
 15. **The extended evaluator drops FK degeneracies during root selection.** `fk_degenerate[index] = degenerate[sample_valid]` writes only false entries because `sample_valid` already excludes them. V4 therefore checks every exact cycle sample directly and never infers a valid cycle from the extended report alone.
 
 ## 3. Caller view and module shape
