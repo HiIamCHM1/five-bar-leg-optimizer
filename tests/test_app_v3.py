@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 from five_bar.app import LIVE_UPDATE_INTERVAL_MS, MainWindow  # noqa: E402
 from five_bar.extended import (  # noqa: E402
     ExtendedLinkParams,
+    ExtendedOptimizationResult,
     evaluate_extended_design,
 )
 from five_bar.packaging import (  # noqa: E402
@@ -1008,3 +1009,280 @@ def test_package_has_no_undefined_names() -> None:
         walk(table, top, source.name, problems)
 
     assert not problems, problems
+
+
+# --------------------------------------------------------------------------
+# Three-goal optimization and synchronized comparison overlays
+# --------------------------------------------------------------------------
+
+
+def _run_fake_three_goals(window, monkeypatch) -> tuple[list[str], list[str]]:
+    """Run the real worker/panel flow with deterministic, cheap searches."""
+    window.toe_length_spin.setValue(12.0)  # activate the extended engine
+    window.objective_combo.setCurrentIndex(1)
+    calls: list[str] = []
+
+    def fake_optimize(path, config, **kwargs):
+        goal = str(kwargs["objective_mode"])
+        calls.append(goal)
+        base = window.current_extended_params()
+        offset = {"size": 0.0, "balanced": 5.0, "robust": 10.0}[goal]
+        params = ExtendedLinkParams(
+            d=base.d,
+            a_l=base.a_l + offset,
+            b_l=base.b_l + offset,
+            a_r=base.a_r + offset,
+            b_r=base.b_r + offset,
+            toe_length_mm=base.toe_length_mm,
+            toe_angle_deg=base.toe_angle_deg,
+        )
+        report = evaluate_extended_design(
+            params,
+            path,
+            config,
+            secondary_path=kwargs.get("secondary_path"),
+            box=kwargs.get("box"),
+            mount=kwargs.get("mount"),
+            ground_guard_enabled=kwargs.get("ground_guard_enabled", False),
+            ground_clearance_mm=kwargs.get("ground_clearance_mm", 0.0),
+            allow_slide_b=kwargs.get("allow_slide_b", False),
+        )
+        return ExtendedOptimizationResult(
+            success=bool(report.feasible),
+            found_feasible=bool(report.feasible),
+            verified_feasible=bool(report.feasible),
+            x=params.as_array(),
+            params=params,
+            objective=float(report.objective),
+            report=report,
+            verified_report=report,
+            objective_mode=goal,
+            n_evaluations=1,
+            runtime_s=0.001,
+            seeds=np.array([0], dtype=np.int64),
+            seed_best_x=params.as_array().reshape(1, 5),
+            seed_best_objective=np.array([float(report.objective)]),
+            seed_feasible=np.array([bool(report.feasible)]),
+            mount=kwargs.get("mount"),
+        )
+
+    monkeypatch.setattr("five_bar.app.optimize_extended_design", fake_optimize)
+    worker = window.build_optimize_worker(all_three_goals=True)
+    progress: list[str] = []
+    errors: list[str] = []
+    worker.progress.connect(progress.append)
+    worker.failed.connect(errors.append)
+    worker.finished.connect(window._on_optimize_finished)
+    worker.run()
+    assert not errors, errors
+    return calls, progress
+
+
+@pytest.mark.gui
+def test_gui_three_goal_storage_and_active_detail_switch(window, monkeypatch) -> None:
+    """One worker stores size/balanced/robust and detail switching is free."""
+    calls, progress = _run_fake_three_goals(window, monkeypatch)
+
+    assert calls == ["size", "balanced", "robust"]
+    assert progress == [
+        "Optimizing 1/3: Minimize Size...",
+        "Optimizing 2/3: Balanced...",
+        "Optimizing 3/3: Maximize Robustness...",
+    ]
+    assert list(window._goal_results) == ["size", "balanced", "robust"]
+    assert window.objective_combo.currentData() == "balanced"
+    assert window.active_goal_combo.currentData() == "balanced"
+    assert window._analysis_params is window._goal_results["balanced"].params
+    assert window._checked_goals() == ("balanced",)
+    assert window.goal_size_check.isEnabled() is True
+    assert "mm" in window.goal_size_check.text()
+    assert "μ=" in window.goal_size_check.text()
+
+    call_count = len(calls)
+    robust_index = window.active_goal_combo.findData("robust")
+    window.active_goal_combo.setCurrentIndex(robust_index)
+    assert len(calls) == call_count, "switching details ran another optimization"
+    assert window.objective_combo.currentData() == "robust"
+    assert window._analysis_params is window._goal_results["robust"].params
+    assert window._extended_report is window._goal_results["robust"].report
+    assert window.current_extended_params().a_l == pytest.approx(
+        window._goal_results["robust"].params.a_l
+    )
+
+
+@pytest.mark.gui
+def test_gui_goal_overlay_checkboxes_draw_one_two_three_and_guard_last(
+    window, monkeypatch
+) -> None:
+    """Overlay artists persist, keep goal colours, and share one path phase."""
+    _run_fake_three_goals(window, monkeypatch)
+    view = window.animation_view
+    window.advance_animation(0.04)
+
+    assert window._checked_goals() == ("balanced",)
+    balanced = view._overlay_artists["balanced"]
+    assert balanced["left_proximal"].get_visible() is True
+    assert len(balanced["left_proximal"].get_xydata()) == 2
+    assert balanced["left_proximal"].get_color() != balanced["right_proximal"].get_color()
+    assert len(view.left_proximal_line.get_xydata()) == 0
+    identities = {
+        goal: view._overlay_artists[goal]["left_proximal"]
+        for goal in ("size", "balanced", "robust")
+    }
+
+    window.goal_size_check.setChecked(True)
+    window.advance_animation(0.04)
+    assert window._checked_goals() == ("size", "balanced")
+    assert view._overlay_artists["size"]["left_proximal"].get_color() == "#0284c7"
+    assert view._overlay_artists["balanced"]["left_proximal"].get_color() == "#7c3aed"
+    assert len(view._overlay_artists["robust"]["left_proximal"].get_xydata()) == 0
+
+    window.goal_robust_check.setChecked(True)
+    window.advance_animation(0.04)
+    assert window._checked_goals() == ("size", "balanced", "robust")
+    colors = {"size": "#0284c7", "balanced": "#7c3aed", "robust": "#059669"}
+    # Compare a target sample for which every design has a valid FK pose;
+    # invalid samples deliberately use each design's nearest-valid fallback.
+    common = next(
+        index
+        for index in range(len(window._frames))
+        if all(window._goal_animation[goal][1][index].valid for goal in colors)
+    )
+    fraction = common / float(len(window._frames))
+    view.update(
+        window._analysis_params, window._frames[common], trace=False, fraction=fraction
+    )
+    feet = []
+    for goal, color in colors.items():
+        artist = view._overlay_artists[goal]["left_proximal"]
+        assert artist is identities[goal]
+        assert artist.get_color() == color
+        assert artist.get_alpha() == pytest.approx(0.80)
+        assert len(artist.get_xydata()) == 2
+        # The tracked target is the toe tip in this extended-engine fixture.
+        feet.append(np.asarray(view._overlay_artists[goal]["toe"].get_xydata())[1])
+    assert feet[0] == pytest.approx(feet[1], abs=1e-6)
+    assert feet[1] == pytest.approx(feet[2], abs=1e-6)
+    legend = [text.get_text() for text in view.axes.get_legend().get_texts()]
+    for label in ("Minimize Size", "Balanced", "Maximize Robustness"):
+        assert label in legend
+
+    for check in window.goal_checkboxes.values():
+        check.setChecked(False)
+    window.advance_animation(0.04)
+    assert window._checked_goals() == ("robust",)
+    assert window.goal_robust_check.isChecked() is True
+    assert len(view.target_line.get_xydata()) > 1
+    assert len(view.left_proximal_line.get_xydata()) == 0
+    assert np.asarray(view.motor_markers.get_xydata()).shape == (2, 2)
+    assert view._overlay_artists["robust"]["left_proximal"].get_visible() is True
+    for goal in ("size", "balanced"):
+        artists = view._overlay_artists[goal]
+        assert artists["left_proximal"].get_visible() is False
+        assert len(artists["left_proximal"].get_xydata()) == 0
+
+
+@pytest.mark.gui
+def test_gui_unchecking_goals_clears_artists_and_legend_immediately(
+    window, monkeypatch
+) -> None:
+    """The exact 3 -> 2 -> 1 sequence leaves no ghost artists or labels."""
+    _run_fake_three_goals(window, monkeypatch)
+    view = window.animation_view
+    window.animation_timer.stop()
+    window.goal_size_check.setChecked(True)
+    window.goal_robust_check.setChecked(True)
+
+    def legend_labels() -> list[str]:
+        legend = view.axes.get_legend()
+        assert legend is not None
+        return [text.get_text() for text in legend.get_texts()]
+
+    for artists in view._overlay_artists.values():
+        assert all(artist.get_visible() is True for artist in artists.values())
+    labels = legend_labels()
+    for label in ("Minimize Size", "Balanced", "Maximize Robustness"):
+        assert label in labels
+    assert "Motors A, B" in labels
+    assert "Target path A" in labels
+
+    window.goal_robust_check.setChecked(False)
+    assert all(
+        artist.get_visible() is False
+        for artist in view._overlay_artists["robust"].values()
+    )
+    assert all(
+        len(artist.get_xydata()) == 0
+        for artist in view._overlay_artists["robust"].values()
+    )
+    for goal in ("size", "balanced"):
+        assert all(
+            artist.get_visible() is True
+            for artist in view._overlay_artists[goal].values()
+        )
+    labels = legend_labels()
+    assert "Maximize Robustness" not in labels
+    assert "Minimize Size" in labels
+    assert "Balanced" in labels
+
+    window.goal_balanced_check.setChecked(False)
+    assert all(
+        artist.get_visible() is True
+        for artist in view._overlay_artists["size"].values()
+    )
+    for goal in ("balanced", "robust"):
+        assert all(
+            artist.get_visible() is False
+            for artist in view._overlay_artists[goal].values()
+        )
+    labels = legend_labels()
+    assert "Minimize Size" in labels
+    assert "Balanced" not in labels
+    assert "Maximize Robustness" not in labels
+    assert "Motors A, B" in labels
+    assert "Target path A" in labels
+
+
+@pytest.mark.gui
+def test_gui_goal_metric_text_is_complete_and_fits_panel(
+    qt_app, window, monkeypatch
+) -> None:
+    """The robustness margin is fully visible in the widened side panel."""
+    _run_fake_three_goals(window, monkeypatch)
+    window.show()
+    qt_app.processEvents()
+
+    panel = window.goal_comparison_group
+    check = window.goal_robust_check
+    expected = f"μ={window._goal_results['robust'].report.worst_margin:.2f}"
+    assert expected in check.text()
+    assert "\n" in check.text()
+    assert panel.minimumWidth() >= 295
+
+    metric_line = next(line.strip() for line in check.text().splitlines() if "μ=" in line)
+    text_width = check.fontMetrics().horizontalAdvance(metric_line)
+    assert text_width + 32 <= check.width(), (
+        f"metric needs {text_width + 32}px but checkbox is {check.width()}px"
+    )
+    assert check.width() >= check.sizeHint().width()
+
+
+@pytest.mark.gui
+def test_gui_send_all_three_goals_upserts_leg_lab(window, monkeypatch) -> None:
+    """The Lab receives one upserted candidate per optimized goal."""
+    _run_fake_three_goals(window, monkeypatch)
+    expected = {"Opt: Minimize Size", "Opt: Balanced", "Opt: Max Robustness"}
+
+    window.send_all_goals_button.click()
+    assert window.workspace_tabs.currentIndex() == 1
+    names = {candidate.name for candidate in window.leg_lab.candidates}
+    assert expected <= names
+    count = len(window.leg_lab.candidates)
+
+    window.send_all_goals_button.click()
+    assert len(window.leg_lab.candidates) == count
+
+    window.motor_a_x_spin.setValue(window.motor_a_x_spin.value() + 1.0)
+    assert window._goal_results == {}
+    assert window.send_all_goals_button.isEnabled() is False
+    assert window.goal_size_check.isEnabled() is False

@@ -1,8 +1,8 @@
 # Five Bar production software MOC
 
-Verified against production source on 2026-11-22. This is a static source map; the GUI was not executed and numerical findings were not runtime-reproduced.
+Verified against production source on 2026-11-23. This is a static source map; the headless GUI regression suite was run under Qt's offscreen platform.
 
-For the conceptual guide and worked equations, read [How It Works v4.1](<HOW_IT_WORKS.md_—_Five-Bar_Robotic_Leg_Optimizer_&_Lab_(v4.1).docx>).
+For the current GUI workflows, read [HOW_IT_WORKS.md](HOW_IT_WORKS.md). For the original conceptual guide and worked equations, read [How It Works v4.1](<HOW_IT_WORKS.md_—_Five-Bar_Robotic_Leg_Optimizer_&_Lab_(v4.1).docx>).
 
 ## How to use this map
 
@@ -51,7 +51,7 @@ Only optimization and Leg Lab comparison use background workers. Ordinary analys
 
 ### Commands and entry point
 
-[pyproject.toml](pyproject.toml#L23-L27) registers `five-bar = "five_bar.__main__:main"`. Both entry forms reach [`app.main()`](src/five_bar/app.py#L4947-L5017):
+[pyproject.toml](pyproject.toml#L23-L27) registers `five-bar = "five_bar.__main__:main"`. Both entry forms reach [`app.main()`](src/five_bar/app.py#L5665-L5738):
 
 ```text
 five-bar
@@ -111,11 +111,11 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 
 ### Startup and engine selection
 
-1. [`__main__.main()`](src/five_bar/__main__.py#L15-L34) imports `five_bar.app.main`, which creates or reuses `QApplication` and shows [`MainWindow`](src/five_bar/app.py#L1074-L1151).
+1. [`__main__.main()`](src/five_bar/__main__.py#L15-L34) imports `five_bar.app.main`, which creates or reuses `QApplication` and shows [`MainWindow`](src/five_bar/app.py#L1110-L1187).
 2. Startup constructs panels, workspaces, figures, and animation state but does not evaluate a design.
-3. [`analyze()`](src/five_bar/app.py#L2248-L2336) selects extended, packaged, then plain evaluation.
+3. [`analyze()`](src/five_bar/app.py#L2386-L2474) selects extended, packaged, then plain evaluation.
 4. Extended mode is activated by asymmetric links, positive toe length, ground guard, or path B. Otherwise packaging uses the active box/mount path; plain analysis calls `evaluate_design()`.
-5. [`OptimizeWorker.run()`](src/five_bar/app.py#L873-L919) uses the same extended, packaged, plain precedence. GUI optimization seeds are `0..N-1`.
+5. [`OptimizeWorker.run()`](src/five_bar/app.py#L898-L969) uses the same extended, packaged, plain precedence. GUI optimization seeds are `0..N-1`. Extended GUI runs emit one progress message before each of the three sequential goal searches.
 
 ### Plain evaluation and optimization
 
@@ -139,25 +139,25 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 1. [`extended_ik()` and `extended_fk()`](src/five_bar/extended.py#L311-L510) model unequal links and an optional toe. Zero toe reduces the tracked tip to the core foot point.
 2. [`evaluate_extended_design()`](src/five_bar/extended.py#L1429-L1566) is a separate evaluator, not a wrapper around `evaluate_design()`. It adds envelope and ground policies and supports mounted paths.
 3. Dual evaluation combines violations and reasons, then computes one aggregate penalty. GUI plots, animation, and CSV use primary `report_a`.
-4. [`optimize_extended_design()`](src/five_bar/extended.py#L1795-L2127) supports `size`, `balanced`, and `robust` objectives. Packaged `allow_slide_b=True` adds `d` to the search, rebuilds B along the original A-to-B ray, and returns the winning placement as `ExtendedOptimizationResult.mount`; the GUI writes its Motor B coordinates back to the spinboxes. The GUI objective-mode setting does not affect plain or packaged optimization.
+4. [`optimize_extended_design()`](src/five_bar/extended.py#L1795-L2127) supports `size`, `balanced`, and `robust` objectives. Packaged `allow_slide_b=True` adds `d` to the search, rebuilds B along the original A-to-B ray, and returns the winning placement as `ExtendedOptimizationResult.mount`; the GUI writes its Motor B coordinates back to the spinboxes. The GUI Optimize button requests all three goals sequentially from [`OptimizeWorker.run()`](src/five_bar/app.py#L898-L969), stores the dictionary through [`MainWindow._on_all_goals_finished()`](src/five_bar/app.py#L3860-L3883), and activates the sidebar-selected goal. Direct `build_optimize_worker()` calls default to one goal; plain and packaged GUI optimization remain single-result.
 5. [`check_tolerance_robustness()`](src/five_bar/extended.py#L1574-L1719) perturbs only the four moving-link lengths. Symmetric designs produce four coupled corners; asymmetric designs produce sixteen independent corners.
 6. Tolerance corners use ordinary density and all configured paths and packaging policies. Post-optimization tolerance results do not change optimization `success`.
 
 ### Leg Lab gait, actuator, clearance, and comparison
 
-- Candidates use [`CandidateDesign`](src/five_bar/leg_types.py#L737-L754). Box and mount must occur together, and `params.d` must match mount spacing. [`MainWindow._import_current_candidate()`](src/five_bar/app.py#L2188-L2218) upserts `Optimizer (Auto-Synced)` after optimization and on entry to the Lab.
+- Candidates use [`CandidateDesign`](src/five_bar/leg_types.py#L737-L754). Box and mount must occur together, and `params.d` must match mount spacing. [`MainWindow._import_current_candidate()`](src/five_bar/app.py#L2275-L2305) upserts `Optimizer (Auto-Synced)` after optimization and on entry to the Lab. The Animation comparison panel can also upsert `Opt: Minimize Size`, `Opt: Balanced`, and `Opt: Max Robustness` from the stored three-goal results.
 - [`generate_walking_cycle()`](src/five_bar/gait.py#L232-L334) creates a uniform-time, endpoint-exclusive closed cycle with analytical position, velocity, acceleration, stance masks, and optional mounted task path. [`LegLabWidget._custom_cycle()`](src/five_bar/leg_lab.py#L1165-L1192) instead resamples Optimizer Path A, computes periodic derivatives, and marks every sample as stance.
 - [`evaluate_actuator_requirements()`](src/five_bar/actuators.py#L515-L867) uses exact cycle samples and extended IK, solves differential kinematics, computes quasi-static signed torque `-J^T F`, and checks output-side speed and torque limits. Any invalid sample invalidates the whole report.
 - [`check_physical_clearance()`](src/five_bar/clearance.py#L1248-L1611) performs sampled 2.5D body-pair and hinge checks. Z spans activate or skip pairs; Z separation is not added to XY distance.
 - [`compare_candidate_designs()`](src/five_bar/comparator.py#L60-L160) creates one fresh cycle per design/scenario cell, shares it between actuator and clearance checks, evaluates extended packaging, assigns fail/not-verified/pass tiers, ranks only all-pass candidates, and reports aggregate trade-offs.
 - Extended comparison evaluation arc-length-resamples the cycle path, so its arrays can have different lengths from the uniform-time actuator and clearance arrays.
 - [`DesignDialog`](src/five_bar/leg_lab.py#L276-L351) edits candidate dimensions. [`LegLabWidget`](src/five_bar/leg_lab.py#L374-L443) runs gait, actuator, and clearance synchronously. Only [`ComparisonWorker`](src/five_bar/leg_lab.py#L353-L371) uses a `QThread`, and construction starts neither a worker nor a comparison.
-- [`LegLabWidget.send_gait_to_optimizer()`](src/five_bar/leg_lab.py#L1194-L1207) emits a chassis-frame Path A handoff. [`MainWindow._on_lab_gait_to_optimizer()`](src/five_bar/app.py#L2225-L2251) applies the box transform when packaging is active, and [`MainWindow._provide_optimizer_path_to_lab()`](src/five_bar/app.py#L2253-L2263) performs the inverse transform for custom-path evaluation.
+- [`LegLabWidget.send_gait_to_optimizer()`](src/five_bar/leg_lab.py#L1194-L1207) emits a chassis-frame Path A handoff. [`MainWindow._on_lab_gait_to_optimizer()`](src/five_bar/app.py#L2312-L2338) applies the box transform when packaging is active, and [`MainWindow._provide_optimizer_path_to_lab()`](src/five_bar/app.py#L2341-L2351) performs the inverse transform for custom-path evaluation.
 - The Leg Lab gait view locks a global 10%-margin bounding box for the whole cycle. Torque markers follow the animation sample, and the clearance card's `Sync with animation` toggle is off by default; when enabled, only its full-hardware subplot follows the live pose while the close-up remains at the worst-case witness.
 
 ### Export
 
-- [`_export_result()`](src/five_bar/app.py#L2572-L2602) exports an optimization result or wraps the current analysis as a synthetic one-evaluation, zero-runtime `OptimizationResult`.
+- [`_export_result()`](src/five_bar/app.py#L2715-L2745) exports an optimization result or wraps the current analysis as a synthetic one-evaluation, zero-runtime `OptimizationResult`.
 - [`export_json()`](src/five_bar/io.py#L687-L734) writes schema `five-bar/optimization-result/1`, converts non-finite values recursively to `null`, and uses `allow_nan=False`.
 - [`export_csv()`](src/five_bar/io.py#L758-L814) writes progress, degree-valued q angles, foot position, margins, and optional toe position. CSV can contain `nan` or infinities.
 - The GUI writes `<path.name>-design.json` and `<path.name>-motion.csv` directly into its export directory, initially `Path.cwd()`, without a save dialog.
@@ -165,10 +165,11 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 
 ### Animation
 
-- [`build_animation_frames()`](src/five_bar/app.py#L346-L401) and [`build_extended_animation_frames()`](src/five_bar/app.py#L656-L706) convert valid report samples into tracked-branch poses.
-- Playback maps cumulative tracked-foot arc length to fractional frame position and uses [`interpolate_frames_at_distance()`](src/five_bar/app.py#L529-L575) with wrapped angular interpolation.
+- [`build_animation_frames()`](src/five_bar/app.py#L367-L422) and [`build_extended_animation_frames()`](src/five_bar/app.py#L677-L727) convert valid report samples into tracked-branch poses.
+- Playback maps cumulative tracked-foot arc length to fractional frame position and uses [`interpolate_frames_at_distance()`](src/five_bar/app.py#L550-L596) with wrapped angular interpolation. Checked comparison goals reuse the primary path's sample fraction, so they trace the same target point in sync.
 - The default physical speed is 80 mm/s. A 40 ms timer advances by wall-clock distance, with timestep capped at 0.25 s.
-- [`_AnimationView.update()`](src/five_bar/app.py#L4249-L4335) can transform chassis poses into box coordinates. There is no GIF or MP4 exporter.
+- [`_AnimationView.update()`](src/five_bar/app.py#L4730-L4752) can transform chassis poses into box coordinates. [`set_goal_overlays()`](src/five_bar/app.py#L4571-L4597) selects persistent one/two/three-goal artists; a single goal uses classic blue/orange, while multiple goals use their assigned colours at alpha 0.80. Every update hides and clears all unchecked groups, and every checkbox toggle rebuilds the legend immediately; unchecking the last goal is blocked. There is no GIF or MP4 exporter.
+- The `motor_pair` canvas mode previews Motor A on the first click and commits both clamped motors on a valid second click through [`MainWindow._on_motor_pair_placed()`](src/five_bar/app.py#L3469-L3501). It enforces 10 mm spacing, disables sliding B, and cancels cleanly on Escape or a mode switch.
 
 ## Where things live
 
@@ -185,7 +186,7 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 | [packaging.py](src/five_bar/packaging.py#L109-L168) | Box and mount contracts, frame transforms, path editing, packaged pipelines |
 | [io.py](src/five_bar/io.py#L132-L201) | CSV input, built-in paths, JSON/motion serialization |
 | [diagnostics.py](src/five_bar/diagnostics.py#L890-L1038) | Agg figures, mechanism/margin/penalty plots, packaging overlays and witnesses |
-| [app.py](src/five_bar/app.py#L2248-L2336) | MainWindow state and routing, optimizer worker, export, animation and plotting |
+| [app.py](src/five_bar/app.py#L2386-L2474) | MainWindow state and routing, optimizer worker, export, animation and plotting |
 | [leg_types.py](src/five_bar/leg_types.py#L128-L164) | Gait, actuator, clearance, candidate and comparison contracts |
 | [gait.py](src/five_bar/gait.py#L232-L334) | Analytical walking-cycle generation |
 | [actuators.py](src/five_bar/actuators.py#L515-L867) | Exact-sample differential kinematics and actuator requirements |
@@ -197,8 +198,8 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 
 | Question | Start here |
 |---|---|
-| How do I launch or supply a CSV? | [`app.main()`](src/five_bar/app.py#L4947-L5017), [`load_path()`](src/five_bar/io.py#L132-L201) |
-| Why did analysis choose extended mode? | [`use_extended_engine()`](src/five_bar/app.py#L2129-L2147) |
+| How do I launch or supply a CSV? | [`app.main()`](src/five_bar/app.py#L5665-L5738), [`load_path()`](src/five_bar/io.py#L132-L201) |
+| Why did analysis choose extended mode? | [`uses_extended_engine()`](src/five_bar/app.py#L2223-L2241) |
 | How is a core path scored? | [`evaluate_design()`](src/five_bar/evaluator.py#L309-L664) |
 | How are IK/FK branches and margins computed? | [`inverse_kinematics()`](src/five_bar/kinematics.py#L553-L655), [margin calculations](src/five_bar/kinematics.py#L658-L802) |
 | Why did optimization succeed or fail verification? | [`optimize_design()`](src/five_bar/optimizer.py#L124-L273) |
@@ -212,8 +213,8 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 | Why is an actuator design unverified? | [`ActuatorSpec`](src/five_bar/leg_types.py#L262-L310), [`evaluate_actuator_requirements()`](src/five_bar/actuators.py#L515-L867) |
 | Why did clearance pass, skip, or fail? | [`ClearanceReport`](src/five_bar/leg_types.py#L690-L734), [`check_physical_clearance()`](src/five_bar/clearance.py#L1248-L1611) |
 | How are candidates tiered and ranked? | [`compare_candidate_designs()`](src/five_bar/comparator.py#L60-L160), [ranking](src/five_bar/comparator.py#L537-L594) |
-| Which GUI action runs on a worker? | [`OptimizeWorker`](src/five_bar/app.py#L822-L919), [`ComparisonWorker`](src/five_bar/leg_lab.py#L353-L371) |
-| How do Optimizer and Lab exchange paths? | [`LegLabWidget.send_gait_to_optimizer()`](src/five_bar/leg_lab.py#L1194-L1207), [`MainWindow._provide_optimizer_path_to_lab()`](src/five_bar/app.py#L2253-L2263) |
+| Which GUI action runs on a worker? | [`OptimizeWorker`](src/five_bar/app.py#L843-L969), [`ComparisonWorker`](src/five_bar/leg_lab.py#L353-L371) |
+| How do Optimizer and Lab exchange paths? | [`LegLabWidget.send_gait_to_optimizer()`](src/five_bar/leg_lab.py#L1194-L1207), [`MainWindow._provide_optimizer_path_to_lab()`](src/five_bar/app.py#L2341-L2351) |
 
 ## Gotchas
 

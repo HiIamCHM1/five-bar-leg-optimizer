@@ -174,6 +174,27 @@ LIVE_UPDATE_INTERVAL_MS = 30
 #: callers that work in data coordinates.
 MOTOR_PICK_RADIUS_MM = 6.0
 
+#: The smallest motor spacing accepted by the two-click placement tool.
+MIN_MOTOR_SPACING_MM = 10.0
+
+#: The three extended-search goals, in the order the Optimize button runs them.
+GOAL_ORDER: tuple[str, ...] = ("size", "balanced", "robust")
+GOAL_LABELS: dict[str, str] = {
+    "size": "Minimize Size",
+    "balanced": "Balanced",
+    "robust": "Maximize Robustness",
+}
+GOAL_COLORS: dict[str, str] = {
+    "size": "#0284c7",
+    "balanced": "#7c3aed",
+    "robust": "#059669",
+}
+GOAL_LAB_NAMES: dict[str, str] = {
+    "size": "Opt: Minimize Size",
+    "balanced": "Opt: Balanced",
+    "robust": "Opt: Max Robustness",
+}
+
 #: The physical speed of the foot during the animation, in mm/s.
 #:
 #: The animation is parameterized by the arc length of the trajectory
@@ -832,6 +853,7 @@ class OptimizeWorker(QObject):
 
     finished = Signal(object)
     failed = Signal(str)
+    progress = Signal(str)
 
     def __init__(
         self,
@@ -851,6 +873,7 @@ class OptimizeWorker(QObject):
         ground_guard_enabled: bool = False,
         ground_clearance_mm: float = 0.0,
         baseline_extended: ExtendedLinkParams | None = None,
+        all_three_goals: bool = False,
     ) -> None:
         super().__init__()
         self._path = path
@@ -869,29 +892,42 @@ class OptimizeWorker(QObject):
         self._ground_guard_enabled = bool(ground_guard_enabled)
         self._ground_clearance_mm = float(ground_clearance_mm)
         self._baseline_extended = baseline_extended
+        self._all_three_goals = bool(all_three_goals)
 
     @Slot()
     def run(self) -> None:
         """Execute the search and publish its outcome."""
         try:
             if self._extended:
-                result = optimize_extended_design(
-                    self._path,
-                    self._config,
-                    secondary_path=self._secondary_path,
-                    box=self._box,
-                    mount=self._mount,
-                    objective_mode=self._objective_mode,
-                    symmetric=self._symmetric,
-                    ground_guard_enabled=self._ground_guard_enabled,
-                    ground_clearance_mm=self._ground_clearance_mm,
-                    seeds=self._seeds,
-                    max_iterations=self._max_iterations,
-                    population_size=self._population_size,
-                    baseline=self._baseline_extended,
-                    check_tolerance=True,
-                    allow_slide_b=self._allow_slide_b,
-                )
+                def search(goal: str) -> ExtendedOptimizationResult:
+                    return optimize_extended_design(
+                        self._path,
+                        self._config,
+                        secondary_path=self._secondary_path,
+                        box=self._box,
+                        mount=self._mount,
+                        objective_mode=goal,
+                        symmetric=self._symmetric,
+                        ground_guard_enabled=self._ground_guard_enabled,
+                        ground_clearance_mm=self._ground_clearance_mm,
+                        seeds=self._seeds,
+                        max_iterations=self._max_iterations,
+                        population_size=self._population_size,
+                        baseline=self._baseline_extended,
+                        check_tolerance=True,
+                        allow_slide_b=self._allow_slide_b,
+                    )
+
+                if self._all_three_goals:
+                    goal_results: dict[str, ExtendedOptimizationResult] = {}
+                    for index, goal in enumerate(GOAL_ORDER, start=1):
+                        self.progress.emit(
+                            f"Optimizing {index}/3: {GOAL_LABELS[goal]}..."
+                        )
+                        goal_results[goal] = search(goal)
+                    result = goal_results
+                else:
+                    result = search(self._objective_mode)
             elif self._box is not None and self._mount is not None:
                 result = optimize_packaged_design(
                     self._path,
@@ -1090,6 +1126,9 @@ class MainWindow(QMainWindow):
         self._baseline_report: PathEvalReport | None = None
         self._thread: QThread | None = None
         self._worker: OptimizeWorker | None = None
+        self._goal_results: dict[str, ExtendedOptimizationResult] = {}
+        self._goal_animation: dict[str, tuple[Any, ...]] = {}
+        self._applying_goal_result = False
         self._frames: list[AnimationFrame] = []
         self._phase = 0.0
         #: The cumulative arc length of the loaded trajectory, in mm.
@@ -1263,6 +1302,7 @@ class MainWindow(QMainWindow):
             ("Draw: Click Waypoints", "waypoints"),
             ("Draw: Freehand Drag", "freehand"),
             ("Move Path (Drag Curve)", "move"),
+            ("Click 2 Points (Place A -> B)", "motor_pair"),
         ):
             self.canvas_mode_combo.addItem(label, mode)
         self.canvas_mode_combo.currentIndexChanged.connect(self._on_mode_changed)
@@ -1705,6 +1745,19 @@ class MainWindow(QMainWindow):
         self.animation_view.on_path_snapshot = self._on_path_snapshot
         self.animation_view.on_path_translated = self._on_path_translated
         self.animation_view.on_path_drag_finished = self._on_path_drag_finished
+        self.animation_view.on_motor_pair_placed = self._on_motor_pair_placed
+        self.animation_view.on_motor_pair_status = self._on_motor_pair_status
+        self.animation_view.on_cancel_pending = self._on_cancel_pending
+
+        # The comparison controls live beside (never on top of) the figure,
+        # leaving the figure's own right margin free for its legend and card.
+        page_layout = self.animation_page.layout()
+        page_layout.removeWidget(self.animation_view.canvas)
+        animation_body = QHBoxLayout()
+        animation_body.addWidget(self.animation_view.canvas, 1)
+        animation_body.addWidget(self._build_goal_comparison_panel(), 0)
+        page_layout.insertLayout(1, animation_body)
+
         self.animation_button = QPushButton("Play / pause")
         self.animation_button.clicked.connect(self._on_animation_clicked)
         self.animation_fit_button = QPushButton("Fit / Reset View")
@@ -1740,6 +1793,40 @@ class MainWindow(QMainWindow):
         self.animation_timer = QTimer(self)
         self.animation_timer.setInterval(40)
         self.animation_timer.timeout.connect(self._on_animation_tick)
+
+    def _build_goal_comparison_panel(self) -> QGroupBox:
+        """Build the Animation tab's three-goal comparison controls."""
+        group = QGroupBox("Compare Optimized Goals")
+        group.setMinimumWidth(300)
+        group.setMaximumWidth(340)
+        layout = QVBoxLayout(group)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+
+        self.goal_checkboxes: dict[str, QCheckBox] = {}
+        for goal in GOAL_ORDER:
+            check = QCheckBox(f"{GOAL_LABELS[goal]}\n  not run yet")
+            check.setEnabled(False)
+            check.toggled.connect(self._on_goal_overlay_toggled)
+            self.goal_checkboxes[goal] = check
+            setattr(self, f"goal_{goal}_check", check)
+            layout.addWidget(check)
+
+        self.active_goal_combo = QComboBox()
+        for goal in GOAL_ORDER:
+            self.active_goal_combo.addItem(GOAL_LABELS[goal], goal)
+        self.active_goal_combo.setEnabled(False)
+        self.active_goal_combo.currentIndexChanged.connect(self._on_active_goal_changed)
+        layout.addWidget(QLabel("Active detail"))
+        layout.addWidget(self.active_goal_combo)
+
+        self.send_all_goals_button = QPushButton("Send All 3 to Leg Lab")
+        self.send_all_goals_button.setEnabled(False)
+        self.send_all_goals_button.clicked.connect(self._on_send_all_goals_clicked)
+        layout.addWidget(self.send_all_goals_button)
+        layout.addStretch(1)
+        self.goal_comparison_group = group
+        return group
 
     def _make_page(self) -> QWidget:
         """Build an empty tab page that can host a figure.
@@ -2230,6 +2317,7 @@ class MainWindow(QMainWindow):
             name="Leg Lab walking gait",
             closed=True,
         )
+        self._invalidate_goal_results()
         self._target_path = "A"
         self.target_path_combo.blockSignals(True)
         self.target_path_combo.setCurrentIndex(
@@ -2431,7 +2519,7 @@ class MainWindow(QMainWindow):
                 + f" | path B: {dual.report_b.path_name}"
             )
 
-    def build_optimize_worker(self) -> OptimizeWorker:
+    def build_optimize_worker(self, all_three_goals: bool = False) -> OptimizeWorker:
         """Build the worker that carries out the search.
 
         The worker is built from the state of the window, so the wiring of
@@ -2484,6 +2572,7 @@ class MainWindow(QMainWindow):
             ground_guard_enabled=bool(self.ground_guard_check.isChecked()),
             ground_clearance_mm=float(self.ground_clearance_spin.value()),
             baseline_extended=baseline_extended,
+            all_three_goals=bool(all_three_goals),
         )
         return worker
 
@@ -2491,10 +2580,12 @@ class MainWindow(QMainWindow):
         """Start the search in the background thread."""
         if self._thread is not None:
             return
-        worker = self.build_optimize_worker()
+        self._invalidate_goal_results()
+        worker = self.build_optimize_worker(all_three_goals=True)
         thread = QThread(self)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
+        worker.progress.connect(self.optimize_status.setText)
         worker.finished.connect(self._on_optimize_finished)
         worker.failed.connect(self._on_optimize_failed)
         worker.finished.connect(thread.quit)
@@ -2571,6 +2662,7 @@ class MainWindow(QMainWindow):
                 closed=True,
             )
         self._path = task_path
+        self._invalidate_goal_results()
         self._sync_path_controls()
         return task_path
 
@@ -3004,10 +3096,13 @@ class MainWindow(QMainWindow):
             secondary_points=self._secondary_in_drawing_frame(),
         )
         self.animation_slider.setEnabled(bool(self._frames))
+        self._sync_goal_overlays()
         if self._frames:
             # The first pose is drawn straight away, so the canvas shows the
             # mechanism without waiting for the animation to start.
-            self.animation_view.update(params, self._frames[0], trace=False)
+            self.animation_view.update(
+                params, self._frames[0], trace=False, fraction=0.0
+            )
 
     def _load_frames(self, frames: list[AnimationFrame], closed: bool) -> None:
         """Take a new trajectory and rewind the playback clock.
@@ -3223,6 +3318,13 @@ class MainWindow(QMainWindow):
             The new value of the input that changed.
         """
         sender = self.sender()
+        if sender in (
+            self.motor_a_x_spin,
+            self.motor_a_y_spin,
+            self.motor_b_x_spin,
+            self.motor_b_y_spin,
+        ):
+            self._invalidate_goal_results()
         box = self.current_box()
         if sender in (self.motor_a_x_spin, self.motor_a_y_spin):
             point = box.clamp_point(
@@ -3280,9 +3382,14 @@ class MainWindow(QMainWindow):
             The new index of the mode picker.
         """
         mode = str(self.canvas_mode_combo.currentData())
+        self.animation_view.cancel_motor_pair()
         self.animation_view.mode = mode
-        if mode in ("motors", "waypoints", "freehand", "move"):
+        if mode in ("motors", "motor_pair", "waypoints", "freehand", "move"):
             self.animation_view.disable_toolbar_pan()
+        if mode == "motor_pair":
+            if not self.packaging_check.isChecked():
+                self.packaging_check.setChecked(True)
+            self.status_label.setText("Click on the canvas to place Motor A")
 
     def _on_smoothing_slider_changed(self, value: int) -> None:
         """Take the smoothing level from the slider.
@@ -3294,6 +3401,7 @@ class MainWindow(QMainWindow):
         """
         level = int(value)
         self._smooth_level = level
+        self._invalidate_goal_results()
         self.smoothing_spin.blockSignals(True)
         self.smoothing_spin.setValue(level)
         self.smoothing_spin.blockSignals(False)
@@ -3311,6 +3419,7 @@ class MainWindow(QMainWindow):
         """
         level = int(value)
         self._smooth_level = level
+        self._invalidate_goal_results()
         self.smoothing_slider.blockSignals(True)
         self.smoothing_slider.setValue(level)
         self.smoothing_slider.blockSignals(False)
@@ -3323,12 +3432,14 @@ class MainWindow(QMainWindow):
         raw = self._raw_for(self._target_path)
         if raw:
             raw.pop()
+        self._invalidate_goal_results()
         self._refresh_drawn_path()
         self._after_packaging_change()
 
     def _on_clear_path_clicked(self) -> None:
         """Drop the whole drawn path."""
         self._raw_for(self._target_path).clear()
+        self._invalidate_goal_results()
         self._refresh_drawn_path()
         self._after_packaging_change()
 
@@ -3355,6 +3466,55 @@ class MainWindow(QMainWindow):
             if self.keep_horizontal_check.isChecked():
                 self.motor_a_y_spin.setValue(float(clamped[1]))
 
+    def _on_motor_pair_placed(self, first: np.ndarray, second: np.ndarray) -> None:
+        """Commit the two clicked motor positions as one fixed placement."""
+        box = self.current_box()
+        motor_a = box.clamp_point(first)
+        motor_b = box.clamp_point(second)
+        motor_spins = (
+            self.motor_a_x_spin,
+            self.motor_a_y_spin,
+            self.motor_b_x_spin,
+            self.motor_b_y_spin,
+        )
+        for spin in motor_spins:
+            spin.blockSignals(True)
+        self.motor_a_x_spin.setValue(float(motor_a[0]))
+        self.motor_a_y_spin.setValue(float(motor_a[1]))
+        self.motor_b_x_spin.setValue(float(motor_b[0]))
+        self.motor_b_y_spin.setValue(float(motor_b[1]))
+        for spin in motor_spins:
+            spin.blockSignals(False)
+
+        # Two arbitrary clicks define the axis, so neither automatic axis
+        # alignment nor optimizer sliding may move the chosen points away.
+        self.keep_horizontal_check.blockSignals(True)
+        self.keep_horizontal_check.setChecked(False)
+        self.keep_horizontal_check.blockSignals(False)
+        self.slide_b_check.blockSignals(True)
+        self.slide_b_check.setChecked(False)
+        self.slide_b_check.blockSignals(False)
+
+        self._invalidate_goal_results()
+        self._after_packaging_change()
+        self._request_live_update()
+        self.status_label.setText("Motors A and B placed — Slide motor B disabled")
+
+    def _on_motor_pair_status(self, message: str) -> None:
+        """Show the placement tool's pending or validation hint."""
+        self.status_label.setText(str(message))
+
+    def _on_cancel_pending(self) -> None:
+        """Cancel a pending first motor click without changing the mode."""
+        self.animation_view.cancel_motor_pair()
+
+    def keyPressEvent(self, event: Any) -> None:
+        """Let Escape cancel the two-click motor placement preview."""
+        if event.key() == Qt.Key.Key_Escape and self.animation_view.cancel_motor_pair():
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def _on_point_added(self, point: np.ndarray) -> None:
         """Append a vertex to the drawn path.
 
@@ -3365,6 +3525,7 @@ class MainWindow(QMainWindow):
         """
         values = np.asarray(point, dtype=np.float64).reshape(2)
         self._raw_for(self._target_path).append((float(values[0]), float(values[1])))
+        self._invalidate_goal_results()
         self._refresh_drawn_path()
 
     def _on_stroke_finished(
@@ -3393,6 +3554,7 @@ class MainWindow(QMainWindow):
             del raw[len(raw) - removed:]
             array = np.asarray(points, dtype=np.float64).reshape(-1, 2)
             raw.extend((float(x), float(y)) for x, y in array)
+        self._invalidate_goal_results()
         self._refresh_drawn_path()
         self._after_packaging_change()
 
@@ -3442,6 +3604,7 @@ class MainWindow(QMainWindow):
         )
         raw = self._raw_for(self._target_path)
         raw[:] = [(float(x), float(y)) for x, y in moved]
+        self._invalidate_goal_results()
         self._refresh_drawn_path()
         # The live preview follows the curve while it is dragged, so the
         # mechanism is seen under its new position at once.
@@ -3463,6 +3626,7 @@ class MainWindow(QMainWindow):
         path = self.path_combo.itemData(index)
         if isinstance(path, TaskPath):
             self._path = path
+            self._invalidate_goal_results()
             self._sync_path_controls()
             self._request_live_update()
             self._after_packaging_change()
@@ -3476,6 +3640,7 @@ class MainWindow(QMainWindow):
             The new state of the toggle.
         """
         self._path = self.current_path()
+        self._invalidate_goal_results()
         self._request_live_update()
 
     def _on_asymmetric_toggled(self, checked: bool) -> None:
@@ -3539,6 +3704,7 @@ class MainWindow(QMainWindow):
             The new index of the target picker.
         """
         self._target_path = str(self.target_path_combo.currentData())
+        self._invalidate_goal_results()
         self._refresh_drawn_path()
         self._request_live_update()
 
@@ -3612,6 +3778,9 @@ class MainWindow(QMainWindow):
         result : OptimizationResult or PackagedOptimizationResult
             The finished result.
         """
+        if isinstance(result, dict) and set(result) == set(GOAL_ORDER):
+            self._on_all_goals_finished(result)
+            return
         if isinstance(result, PackagedOptimizationResult):
             self._on_packaged_optimize_finished(result)
             return
@@ -3671,6 +3840,153 @@ class MainWindow(QMainWindow):
             self._refresh_plots(result.report.report, params, config)
         self._set_optimize_status(result)
         self._import_current_candidate()
+
+    def _invalidate_goal_results(self) -> None:
+        """Drop comparison overlays invalidated by a new run or placement edit."""
+        if self._applying_goal_result:
+            return
+        self._goal_results = {}
+        self._goal_animation = {}
+        for goal, check in self.goal_checkboxes.items():
+            check.blockSignals(True)
+            check.setChecked(False)
+            check.setEnabled(False)
+            check.setText(f"{GOAL_LABELS[goal]}\n  not run yet")
+            check.blockSignals(False)
+        self.active_goal_combo.setEnabled(False)
+        self.send_all_goals_button.setEnabled(False)
+        self.animation_view.set_goal_overlays({}, ())
+
+    def _on_all_goals_finished(
+        self, results: dict[str, ExtendedOptimizationResult]
+    ) -> None:
+        """Store all three searches and activate the selected sidebar goal."""
+        self._goal_results = dict(results)
+        self._goal_animation = {}
+        for goal in GOAL_ORDER:
+            result = self._goal_results[goal]
+            frames = build_extended_animation_frames(
+                result.params, result.report.report_a
+            )
+            self._goal_animation[goal] = (
+                result.params,
+                frames,
+                foot_arc_length(frames),
+                result.mount,
+            )
+        self._refresh_goal_comparison_panel(reset_checks=True)
+        self._activate_goal(str(self.objective_combo.currentData()))
+
+    def _refresh_goal_comparison_panel(self, reset_checks: bool = False) -> None:
+        """Update goal summaries, availability, and optional default checks."""
+        selected = str(self.objective_combo.currentData())
+        for goal, check in self.goal_checkboxes.items():
+            result = self._goal_results.get(goal)
+            check.blockSignals(True)
+            if result is None:
+                check.setChecked(False)
+                check.setEnabled(False)
+                check.setText(f"{GOAL_LABELS[goal]}\n  not run yet")
+            else:
+                check.setEnabled(True)
+                if result.report.feasible:
+                    check.setText(
+                        f"{GOAL_LABELS[goal]}\n  {result.report.length:.1f} mm | "
+                        f"μ={result.report.worst_margin:.2f}"
+                    )
+                else:
+                    check.setText(f"{GOAL_LABELS[goal]}\n  infeasible")
+                if reset_checks:
+                    check.setChecked(goal == selected)
+            check.blockSignals(False)
+        self.active_goal_combo.blockSignals(True)
+        index = self.active_goal_combo.findData(selected)
+        self.active_goal_combo.setCurrentIndex(max(0, index))
+        self.active_goal_combo.blockSignals(False)
+        available = len(self._goal_results) == len(GOAL_ORDER)
+        self.active_goal_combo.setEnabled(available)
+        self.send_all_goals_button.setEnabled(available)
+        self._sync_goal_overlays()
+
+    def _checked_goals(self) -> tuple[str, ...]:
+        """The goals currently enabled for animation, in canonical order."""
+        return tuple(
+            goal
+            for goal in GOAL_ORDER
+            if goal in self._goal_results and self.goal_checkboxes[goal].isChecked()
+        )
+
+    def _sync_goal_overlays(self) -> None:
+        """Push the cached trajectories and checkbox selection into the view."""
+        self.animation_view.set_goal_overlays(
+            self._goal_animation, self._checked_goals()
+        )
+
+    def _activate_goal(self, goal: str) -> None:
+        """Make one stored design active without running another search."""
+        result = self._goal_results.get(goal)
+        if result is None:
+            return
+        self._applying_goal_result = True
+        try:
+            self.objective_combo.blockSignals(True)
+            self.objective_combo.setCurrentIndex(
+                max(0, self.objective_combo.findData(goal))
+            )
+            self.objective_combo.blockSignals(False)
+            self.active_goal_combo.blockSignals(True)
+            self.active_goal_combo.setCurrentIndex(
+                max(0, self.active_goal_combo.findData(goal))
+            )
+            self.active_goal_combo.blockSignals(False)
+            self._on_extended_optimize_finished(result)
+        finally:
+            self.objective_combo.blockSignals(False)
+            self.active_goal_combo.blockSignals(False)
+            self._applying_goal_result = False
+        self._sync_goal_overlays()
+
+    def _on_goal_overlay_toggled(self, checked: bool) -> None:
+        """Synchronize visibility and legend immediately on every toggle."""
+        if not checked and self._goal_results and not self._checked_goals():
+            sender = self.sender()
+            if isinstance(sender, QCheckBox):
+                sender.blockSignals(True)
+                sender.setChecked(True)
+                sender.blockSignals(False)
+            self.optimize_status.setText("At least one comparison goal must stay checked")
+        self._sync_goal_overlays()
+        refresh_legend(self.animation_view.axes)
+        self.animation_view.canvas.draw_idle()
+
+    def _on_active_goal_changed(self, index: int) -> None:
+        """Switch the detail panels to the chosen stored goal."""
+        goal = self.active_goal_combo.itemData(index)
+        if goal is not None:
+            self._activate_goal(str(goal))
+
+    def _on_send_all_goals_clicked(self) -> None:
+        """Upsert every stored goal design into the Robotic Leg Lab."""
+        if len(self._goal_results) != len(GOAL_ORDER):
+            return
+        for goal in GOAL_ORDER:
+            result = self._goal_results[goal]
+            box: PackagingBox | None = None
+            mount: MotorMount | None = None
+            if self.packaging_check.isChecked():
+                box = self.current_box()
+                mount = result.mount or self.current_mount()
+            design = CandidateDesign(
+                name=GOAL_LAB_NAMES[goal],
+                params=result.params,
+                eval_config=self.current_config(),
+                mount=mount,
+                box=box,
+                source=f"optimizer three-goal comparison: {goal}",
+            )
+            self.leg_lab.import_candidate(design)
+        self.workspace_tabs.setCurrentIndex(1)
+        self.status_label.setText("Sent all 3 optimized goals to Robotic Leg Lab")
 
     def _on_extended_optimize_finished(self, result: Any) -> None:
         """Take the result of an advanced search.
@@ -3879,7 +4195,7 @@ class MainWindow(QMainWindow):
             self._animation_clock.total_length_mm
         )
         frame = self._frame_at_distance(self._animation_clock.distance_mm)
-        self.animation_view.update(self._analysis_params, frame)
+        self._draw_animation_frame(frame)
 
     def _sync_slider_to_phase(self) -> None:
         """Move the slider to the frame the animation is showing."""
@@ -3905,6 +4221,17 @@ class MainWindow(QMainWindow):
             self._frames, distance_mm, self._animation_distances
         )
 
+    def _draw_animation_frame(self, frame: AnimationFrame, trace: bool = True) -> None:
+        """Draw the primary and checked goals at one shared path fraction."""
+        assert self._analysis_params is not None
+        index = frame_index_at_distance(
+            self._animation_distances, self._animation_clock.distance_mm
+        )
+        fraction = index / float(max(len(self._frames), 1))
+        self.animation_view.update(
+            self._analysis_params, frame, trace=trace, fraction=fraction
+        )
+
     def advance_animation(self, dt: float) -> AnimationFrame | None:
         """Advance the animation by a time step and draw the new pose.
 
@@ -3928,7 +4255,7 @@ class MainWindow(QMainWindow):
         distance = self._animation_clock.advance(dt)
         frame = self._frame_at_distance(distance)
         self._phase = self._animation_clock.phase
-        self.animation_view.update(self._analysis_params, frame)
+        self._draw_animation_frame(frame)
         self._sync_slider_to_phase()
         return frame
 
@@ -4077,6 +4404,17 @@ class _AnimationView:
             [], [], color=FOOT_COLOR, linewidth=1.5, alpha=0.35, zorder=3
         )
 
+        #: Persistent artists for synchronized multi-goal comparison.
+        self._overlay_data: dict[str, tuple[Any, ...]] = {}
+        self._overlay_checked: tuple[str, ...] = ()
+        self._overlay_artists = {
+            goal: self._create_overlay_artists() for goal in GOAL_ORDER
+        }
+        self._overlay_legend_signature: tuple[Any, ...] | None = None
+        self._last_params: Any = None
+        self._last_frame: AnimationFrame | None = None
+        self._last_fraction = 0.0
+
         # The path the user draws on the canvas, and the joints that leave
         # the safe envelope of the box.
         (self.drawn_path_line,) = self.axes.plot(
@@ -4095,6 +4433,26 @@ class _AnimationView:
             markeredgecolor="0.45",
             linestyle="none",
             zorder=7,
+        )
+        (self.pending_motor_marker,) = self.axes.plot(
+            [],
+            [],
+            "o",
+            color=LEFT_COLOR,
+            markersize=10,
+            markerfacecolor="none",
+            markeredgewidth=2.0,
+            linestyle="none",
+            zorder=8,
+        )
+        (self.motor_rubber_band,) = self.axes.plot(
+            [],
+            [],
+            color=LEFT_COLOR,
+            linewidth=1.5,
+            linestyle="--",
+            alpha=0.8,
+            zorder=8,
         )
         (self.violation_markers,) = self.axes.plot(
             [],
@@ -4150,6 +4508,8 @@ class _AnimationView:
         self._move_origin: np.ndarray = np.zeros(2, dtype=np.float64)
         #: The vertices of the curve when the drag started, in mm.
         self._move_snapshot: np.ndarray = np.zeros((0, 2), dtype=np.float64)
+        #: The pending Motor A of the two-click placement mode.
+        self._pending_motor_a: np.ndarray | None = None
 
         #: Called with the pivot name and its new position while dragging.
         self.on_motor_dragged: Any = None
@@ -4163,12 +4523,76 @@ class _AnimationView:
         self.on_path_translated: Any = None
         #: Called when a move drag ends.
         self.on_path_drag_finished: Any = None
+        #: Called with both clamped points after a valid second motor click.
+        self.on_motor_pair_placed: Any = None
+        #: Called with a status hint for the two-click motor placement tool.
+        self.on_motor_pair_status: Any = None
+        #: Called when Escape asks the window to cancel a pending interaction.
+        self.on_cancel_pending: Any = None
 
         self.canvas.mpl_connect("scroll_event", self.on_scroll)
         self.canvas.mpl_connect("button_press_event", self.on_press)
         self.canvas.mpl_connect("motion_notify_event", self.on_motion)
         self.canvas.mpl_connect("button_release_event", self.on_release)
+        self.canvas.mpl_connect("key_press_event", self.on_key_press)
         self.canvas.draw()
+
+    def _create_overlay_artists(self) -> dict[str, Any]:
+        """Create one reusable set of mechanism artists for a goal."""
+        artists: dict[str, Any] = {}
+        for name, linestyle in (
+            ("chassis", "-"),
+            ("left_proximal", "-"),
+            ("left_distal", "--"),
+            ("right_proximal", "-"),
+            ("right_distal", "--"),
+            ("toe", "-"),
+        ):
+            (artists[name],) = self.axes.plot(
+                [], [], linestyle=linestyle, linewidth=2.0, alpha=0.80,
+                label="_nolegend_", zorder=2,
+            )
+        (artists["motors"],) = self.axes.plot(
+            [], [], "s", markersize=6, linestyle="none", alpha=0.80,
+            label="_nolegend_", zorder=4,
+        )
+        (artists["knees"],) = self.axes.plot(
+            [], [], "o", markersize=5, linestyle="none", alpha=0.80,
+            label="_nolegend_", zorder=4,
+        )
+        (artists["foot"],) = self.axes.plot(
+            [], [], "D", markersize=7, linestyle="none", alpha=0.80,
+            label="_nolegend_", zorder=5,
+        )
+        for artist in artists.values():
+            artist.set_visible(False)
+        return artists
+
+    def set_goal_overlays(
+        self,
+        overlays: dict[str, tuple[Any, ...]],
+        checked: tuple[str, ...],
+    ) -> None:
+        """Attach cached goal trajectories and choose the visible ones."""
+        self._overlay_data = {
+            goal: overlays[goal] for goal in GOAL_ORDER if goal in overlays
+        }
+        self._overlay_checked = tuple(
+            goal for goal in GOAL_ORDER if goal in checked and goal in self._overlay_data
+        )
+        self._overlay_legend_signature = None
+        self._legend_signature = None
+        if self._last_params is not None and self._last_frame is not None:
+            self.update(
+                self._last_params,
+                self._last_frame,
+                trace=False,
+                fraction=self._last_fraction,
+            )
+        else:
+            self._hide_overlay_artists()
+            refresh_legend(self.axes)
+            self.canvas.draw_idle()
 
     # -- trajectory ---------------------------------------------------------
 
@@ -4308,23 +4732,42 @@ class _AnimationView:
         params: MechanismParams,
         frame: AnimationFrame,
         trace: bool = True,
+        *,
+        fraction: float = 0.0,
     ) -> None:
-        """Draw one pose.
+        """Draw the classic pose or the checked synchronized goal poses."""
+        self._last_params = params
+        self._last_frame = frame
+        self._last_fraction = float(fraction)
+        if self._overlay_data:
+            self._update_goal_overlays(params, frame, fraction, trace)
+            return
+        self._hide_overlay_artists()
+        self._draw_classic_pose(params, frame, trace)
 
-        The axis limits are deliberately left alone: the user may have panned
-        or zoomed, and a tick of the animation must not undo that.
-
-        Parameters
-        ----------
-        params : MechanismParams
-            Link dimensions.
-        frame : AnimationFrame
-            The pose to draw.
-        trace : bool
-            True to leave a trail behind the foot. The first pose of a
-            trajectory is drawn without one, because it is not a step of the
-            motion.
-        """
+    def _draw_classic_pose(
+        self,
+        params: MechanismParams,
+        frame: AnimationFrame,
+        trace: bool = True,
+    ) -> None:
+        """Draw one mechanism in the classic blue/orange styling."""
+        for artist in (
+            self.chassis_line,
+            self.left_proximal_line,
+            self.left_distal_line,
+            self.right_proximal_line,
+            self.right_distal_line,
+            self.toe_line,
+            self.motor_markers,
+            self.left_knee_marker,
+            self.right_knee_marker,
+            self.foot_marker,
+            self.trace_line,
+        ):
+            artist.set_visible(True)
+        self.motor_markers.set_label("Motors A, B")
+        self.foot_marker.set_label("Foot / Toe")
         signature = tuple(link_lengths(params).values())
         if signature != self._legend_signature:
             self._legend_signature = signature
@@ -4389,6 +4832,160 @@ class _AnimationView:
             self.toe_line.set_data([], [])
         if trace:
             self._extend_trace(frame)
+        self.canvas.draw_idle()
+
+    def _hide_overlay_goal(self, goal: str) -> None:
+        """Hide and clear every artist owned by one unchecked goal."""
+        for artist in self._overlay_artists[goal].values():
+            artist.set_visible(False)
+            artist.set_data([], [])
+            artist.set_label("_nolegend_")
+
+    def _hide_overlay_artists(self) -> None:
+        """Hide every multi-goal artist without deleting it."""
+        for goal in GOAL_ORDER:
+            self._hide_overlay_goal(goal)
+
+    def _hide_classic_pose(self, keep_motors: bool = False) -> None:
+        """Hide the classic linkage, optionally leaving its two motor pivots."""
+        for artist in (
+            self.chassis_line,
+            self.left_proximal_line,
+            self.left_distal_line,
+            self.right_proximal_line,
+            self.right_distal_line,
+            self.toe_line,
+            self.left_knee_marker,
+            self.right_knee_marker,
+            self.foot_marker,
+        ):
+            artist.set_visible(False)
+            artist.set_data([], [])
+            artist.set_label("_nolegend_")
+        self.motor_markers.set_visible(bool(keep_motors))
+        self.motor_markers.set_label("Motors A, B" if keep_motors else "_nolegend_")
+        if not keep_motors:
+            self.motor_markers.set_data([], [])
+        self.trace_line.set_visible(False)
+        self.trace_line.set_data([], [])
+
+    def _overlay_pose(self, goal: str, fraction: float) -> tuple[Any, AnimationFrame, Any]:
+        """Interpolate one goal at the primary trajectory's sample fraction."""
+        cached = self._overlay_data[goal]
+        params, frames = cached[0], cached[1]
+        mount = cached[3] if len(cached) > 3 else None
+        if not frames:
+            return params, AnimationFrame(
+                0, 0.0, np.zeros(2), np.zeros(2), np.zeros(2), np.zeros(2),
+                np.zeros(2), 0, False,
+            ), mount
+        return params, interpolate_frames(frames, float(fraction) % 1.0), mount
+
+    def _draw_overlay_goal(
+        self, goal: str, fraction: float, classic: bool = False
+    ) -> None:
+        """Make one checked goal visible and update its complete artist group."""
+        params, frame, result_mount = self._overlay_pose(goal, fraction)
+        artists = self._overlay_artists[goal]
+        for artist in artists.values():
+            artist.set_visible(True)
+        for artist in artists.values():
+            artist.set_label("_nolegend_")
+        artists["left_proximal"].set_label(GOAL_LABELS[goal])
+        if not frame.valid:
+            for artist in artists.values():
+                artist.set_data([], [])
+            return
+
+        base_left = np.asarray(params.base_left, dtype=np.float64)
+        base_right = np.asarray(params.base_right, dtype=np.float64)
+        knee_e = np.asarray(frame.knee_e, dtype=np.float64)
+        knee_f = np.asarray(frame.knee_f, dtype=np.float64)
+        foot = np.asarray(frame.foot, dtype=np.float64)
+        toe = None if frame.toe is None else np.asarray(frame.toe, dtype=np.float64)
+        mount = result_mount or self.mount
+        if self.box is not None and mount is not None:
+            stack = [base_left, base_right, knee_e, knee_f, foot]
+            if toe is not None:
+                stack.append(toe)
+            placed = local_to_world(np.vstack(stack), mount)
+            base_left, base_right, knee_e, knee_f, foot = placed[:5]
+            if toe is not None:
+                toe = placed[5]
+
+        goal_color = GOAL_COLORS[goal]
+        segment_colors = {
+            "chassis": CHASSIS_COLOR if classic else goal_color,
+            "left_proximal": LEFT_COLOR if classic else goal_color,
+            "left_distal": LEFT_COLOR if classic else goal_color,
+            "right_proximal": RIGHT_COLOR if classic else goal_color,
+            "right_distal": RIGHT_COLOR if classic else goal_color,
+        }
+        segments = {
+            "chassis": (base_left, base_right),
+            "left_proximal": (base_left, knee_e),
+            "left_distal": (knee_e, foot),
+            "right_proximal": (base_right, knee_f),
+            "right_distal": (knee_f, foot),
+        }
+        for name, (start, end) in segments.items():
+            artists[name].set_data([start[0], end[0]], [start[1], end[1]])
+            artists[name].set_color(segment_colors[name])
+        if toe is not None:
+            artists["toe"].set_visible(True)
+            artists["toe"].set_data([foot[0], toe[0]], [foot[1], toe[1]])
+            artists["toe"].set_color(TOE_COLOR if classic else goal_color)
+        else:
+            artists["toe"].set_visible(False)
+            artists["toe"].set_data([], [])
+        artists["motors"].set_data(
+            [base_left[0], base_right[0]], [base_left[1], base_right[1]]
+        )
+        artists["motors"].set_color(CHASSIS_COLOR if classic else goal_color)
+        artists["knees"].set_data(
+            [knee_e[0], knee_f[0]], [knee_e[1], knee_f[1]]
+        )
+        artists["knees"].set_color(LEFT_COLOR if classic else goal_color)
+        artists["foot"].set_data([foot[0]], [foot[1]])
+        artists["foot"].set_color(FOOT_COLOR if classic else goal_color)
+
+    def _update_goal_overlays(
+        self,
+        params: MechanismParams,
+        frame: AnimationFrame,
+        fraction: float,
+        trace: bool,
+    ) -> None:
+        """Synchronize every goal's visibility, coordinates, and legend entry."""
+        checked = self._overlay_checked
+        self._hide_classic_pose(keep_motors=True)
+        self._legend_signature = None
+
+        base_left = np.asarray(params.base_left, dtype=np.float64)
+        base_right = np.asarray(params.base_right, dtype=np.float64)
+        if self.mount is not None:
+            base_left, base_right = local_to_world(
+                np.vstack([base_left, base_right]), self.mount
+            )
+        self.motor_markers.set_data(
+            [base_left[0], base_right[0]], [base_left[1], base_right[1]]
+        )
+        self.motor_markers.set_color(CHASSIS_COLOR)
+
+        # Do not iterate only over checked goals: clearing all three groups on
+        # every frame is what prevents 3 -> 2 and 2 -> 1 ghost linkages.
+        for goal in GOAL_ORDER:
+            if goal in checked:
+                self._draw_overlay_goal(
+                    goal, fraction, classic=len(checked) == 1
+                )
+            else:
+                self._hide_overlay_goal(goal)
+
+        signature = (checked, len(checked) == 1)
+        if signature != self._overlay_legend_signature:
+            self._overlay_legend_signature = signature
+            refresh_legend(self.axes)
         self.canvas.draw_idle()
 
     def sync_legend(self, params: Any) -> None:
@@ -4797,6 +5394,58 @@ class _AnimationView:
             self._card_artists = draw_dimension_card(self.axes, rows)
         self.canvas.draw_idle()
 
+    def _motor_pair_status(self, message: str) -> None:
+        """Publish a two-click placement hint to the window."""
+        if self.on_motor_pair_status is not None:
+            self.on_motor_pair_status(message)
+
+    def cancel_motor_pair(self) -> bool:
+        """Clear a pending Motor A and its rubber-band preview."""
+        pending = self._pending_motor_a is not None
+        self._pending_motor_a = None
+        self.pending_motor_marker.set_data([], [])
+        self.motor_rubber_band.set_data([], [])
+        if pending:
+            self._motor_pair_status("Motor placement cancelled")
+        self.canvas.draw_idle()
+        return pending
+
+    def _place_motor_pair_point(self, point: np.ndarray) -> None:
+        """Consume one clamped click of the Motor A -> B placement tool."""
+        if self.box is None:
+            self._motor_pair_status("Enable Packaging mode to place motors")
+            return
+        if self._pending_motor_a is None:
+            self._pending_motor_a = np.asarray(point, dtype=np.float64).reshape(2).copy()
+            self.pending_motor_marker.set_data(
+                [float(self._pending_motor_a[0])], [float(self._pending_motor_a[1])]
+            )
+            self.motor_rubber_band.set_data([], [])
+            self._motor_pair_status("Motor A placed — click to place Motor B")
+            self.canvas.draw_idle()
+            return
+
+        first = self._pending_motor_a
+        second = np.asarray(point, dtype=np.float64).reshape(2)
+        if float(np.hypot(*(second - first))) < MIN_MOTOR_SPACING_MM:
+            self._motor_pair_status("Motors A and B must be at least 10 mm apart")
+            self.canvas.draw_idle()
+            return
+        self._pending_motor_a = None
+        self.pending_motor_marker.set_data([], [])
+        self.motor_rubber_band.set_data([], [])
+        if self.on_motor_pair_placed is not None:
+            self.on_motor_pair_placed(first.copy(), second.copy())
+        self.canvas.draw_idle()
+
+    def on_key_press(self, event: Any) -> None:
+        """Cancel a pending first click when the canvas receives Escape."""
+        if str(getattr(event, "key", "")).strip().lower() in ("escape", "esc"):
+            if self.on_cancel_pending is not None:
+                self.on_cancel_pending()
+            else:
+                self.cancel_motor_pair()
+
     def on_scroll(self, event: Any) -> None:
         """Zoom about the cursor when the wheel turns over the axes.
 
@@ -4891,6 +5540,9 @@ class _AnimationView:
             self.canvas.setCursor(Qt.CursorShape.ClosedHandCursor)
             self.canvas.draw_idle()
             return
+        if self.mode == "motor_pair":
+            self._place_motor_pair_point(point)
+            return
         if self.mode == "waypoints":
             self._notify_point(point)
             return
@@ -4922,6 +5574,15 @@ class _AnimationView:
             The matplotlib motion event.
         """
         if event.x is None or event.y is None:
+            return
+        if self.mode == "motor_pair" and self._pending_motor_a is not None:
+            cursor = self._data_point(event)
+            first = self._pending_motor_a
+            self.motor_rubber_band.set_data(
+                [float(first[0]), float(cursor[0])],
+                [float(first[1]), float(cursor[1])],
+            )
+            self.canvas.draw_idle()
             return
         if self._drag_target is not None:
             point = self._clamped_point(event)

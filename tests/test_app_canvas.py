@@ -16,6 +16,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from matplotlib.backend_bases import MouseEvent  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from five_bar.app import (  # noqa: E402
@@ -823,3 +825,77 @@ def test_gui_move_path_mode_updates_the_evaluated_path(window) -> None:
     targets = np.asarray(window.packaged_target_points(), dtype=np.float64)
     assert targets.shape == raw.shape
     assert np.allclose(targets, smoothed)
+
+
+# --------------------------------------------------------------------------
+# Two-click motor placement
+# --------------------------------------------------------------------------
+
+
+def _select_canvas_mode(window, mode: str) -> None:
+    """Select one canvas mode by its stable data key."""
+    index = window.canvas_mode_combo.findData(mode)
+    assert index >= 0
+    window.canvas_mode_combo.setCurrentIndex(index)
+
+
+@pytest.mark.gui
+def test_gui_two_click_motor_placement_clamps_and_locks_b(window) -> None:
+    """Two clicks commit one clamped, fixed A -> B motor placement."""
+    view = window.animation_view
+    window.slide_b_check.setChecked(True)
+    window.keep_horizontal_check.setChecked(True)
+    _select_canvas_mode(window, "motor_pair")
+    view.canvas.draw()
+
+    original = window.current_mount()
+    _click(view, -10.0, 260.0)
+
+    assert view._pending_motor_a is not None
+    assert view._pending_motor_a == pytest.approx(np.array([5.0, 245.0]), abs=1.0)
+    assert window.current_mount().motor_a == original.motor_a
+    assert window.status_label.text() == "Motor A placed — click to place Motor B"
+
+    _motion(view, 100.0, 100.0)
+    rubber = np.asarray(view.motor_rubber_band.get_xydata(), dtype=np.float64)
+    assert rubber.shape == (2, 2)
+    assert rubber[0] == pytest.approx(view._pending_motor_a)
+    assert rubber[1] == pytest.approx(np.array([100.0, 100.0]), abs=1.0)
+
+    _click(view, 260.0, -10.0)
+    mount = window.current_mount()
+    assert mount.motor_a == pytest.approx((5.0, 245.0), abs=1.0)
+    assert mount.motor_b == pytest.approx((245.0, 5.0), abs=1.0)
+    assert window.slide_b_check.isChecked() is False
+    assert view._pending_motor_a is None
+    assert len(view.motor_rubber_band.get_xydata()) == 0
+    assert len(view.pending_motor_marker.get_xydata()) == 0
+    assert window._live_timer.isActive() is True
+
+
+@pytest.mark.gui
+def test_gui_two_click_rejects_close_motors_and_cancels_cleanly(window) -> None:
+    """The 10 mm guard, Escape, and mode switches preserve a clean state."""
+    window.packaging_check.setChecked(False)
+    _select_canvas_mode(window, "motor_pair")
+    assert window.packaging_check.isChecked() is True
+    view = window.animation_view
+    view.canvas.draw()
+    original_b = window.current_mount().motor_b
+
+    _click(view, 80.0, 100.0)
+    _click(view, 85.0, 100.0)
+    assert window.status_label.text() == "Motors A and B must be at least 10 mm apart"
+    assert window.current_mount().motor_b == original_b
+    assert view._pending_motor_a is not None
+
+    QTest.keyClick(window, Qt.Key.Key_Escape)
+    assert view._pending_motor_a is None
+    assert len(view.pending_motor_marker.get_xydata()) == 0
+    assert len(view.motor_rubber_band.get_xydata()) == 0
+
+    _click(view, 80.0, 100.0)
+    assert view._pending_motor_a is not None
+    _select_canvas_mode(window, "view")
+    assert view._pending_motor_a is None
+    assert len(view.motor_rubber_band.get_xydata()) == 0
