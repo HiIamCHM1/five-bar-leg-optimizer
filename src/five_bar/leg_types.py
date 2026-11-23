@@ -183,7 +183,7 @@ class WalkingCycle:
         path = TaskPath(
             points=np.array(self.task_path.points, dtype=np.float64, copy=True),
             name=self.task_path.name,
-            closed=True,
+            closed=bool(self.task_path.closed),
         )
         path.points.setflags(write=False)
         if path.n_points != n:
@@ -193,8 +193,17 @@ class WalkingCycle:
         for name in ("p_mm", "v_mm_s", "a_mm_s2"):
             object.__setattr__(self, name, _array(getattr(self, name), name, shape=(n, 2), finite=True))
         object.__setattr__(self, "is_stance", _array(self.is_stance, "is_stance", dtype=bool, shape=(n,)))
-        phases = _array(self.phase_name, "phase_name", dtype="<U12", shape=(n,))
-        allowed = {"early_stance", "mid_stance", "late_stance", "swing"}
+        phases = _array(self.phase_name, "phase_name", dtype="<U32", shape=(n,))
+        allowed = {
+            "early_stance",
+            "mid_stance",
+            "late_stance",
+            "swing",
+            "swing_lift",
+            "swing_descent",
+            "stair_lift",
+            "stair_clear_and_land",
+        }
         if any(str(value) not in allowed for value in phases):
             raise ValueError("phase_name contains an unknown phase")
         object.__setattr__(self, "phase_name", phases)
@@ -202,9 +211,14 @@ class WalkingCycle:
         if not math.isfinite(center):
             raise ValueError("resolved stride_center_x_mm must be finite")
         object.__setattr__(self, "stride_center_x_mm", center)
-        expected_t = np.arange(n, dtype=np.float64) * self.dt_s
+        if path.closed:
+            expected_t = np.arange(n, dtype=np.float64) * self.dt_s
+            grid_error = "t_s must be the uniform endpoint=False cycle grid"
+        else:
+            expected_t = np.linspace(0.0, self.config.cycle_period_s, n)
+            grid_error = "t_s must be the uniform endpoint=True open-path grid"
         if not bool(np.allclose(self.t_s, expected_t, rtol=0.0, atol=1e-12)):
-            raise ValueError("t_s must be the uniform endpoint=False cycle grid")
+            raise ValueError(grid_error)
         object.__setattr__(self, "warnings", tuple(str(value) for value in self.warnings))
 
     @property
@@ -213,14 +227,20 @@ class WalkingCycle:
 
     @property
     def dt_s(self) -> float:
+        if not self.task_path.closed:
+            return self.config.cycle_period_s / (self.config.n_samples - 1)
         return self.config.cycle_period_s / self.config.n_samples
 
     @property
     def stance_duration_s(self) -> float:
+        if not self.task_path.closed:
+            return 0.0
         return self.config.duty_factor * self.config.cycle_period_s
 
     @property
     def swing_duration_s(self) -> float:
+        if not self.task_path.closed:
+            return self.config.cycle_period_s
         return (1.0 - self.config.duty_factor) * self.config.cycle_period_s
 
 

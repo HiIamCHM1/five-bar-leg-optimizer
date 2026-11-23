@@ -14,6 +14,17 @@ from .comparator import (
     compare_candidate_designs,
 )
 from .gait import generate_walking_cycle
+from .gait_presets import (
+    GaitPresetSpec,
+    GeneratedPresetTrajectory,
+    export_preset_metadata_json,
+    export_preset_optimizer_csv,
+    export_preset_timed_csv,
+    generate_preset_trajectory,
+    get_gait_preset,
+    list_gait_presets,
+    stair_outline_points,
+)
 from .leg_types import (
     ACTUATOR_ASSUMPTIONS,
     ActuatorCaseReport,
@@ -78,6 +89,15 @@ __all__ = [
     "GaitConfig",
     "WalkingCycle",
     "generate_walking_cycle",
+    "GaitPresetSpec",
+    "GeneratedPresetTrajectory",
+    "list_gait_presets",
+    "get_gait_preset",
+    "generate_preset_trajectory",
+    "stair_outline_points",
+    "export_preset_optimizer_csv",
+    "export_preset_timed_csv",
+    "export_preset_metadata_json",
     "ACTUATOR_ASSUMPTIONS",
     "ActuatorCaseReport",
     "ActuatorEvalConfig",

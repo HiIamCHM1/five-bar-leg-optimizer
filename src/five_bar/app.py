@@ -81,6 +81,7 @@ from .extended import (
     evaluate_extended_design,
     optimize_extended_design,
 )
+from . import gait_presets as gait_preset_module
 from .evaluator import evaluate_design
 from .io import export_csv, export_json, load_path, sample_paths
 from .kinematics import angle_diff, forward_kinematics
@@ -1120,6 +1121,12 @@ class MainWindow(QMainWindow):
         self.resize(2000, 500)
 
         self._path: TaskPath = sample_paths()[0]
+        self._path_b: TaskPath = STAIR_EXAMPLE
+        self._path_closed: dict[str, bool] = {
+            "A": bool(self._path.closed),
+            "B": bool(self._path_b.closed),
+        }
+        self._preset_trajectories: dict[str, Any] = {"A": None, "B": None}
         self._analysis: Any = None
         self._analysis_params: Any = None
         self._result: OptimizationResult | None = None
@@ -1175,6 +1182,7 @@ class MainWindow(QMainWindow):
         self._build_canvas_panel()
         self._build_design_panel()
         self._build_advanced_panel()
+        self._build_gait_preset_panel()
         self._build_bounds_panel()
         self._build_optimization_panel()
         self._build_robustness_panel()
@@ -1458,6 +1466,233 @@ class MainWindow(QMainWindow):
         layout.addRow("toe angle [deg]", self.toe_angle_spin)
         self.advanced_group = group
 
+    def _build_gait_preset_panel(self) -> None:
+        """Build the collapsible library inside the existing Box & Paths tab."""
+        group = QGroupBox("Gait Preset Library")
+        group.setCheckable(True)
+        group.setChecked(True)
+        outer = QVBoxLayout(group)
+        outer.setContentsMargins(6, 6, 6, 6)
+        content = QWidget()
+        layout = _sidebar_form(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(content)
+        group.toggled.connect(content.setVisible)
+        self.gait_preset_content = content
+
+        self.gait_preset_combo = QComboBox()
+        for spec in gait_preset_module.list_gait_presets():
+            self.gait_preset_combo.addItem(spec.preset_id, spec.preset_id)
+        self.gait_scale_combo = QComboBox()
+        for label, mode in (
+            ("Relative to H", "relative"),
+            ("Absolute (mm)", "absolute"),
+            ("Original Robot", "use_original_dimensions"),
+        ):
+            self.gait_scale_combo.addItem(label, mode)
+        self.gait_h_spin = _spin(1.0, 2000.0, 120.0, decimals=2)
+        self.gait_riser_spin = _spin(1.0, 2000.0, 178.0, decimals=2)
+        self.gait_tread_spin = _spin(1.0, 2000.0, 279.0, decimals=2)
+
+        self.load_preset_a_button = QPushButton("Load as Path A")
+        self.load_preset_a_button.clicked.connect(
+            lambda: self.load_gait_preset("A")
+        )
+        self.load_preset_b_button = QPushButton("Load as Path B (Stair)")
+        self.load_preset_b_button.clicked.connect(
+            lambda: self.load_gait_preset("B")
+        )
+        self.export_preset_button = QPushButton("Export Preset CSVs...")
+        self.export_preset_button.clicked.connect(self._on_export_preset_clicked)
+        self.gait_preset_note = _wrapped_label("")
+
+        for widget in (
+            self.gait_preset_combo,
+            self.gait_scale_combo,
+            self.gait_h_spin,
+            self.gait_riser_spin,
+            self.gait_tread_spin,
+            self.load_preset_a_button,
+            self.load_preset_b_button,
+            self.export_preset_button,
+        ):
+            _shrinkable(widget, widget.sizeHint().width())
+        _compact_combo(self.gait_preset_combo)
+        _compact_combo(self.gait_scale_combo)
+
+        layout.addRow("preset", self.gait_preset_combo)
+        layout.addRow("scale mode", self.gait_scale_combo)
+        layout.addRow("H [mm]", self.gait_h_spin)
+        layout.addRow("Riser [mm]", self.gait_riser_spin)
+        layout.addRow("Tread [mm]", self.gait_tread_spin)
+        layout.addRow(self.load_preset_a_button)
+        layout.addRow(self.load_preset_b_button)
+        layout.addRow(self.export_preset_button)
+        layout.addRow(self.gait_preset_note)
+
+        self.gait_preset_combo.currentIndexChanged.connect(
+            self._on_gait_preset_selected
+        )
+        self.gait_scale_combo.currentIndexChanged.connect(
+            self._on_gait_scale_selected
+        )
+        self.gait_h_spin.valueChanged.connect(self._on_gait_h_changed)
+        self.gait_preset_group = group
+        self._sync_gait_preset_controls(reset_dimensions=True)
+
+    def _on_gait_preset_selected(self, _index: int = 0) -> None:
+        spec = gait_preset_module.get_gait_preset(
+            str(self.gait_preset_combo.currentData())
+        )
+        self.gait_scale_combo.blockSignals(True)
+        self.gait_scale_combo.setCurrentIndex(
+            max(0, self.gait_scale_combo.findData(spec.default_scale_mode))
+        )
+        self.gait_scale_combo.blockSignals(False)
+        self._sync_gait_preset_controls(reset_dimensions=True)
+
+    def _on_gait_scale_selected(self, _index: int = 0) -> None:
+        self._sync_gait_preset_controls(reset_dimensions=True)
+
+    def _on_gait_h_changed(self, _value: float = 0.0) -> None:
+        # Absolute terrain is deliberately not rewritten when H changes.
+        if self.gait_scale_combo.currentData() == "relative":
+            self._sync_gait_preset_controls(reset_dimensions=True)
+
+    def _sync_gait_preset_controls(self, reset_dimensions: bool = False) -> None:
+        spec = gait_preset_module.get_gait_preset(
+            str(self.gait_preset_combo.currentData())
+        )
+        stair = not spec.closed
+        for spin in (self.gait_riser_spin, self.gait_tread_spin):
+            spin.setVisible(stair)
+            spin.setEnabled(stair)
+        if stair and reset_dimensions:
+            mode = str(self.gait_scale_combo.currentData())
+            reference = (
+                spec.reference_H_mm
+                if mode == "use_original_dimensions"
+                else float(self.gait_h_spin.value())
+            )
+            if mode == "relative":
+                riser = spec.normalized["riser_over_H"] * reference
+                tread = spec.normalized["tread_over_H"] * reference
+            else:
+                dimensions = spec.absolute or {
+                    "riser_mm": spec.normalized["riser_over_H"] * spec.reference_H_mm,
+                    "tread_mm": spec.normalized["tread_over_H"] * spec.reference_H_mm,
+                }
+                riser = dimensions["riser_mm"]
+                tread = dimensions["tread_mm"]
+            for spin, value in (
+                (self.gait_riser_spin, riser),
+                (self.gait_tread_spin, tread),
+            ):
+                spin.blockSignals(True)
+                spin.setValue(float(value))
+                spin.blockSignals(False)
+        self.gait_preset_note.setText(
+            f"{spec.classification} · {spec.source_title}\n{spec.warning}"
+        )
+
+    def current_gait_preset_trajectory(self, x_center_mm: float | None = None):
+        """Generate the selected preset once from the current library inputs."""
+        preset_id = str(self.gait_preset_combo.currentData())
+        spec = gait_preset_module.get_gait_preset(preset_id)
+        mode = str(self.gait_scale_combo.currentData())
+        center = (
+            float(self.d_spin.value()) / 2.0
+            if x_center_mm is None
+            else float(x_center_mm)
+        )
+        overrides: dict[str, float] = {}
+        if not spec.closed and mode == "absolute":
+            overrides = {
+                "riser_mm": float(self.gait_riser_spin.value()),
+                "tread_mm": float(self.gait_tread_spin.value()),
+            }
+        return gait_preset_module.generate_preset_trajectory(
+            preset_id,
+            H_mm=float(self.gait_h_spin.value()),
+            scale_mode=mode,
+            n_samples=100,
+            x_center_mm=center,
+            **overrides,
+        )
+
+    def load_gait_preset(self, which: str = "A") -> TaskPath:
+        """Load one fixed preset into Path A or B with its exact closure."""
+        if which not in ("A", "B"):
+            raise ValueError("which must be 'A' or 'B'")
+        trajectory = self.current_gait_preset_trajectory()
+        path = trajectory.to_task_path()
+        self._preset_trajectories[which] = trajectory
+        self._path_closed[which] = trajectory.closed
+        if which == "A":
+            self._path = path
+        else:
+            self._path_b = path
+            self.secondary_path_check.setChecked(True)
+
+        local = np.asarray(path.points, dtype=np.float64).reshape(-1, 2)
+        raw = self._raw_for(which)
+        raw.clear()
+        if self.packaging_check.isChecked():
+            placed = local_to_world(local, self.current_mount())
+            raw.extend((float(x), float(y)) for x, y in placed)
+        self._target_path = which
+        self.target_path_combo.blockSignals(True)
+        self.target_path_combo.setCurrentIndex(
+            max(0, self.target_path_combo.findData(which))
+        )
+        self.target_path_combo.blockSignals(False)
+        self.closed_check.blockSignals(True)
+        self.closed_check.setChecked(trajectory.closed)
+        self.closed_check.blockSignals(False)
+        self._invalidate_goal_results()
+        self._sync_path_controls()
+        self._refresh_drawn_path()
+        self._after_packaging_change()
+        self._request_live_update()
+        self.status_label.setText(
+            f"Loaded {trajectory.preset_id} into Path {which} "
+            f"({'closed' if trajectory.closed else 'open'})."
+        )
+        return self.current_path()
+
+    def export_gait_preset(self, directory: str | Path) -> tuple[Path, Path, Path]:
+        """Write the optimizer, timed, and provenance files of one preset."""
+        trajectory = self.current_gait_preset_trajectory()
+        folder = Path(directory)
+        stem = trajectory.preset_id
+        return (
+            gait_preset_module.export_preset_optimizer_csv(
+                trajectory, folder / f"{stem}_optimizer.csv"
+            ),
+            gait_preset_module.export_preset_timed_csv(
+                trajectory, folder / f"{stem}_timed.csv"
+            ),
+            gait_preset_module.export_preset_metadata_json(
+                trajectory, folder / f"{stem}_meta.json"
+            ),
+        )
+
+    def _on_export_preset_clicked(self) -> None:
+        name = QFileDialog.getExistingDirectory(
+            self, "Export gait preset", str(self.export_directory)
+        )
+        if not name:
+            return
+        try:
+            written = self.export_gait_preset(name)
+        except Exception as exc:  # noqa: BLE001 - report I/O at the GUI boundary
+            self.status_label.setText(f"preset export failed: {exc}")
+            return
+        self.export_directory = Path(name)
+        self.status_label.setText(
+            "Wrote " + ", ".join(path.name for path in written)
+        )
+
     def _build_robustness_panel(self) -> None:
         """Build the robustness panel: the ground guard, path B, and the goal."""
         group = QGroupBox("Robustness && Gait")
@@ -1525,7 +1760,12 @@ class MainWindow(QMainWindow):
         self.sidebar_tabs.setDocumentMode(True)
 
         self.box_paths_page = self._scroll_page(
-            [self.task_group, self.packaging_group, self.canvas_group]
+            [
+                self.task_group,
+                self.gait_preset_group,
+                self.packaging_group,
+                self.canvas_group,
+            ]
         )
         self.linkage_page = self._scroll_page(
             [self.design_group, self.advanced_group, self.bounds_group]
@@ -1935,7 +2175,7 @@ class MainWindow(QMainWindow):
             self.path_combo.setCurrentIndex(self.path_combo.count() - 1)
         self.path_combo.blockSignals(False)
         self.closed_check.blockSignals(True)
-        self.closed_check.setChecked(bool(self._path.closed))
+        self.closed_check.setChecked(self._path_closed[self._target_path])
         self.closed_check.blockSignals(False)
 
     def current_box(self) -> PackagingBox:
@@ -2047,7 +2287,7 @@ class MainWindow(QMainWindow):
         TaskPath
             The built-in example of that gait.
         """
-        return STAIR_EXAMPLE if which == "B" else self._path
+        return self._path_b if which == "B" else self._path
 
     def _raw_for(self, which: str) -> list[tuple[float, float]]:
         """The drawn vertices of one of the two gaits.
@@ -2084,7 +2324,7 @@ class MainWindow(QMainWindow):
             return smooth_path_points(
                 np.asarray(raw, dtype=np.float64).reshape(-1, 2),
                 self._smooth_level,
-                closed=bool(self.closed_check.isChecked()),
+                closed=self._path_closed[which],
                 box=self.current_box(),
             )
         example = self._example_for(which)
@@ -2107,7 +2347,7 @@ class MainWindow(QMainWindow):
         TaskPath
             The path, reopened or closed as the toggle says.
         """
-        closed = bool(self.closed_check.isChecked())
+        closed = self._path_closed[which]
         example = self._example_for(which)
         raw = self._raw_for(which)
         if self.packaging_check.isChecked():
@@ -2172,7 +2412,7 @@ class MainWindow(QMainWindow):
         return smooth_path_points(
             raw,
             self._smooth_level,
-            closed=bool(self.closed_check.isChecked()),
+            closed=self._path_closed[self._target_path],
             box=self.current_box(),
         )
 
@@ -2317,6 +2557,8 @@ class MainWindow(QMainWindow):
             name="Leg Lab walking gait",
             closed=True,
         )
+        self._path_closed["A"] = True
+        self._preset_trajectories["A"] = None
         self._invalidate_goal_results()
         self._target_path = "A"
         self.target_path_combo.blockSignals(True)
@@ -2345,7 +2587,7 @@ class MainWindow(QMainWindow):
         if self.packaging_check.isChecked():
             points = world_to_local(points, self.current_mount())
         self.leg_lab.set_optimizer_path(
-            TaskPath(points=points, name=path.name, closed=True)
+            TaskPath(points=points, name=path.name, closed=path.closed)
         )
 
     def _dimension_rows(self, report: Any) -> list[tuple[str, str, str]]:
@@ -2665,6 +2907,8 @@ class MainWindow(QMainWindow):
                 closed=True,
             )
         self._path = task_path
+        self._path_closed["A"] = bool(task_path.closed)
+        self._preset_trajectories["A"] = None
         self._invalidate_goal_results()
         self._sync_path_controls()
         return task_path
@@ -2964,6 +3208,7 @@ class MainWindow(QMainWindow):
                 self._chassis_path(),
                 figure=self._page_figures.get(self.mechanism_page),
             )
+        self._draw_stair_context(mechanism.axes[0])
         self._page_figures[self.mechanism_page] = mechanism
         self._show_figure(self.mechanism_page, mechanism)
 
@@ -3049,6 +3294,7 @@ class MainWindow(QMainWindow):
             figure=self._page_figures.get(self.mechanism_page),
             card_rows=rows,
         )
+        self._draw_stair_context(mechanism.axes[0])
         self._page_figures[self.mechanism_page] = mechanism
         self._show_figure(self.mechanism_page, mechanism)
 
@@ -3097,6 +3343,7 @@ class MainWindow(QMainWindow):
             ),
             closed=bool(self.current_path().closed),
             secondary_points=self._secondary_in_drawing_frame(),
+            stair_points=self._combined_stair_context(),
         )
         self.animation_slider.setEnabled(bool(self._frames))
         self._sync_goal_overlays()
@@ -3139,6 +3386,7 @@ class MainWindow(QMainWindow):
             self.current_params(),
             self._target_in_drawing_frame(),
             closed=bool(path.closed),
+            stair_points=self._combined_stair_context(),
         )
         self.animation_slider.setEnabled(False)
 
@@ -3215,6 +3463,48 @@ class MainWindow(QMainWindow):
         if not self.packaging_check.isChecked():
             return array
         return local_to_world(array, self.current_mount())
+
+    def _active_stair_paths(self) -> tuple[str, ...]:
+        """Paths whose stair terrain belongs in the current drawing context."""
+        active = [self._target_path]
+        if self.current_secondary_path() is not None:
+            active.append("B" if self._target_path == "A" else "A")
+        return tuple(active)
+
+    def _stair_context_for(self, which: str) -> np.ndarray:
+        trajectory = self._preset_trajectories.get(which)
+        if trajectory is None or trajectory.closed:
+            return np.zeros((0, 2), dtype=np.float64)
+        points = gait_preset_module.stair_outline_points(trajectory)
+        return self._drawing_frame(points)
+
+    def _combined_stair_context(self) -> np.ndarray:
+        chunks: list[np.ndarray] = []
+        for which in self._active_stair_paths():
+            points = self._stair_context_for(which)
+            if points.size:
+                if chunks:
+                    chunks.append(np.full((1, 2), np.nan, dtype=np.float64))
+                chunks.append(points)
+        if not chunks:
+            return np.zeros((0, 2), dtype=np.float64)
+        return np.vstack(chunks)
+
+    def _draw_stair_context(self, axes: Any) -> None:
+        """Lightly draw point-clearance terrain, never a collision verdict."""
+        for which in self._active_stair_paths():
+            points = self._stair_context_for(which)
+            if points.size:
+                axes.plot(
+                    points[:, 0],
+                    points[:, 1],
+                    color="0.55",
+                    linewidth=1.2,
+                    linestyle="--",
+                    alpha=0.75,
+                    label=f"Stair terrain Path {which} (point context)",
+                    zorder=0,
+                )
 
     def _show_figure(self, page: QWidget, figure: Figure) -> None:
         """Put a figure into a tab page.
@@ -3629,6 +3919,8 @@ class MainWindow(QMainWindow):
         path = self.path_combo.itemData(index)
         if isinstance(path, TaskPath):
             self._path = path
+            self._path_closed["A"] = bool(path.closed)
+            self._preset_trajectories["A"] = None
             self._invalidate_goal_results()
             self._sync_path_controls()
             self._request_live_update()
@@ -3642,7 +3934,12 @@ class MainWindow(QMainWindow):
         checked : bool
             The new state of the toggle.
         """
-        self._path = self.current_path()
+        which = self._target_path
+        self._path_closed[which] = bool(checked)
+        if which == "A":
+            self._path = self.current_path()
+        else:
+            self._path_b = self.current_path()
         self._invalidate_goal_results()
         self._request_live_update()
 
@@ -3707,6 +4004,9 @@ class MainWindow(QMainWindow):
             The new index of the target picker.
         """
         self._target_path = str(self.target_path_combo.currentData())
+        self.closed_check.blockSignals(True)
+        self.closed_check.setChecked(self._path_closed[self._target_path])
+        self.closed_check.blockSignals(False)
         self._invalidate_goal_results()
         self._refresh_drawn_path()
         self._request_live_update()
@@ -4403,6 +4703,10 @@ class _AnimationView:
             label="_nolegend_",
             zorder=0,
         )
+        (self.stair_context_line,) = self.axes.plot(
+            [], [], color="0.55", linewidth=1.2, linestyle="--",
+            alpha=0.75, label="_nolegend_", zorder=0,
+        )
         (self.trace_line,) = self.axes.plot(
             [], [], color=FOOT_COLOR, linewidth=1.5, alpha=0.35, zorder=3
         )
@@ -4606,6 +4910,7 @@ class _AnimationView:
         target_points: np.ndarray | None = None,
         closed: bool = False,
         secondary_points: np.ndarray | None = None,
+        stair_points: np.ndarray | None = None,
     ) -> AnimationEnvelope:
         """Load a trajectory into the view and fit the axes to it.
 
@@ -4627,7 +4932,20 @@ class _AnimationView:
         AnimationEnvelope
             The bounding box the axes were fitted to.
         """
-        self.envelope = self._trajectory_envelope(frames, params, target_points)
+        self.envelope = self._trajectory_envelope(
+            frames, params, target_points, stair_points
+        )
+        stairs = (
+            np.asarray(stair_points, dtype=np.float64).reshape(-1, 2)
+            if stair_points is not None
+            else np.zeros((0, 2), dtype=np.float64)
+        )
+        if stairs.size:
+            self.stair_context_line.set_data(stairs[:, 0], stairs[:, 1])
+            self.stair_context_line.set_label("Stair terrain (point context)")
+        else:
+            self.stair_context_line.set_data([], [])
+            self.stair_context_line.set_label("_nolegend_")
         # A new trajectory starts with a clean trail.
         self._trace.clear()
         self.trace_line.set_data([], [])
@@ -4663,6 +4981,7 @@ class _AnimationView:
         frames: list[AnimationFrame],
         params: MechanismParams,
         target_points: np.ndarray | None,
+        stair_points: np.ndarray | None = None,
     ) -> AnimationEnvelope:
         """The bounding box of the trajectory in the frame the canvas draws in.
 
@@ -4680,8 +4999,18 @@ class _AnimationView:
         AnimationEnvelope
             The bounding box of the whole trajectory.
         """
+        envelope_targets = target_points
+        if stair_points is not None:
+            stairs = np.asarray(stair_points, dtype=np.float64).reshape(-1, 2)
+            if stairs.size:
+                targets = (
+                    np.zeros((0, 2), dtype=np.float64)
+                    if target_points is None
+                    else np.asarray(target_points, dtype=np.float64).reshape(-1, 2)
+                )
+                envelope_targets = np.vstack((targets, stairs))
         if self.mount is None:
-            return animation_envelope(frames, params, target_points)
+            return animation_envelope(frames, params, envelope_targets)
         moved = [
             replace(
                 frame,
@@ -4691,7 +5020,7 @@ class _AnimationView:
             )
             for frame in frames
         ]
-        return animation_envelope(moved, params, target_points)
+        return animation_envelope(moved, params, envelope_targets)
 
     def fit_view(self) -> None:
         """Show the whole envelope with a margin around it."""

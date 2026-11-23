@@ -51,6 +51,7 @@ from . import actuators as actuators_module
 from . import clearance as clearance_module
 from . import comparator as comparator_module
 from . import gait as gait_module
+from . import gait_presets as gait_preset_module
 from .diagnostics import draw_clearance_witnesses
 from .extended import ExtendedLinkParams, extended_ik
 from .leg_types import (
@@ -392,6 +393,7 @@ class LegLabWidget(QWidget):
         self.optimizer_attached = False
         self.witness_artists: list = []
         self._cycle: WalkingCycle | None = None
+        self._preset_trajectory = None
         self._actuator_report = None
         self._clearance_report = None
         self._candidate_verdicts: dict[str, str] = {}
@@ -469,6 +471,7 @@ class LegLabWidget(QWidget):
         self.path_source_combo = QComboBox()
         self.path_source_combo.addItem("Standard Walking Gait", "standard")
         self.path_source_combo.addItem("Optimizer's Custom Path", "custom")
+        self.path_source_combo.addItem("Gait Preset Library", "preset")
         self.path_source_combo.currentIndexChanged.connect(self._on_path_source_changed)
         path_form.addRow("Path Source", self.path_source_combo)
         scenario_layout.addLayout(path_form)
@@ -500,6 +503,42 @@ class LegLabWidget(QWidget):
         ):
             gait_form.addRow(label, widget)
         scenario_layout.addLayout(gait_form)
+
+        self.preset_controls = QWidget()
+        preset_form = QFormLayout(self.preset_controls)
+        preset_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+        self.preset_combo = QComboBox()
+        for spec in gait_preset_module.list_gait_presets():
+            self.preset_combo.addItem(spec.preset_id, spec.preset_id)
+        self.preset_scale_combo = QComboBox()
+        for label, mode in (
+            ("Relative to H", "relative"),
+            ("Absolute (mm)", "absolute"),
+            ("Original Robot", "use_original_dimensions"),
+        ):
+            self.preset_scale_combo.addItem(label, mode)
+        self.preset_h_spin = _spin(1.0, 2000.0, 120.0)
+        self.preset_period_spin = _spin(0.05, 30.0, 0.80, decimals=3)
+        self.preset_riser_spin = _spin(1.0, 2000.0, 178.0)
+        self.preset_tread_spin = _spin(1.0, 2000.0, 279.0)
+        self.preset_metadata_label = _wrapped_label("")
+        for label, widget in (
+            ("Preset", self.preset_combo),
+            ("Scale mode", self.preset_scale_combo),
+            ("H [mm]", self.preset_h_spin),
+            ("Period / Swing [s]", self.preset_period_spin),
+            ("Riser [mm]", self.preset_riser_spin),
+            ("Tread [mm]", self.preset_tread_spin),
+        ):
+            preset_form.addRow(label, widget)
+        preset_form.addRow(self.preset_metadata_label)
+        scenario_layout.addWidget(self.preset_controls)
+        self.preset_controls.setVisible(False)
+        self.preset_combo.currentIndexChanged.connect(self._on_preset_selected)
+        self.preset_scale_combo.currentIndexChanged.connect(self._on_preset_scale_selected)
+        self.preset_h_spin.valueChanged.connect(self._on_preset_h_changed)
+        self._sync_preset_controls(reset_dimensions=True, reset_timing=True)
+
         self.auto_center_check = QCheckBox("Auto-center stride under motors (x = d / 2)")
         self.auto_center_check.setChecked(True)
         self.auto_center_check.toggled.connect(self._on_auto_center_toggled)
@@ -586,6 +625,9 @@ class LegLabWidget(QWidget):
             self.max_speed_spin,
             self.min_clearance_spin,
             self.min_hinge_spin,
+            self.preset_period_spin,
+            self.preset_riser_spin,
+            self.preset_tread_spin,
         ):
             widget.valueChanged.connect(self._on_scenario_changed)
         self.controls_panel = panel
@@ -961,6 +1003,7 @@ class LegLabWidget(QWidget):
         self.matrix_report = None
         self.matrix_table.setRowCount(0)
         self._cycle = None
+        self._preset_trajectory = None
         self._actuator_report = None
         self._clearance_report = None
         self._poses = None
@@ -1169,17 +1212,143 @@ class LegLabWidget(QWidget):
         self.stride_spin.setEnabled(not checked)
         self._on_scenario_changed()
 
-    def _on_path_source_changed(self) -> None:
-        custom = self.path_source_combo.currentData() == "custom"
-        self.path_note_label.setText(
-            "Custom paths apply Stance load [N] as a constant vertical payload across the full cycle. The path is resampled periodically over Step period [s]."
-            if custom
-            else "Walking Gait keeps stance and swing loads separate. Send Gait to Optimizer copies the chassis-frame cycle to Path A."
+    def _on_preset_selected(self, _index: int = 0) -> None:
+        spec = gait_preset_module.get_gait_preset(str(self.preset_combo.currentData()))
+        self.preset_scale_combo.blockSignals(True)
+        self.preset_scale_combo.setCurrentIndex(
+            max(0, self.preset_scale_combo.findData(spec.default_scale_mode))
         )
+        self.preset_scale_combo.blockSignals(False)
+        self._sync_preset_controls(reset_dimensions=True, reset_timing=True)
+        self._on_scenario_changed()
+
+    def _on_preset_scale_selected(self, _index: int = 0) -> None:
+        self._sync_preset_controls(reset_dimensions=True, reset_timing=False)
+        self._on_scenario_changed()
+
+    def _on_preset_h_changed(self, _value: float = 0.0) -> None:
+        # Timing and Stance load are independent inputs and are never touched.
+        if self.preset_scale_combo.currentData() == "relative":
+            self._sync_preset_controls(reset_dimensions=True, reset_timing=False)
+        self._on_scenario_changed()
+
+    def _sync_preset_controls(
+        self, reset_dimensions: bool = False, reset_timing: bool = False
+    ) -> None:
+        spec = gait_preset_module.get_gait_preset(str(self.preset_combo.currentData()))
+        stair = not spec.closed
+        for spin in (self.preset_riser_spin, self.preset_tread_spin):
+            spin.setVisible(stair)
+            spin.setEnabled(stair)
+        if reset_timing:
+            value = spec.timing[
+                "period_s" if spec.closed else "swing_duration_s"
+            ]
+            self.preset_period_spin.blockSignals(True)
+            self.preset_period_spin.setValue(float(value))
+            self.preset_period_spin.blockSignals(False)
+        if stair and reset_dimensions:
+            mode = str(self.preset_scale_combo.currentData())
+            reference = (
+                spec.reference_H_mm
+                if mode == "use_original_dimensions"
+                else float(self.preset_h_spin.value())
+            )
+            if mode == "relative":
+                riser = spec.normalized["riser_over_H"] * reference
+                tread = spec.normalized["tread_over_H"] * reference
+            else:
+                dimensions = spec.absolute or {
+                    "riser_mm": spec.normalized["riser_over_H"] * spec.reference_H_mm,
+                    "tread_mm": spec.normalized["tread_over_H"] * spec.reference_H_mm,
+                }
+                riser = dimensions["riser_mm"]
+                tread = dimensions["tread_mm"]
+            for spin, value in (
+                (self.preset_riser_spin, riser),
+                (self.preset_tread_spin, tread),
+            ):
+                spin.blockSignals(True)
+                spin.setValue(float(value))
+                spin.blockSignals(False)
+        self._update_preset_metadata()
+
+    def _update_preset_metadata(self, trajectory=None) -> None:
+        spec = gait_preset_module.get_gait_preset(str(self.preset_combo.currentData()))
+        lines = [f"{spec.classification} · {spec.source_title}"]
+        if not spec.closed:
+            clearance = None if trajectory is None else trajectory.stair_point_clearance_mm
+            if clearance is None:
+                lines.append("Point clearance only — not full-leg terrain collision")
+            else:
+                lines.append(
+                    "Point clearance only — not full-leg terrain collision: "
+                    f"dy {clearance['dy_at_nosing_mm']:.3f} mm; "
+                    f"minimum {clearance['min_euclidean_point_clearance_mm']:.3f} mm"
+                )
+        lines.extend(spec.warnings)
+        self.preset_metadata_label.setText("\n".join(lines))
+
+    def current_preset_trajectory(self):
+        """Resolve one fixed preset in the Lab's chassis frame."""
+        design = self.current_design()
+        center = (
+            design.params.d / 2.0
+            if self.auto_center_check.isChecked()
+            else float(self.stride_spin.value())
+        )
+        spec = gait_preset_module.get_gait_preset(str(self.preset_combo.currentData()))
+        mode = str(self.preset_scale_combo.currentData())
+        overrides: dict[str, float] = {}
+        if not spec.closed and mode == "absolute":
+            overrides = {
+                "riser_mm": float(self.preset_riser_spin.value()),
+                "tread_mm": float(self.preset_tread_spin.value()),
+            }
+        return gait_preset_module.generate_preset_trajectory(
+            spec.preset_id,
+            H_mm=float(self.preset_h_spin.value()),
+            scale_mode=mode,
+            period_s=float(self.preset_period_spin.value()),
+            n_samples=int(self.samples_spin.value()),
+            x_center_mm=center,
+            **overrides,
+        )
+
+    def _preset_cycle(self) -> WalkingCycle:
+        trajectory = self.current_preset_trajectory()
+        self._preset_trajectory = trajectory
+        self._update_preset_metadata(trajectory)
+        return trajectory.to_walking_cycle(mount=self.current_design().mount)
+
+    def _on_path_source_changed(self) -> None:
+        source = self.path_source_combo.currentData()
+        custom = source == "custom"
+        preset = source == "preset"
+        self.preset_controls.setVisible(preset)
+        if custom:
+            note = (
+                "Custom paths apply Stance load [N] as a constant vertical payload "
+                "across the full cycle. The path is resampled periodically over "
+                "Step period [s]."
+            )
+        elif preset:
+            note = (
+                "Gait Preset Library uses fixed analytical samples. H changes only "
+                "the resolved geometry; Period / Swing and Stance load stay independent."
+            )
+            self._sync_preset_controls(reset_dimensions=False, reset_timing=False)
+        else:
+            note = (
+                "Walking Gait keeps stance and swing loads separate. Send Gait to "
+                "Optimizer copies the chassis-frame cycle to Path A."
+            )
+        self.path_note_label.setText(note)
         self._on_scenario_changed()
 
     def _on_scenario_changed(self, *_args) -> None:
         self._cycle = None
+        self._preset_trajectory = None
         self._actuator_report = None
         self._clearance_report = None
         if self.current_candidate is not None:
@@ -1240,9 +1409,17 @@ class LegLabWidget(QWidget):
 
     def run_gait(self):
         design = self.current_design()
-        cycle = self._custom_cycle() if self.path_source_combo.currentData() == "custom" else generate_walking_cycle(
-            self.current_gait_config(), mount=design.mount
-        )
+        source = self.path_source_combo.currentData()
+        if source == "custom":
+            cycle = self._custom_cycle()
+            self._preset_trajectory = None
+        elif source == "preset":
+            cycle = self._preset_cycle()
+        else:
+            cycle = generate_walking_cycle(
+                self.current_gait_config(), mount=design.mount
+            )
+            self._preset_trajectory = None
         self._cycle = cycle
         self._poses = extended_ik(design.params, cycle.p_mm, design.eval_config.mode)
         self._gait_axis_limits = self._fixed_gait_limits(
@@ -1314,9 +1491,10 @@ class LegLabWidget(QWidget):
     def run_comparison(self) -> None:
         if self._thread is not None:
             return
-        if self.path_source_combo.currentData() == "custom":
+        if self.path_source_combo.currentData() in ("custom", "preset"):
             self.status_label.setText(
-                "Custom-path inspection is available above. The headless comparison matrix currently accepts gait scenarios only."
+                "Custom and preset-path inspection is available above. The headless "
+                "comparison matrix currently accepts standard gait scenarios only."
             )
             return
         designs = self.candidates or [self.current_design()]
@@ -1643,6 +1821,8 @@ class LegLabWidget(QWidget):
         else:
             labelled = set()
             for sample in range(cycle.n_samples):
+                if sample + 1 >= cycle.n_samples and not cycle.task_path.closed:
+                    continue
                 following = (sample + 1) % cycle.n_samples
                 stance = bool(cycle.is_stance[sample])
                 key = "stance" if stance else "swing"
@@ -1654,12 +1834,19 @@ class LegLabWidget(QWidget):
                     label=key.capitalize() if key not in labelled else "_nolegend_",
                 )
                 labelled.add(key)
-            height = -float(self.ride_spin.value())
+            height = -float(cycle.config.ride_height_mm)
             stance_points = points[np.asarray(cycle.is_stance, dtype=bool)]
             if stance_points.size:
                 low = float(np.min(stance_points[:, 0]))
                 high = float(np.max(stance_points[:, 0]))
                 axes.fill_between([low, high], [height - 3.0, height - 3.0], [height, height], color="tab:green", alpha=0.18, hatch="///", edgecolor="tab:green")
+        if self._preset_trajectory is not None and not self._preset_trajectory.closed:
+            stair = gait_preset_module.stair_outline_points(self._preset_trajectory)
+            axes.plot(
+                stair[:, 0], stair[:, 1], color="0.55", linewidth=1.2,
+                linestyle="--", alpha=0.75,
+                label="Stair terrain (point clearance only)", zorder=0,
+            )
         a, b = self._pose_points(design, self._poses, index, None)[:2]
         axes.plot([a[0], b[0]], [a[1], b[1]], color="0.2", linewidth=4.0, label="Chassis A-B")
         axes.plot([a[0], b[0]], [a[1], b[1]], "s", color="0.15", markersize=8, label="Motors A, B")
@@ -1849,7 +2036,11 @@ class LegLabWidget(QWidget):
         points = np.asarray(cycle.p_mm, dtype=np.float64).reshape(-1, 2)
         if mount is not None:
             points = local_to_world(points, mount)
-        closed = np.vstack((points, points[0]))
+        closed = (
+            np.vstack((points, points[0]))
+            if cycle.task_path.closed
+            else points
+        )
         closest_pair = getattr(report, "closest_pair", None) or ()
 
         def draw_hardware(target, pose_index: int, highlight: bool = True) -> dict[str, object]:
@@ -2070,8 +2261,20 @@ class LegLabWidget(QWidget):
         self._update_utilization_bars(report)
         if cases:
             case = cases[0]
-            peak_torque = float(np.nanmax(np.abs(case.torque_nm)))
-            peak_speed = float(np.nanmax(np.abs(report.kinematics.q_dot_rad_s)))
+            torque_values = np.abs(np.asarray(case.torque_nm, dtype=np.float64))
+            speed_values = np.abs(
+                np.asarray(report.kinematics.q_dot_rad_s, dtype=np.float64)
+            )
+            peak_torque = (
+                float(np.nanmax(torque_values))
+                if np.any(np.isfinite(torque_values))
+                else float("nan")
+            )
+            peak_speed = (
+                float(np.nanmax(speed_values))
+                if np.any(np.isfinite(speed_values))
+                else float("nan")
+            )
             self.torque_summary_label.setText(
                 f"Peak |tau|: {peak_torque:.3f} N m\nPeak |q_dot|: {peak_speed:.3f} rad/s\nVerdict: {report.verdict}"
             )

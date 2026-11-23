@@ -644,3 +644,77 @@ def test_extended_optimization_writes_slid_motor_b_to_spinboxes(
     assert window.motor_b_x_spin.value() == pytest.approx(winning_mount.motor_b[0])
     assert window.motor_b_y_spin.value() == pytest.approx(winning_mount.motor_b[1])
     assert window.current_mount() == winning_mount
+
+
+def test_optimizer_loads_open_stair_preset_and_preserves_absolute_terrain(window) -> None:
+    """Tab 0 loads exact open samples and H never rewrites an IBC stair."""
+    index = window.gait_preset_combo.findData("stair_ascent_ibc_step")
+    window.gait_preset_combo.setCurrentIndex(index)
+    window.gait_h_spin.setValue(250.0)
+    assert window.gait_riser_spin.value() == pytest.approx(178.0)
+    assert window.gait_tread_spin.value() == pytest.approx(279.0)
+    window.gait_h_spin.setValue(350.0)
+    assert window.gait_riser_spin.value() == pytest.approx(178.0)
+    assert window.gait_tread_spin.value() == pytest.approx(279.0)
+
+    path = window.load_gait_preset("A")
+    assert path.closed is False
+    assert window.current_path().closed is False
+    assert path.n_points == 100
+    trajectory = window._preset_trajectories["A"]
+    np.testing.assert_allclose(path.points, trajectory.p_mm)
+    window.analyze()
+    assert any(
+        "Stair terrain" in line.get_label()
+        for line in window._page_figures[window.mechanism_page].axes[0].lines
+    )
+    assert window.animation_view.stair_context_line.get_xydata().size > 0
+
+    window.gait_preset_combo.setCurrentIndex(
+        window.gait_preset_combo.findData("flat_walk_cheetah_bezier")
+    )
+    path_b = window.load_gait_preset("B")
+    assert path_b.closed is True
+    assert window.secondary_path_check.isChecked()
+    assert window._path_closed == {"A": False, "B": True}
+    window.target_path_combo.setCurrentIndex(window.target_path_combo.findData("A"))
+    assert window.current_path().closed is False
+
+
+def test_leg_lab_preset_feeds_all_three_cards_without_resampling(window) -> None:
+    """Tab 1 uses exact stair samples and keeps timing and load independent."""
+    lab = window.leg_lab
+    lab.path_source_combo.setCurrentIndex(lab.path_source_combo.findData("preset"))
+    lab.preset_combo.setCurrentIndex(lab.preset_combo.findData("stair_ascent_ibc_step"))
+    lab.preset_h_spin.setValue(250.0)
+    period = lab.preset_period_spin.value()
+    load = lab.load_spin.value()
+    riser = lab.preset_riser_spin.value()
+    tread = lab.preset_tread_spin.value()
+    lab.preset_h_spin.setValue(350.0)
+    assert lab.preset_period_spin.value() == pytest.approx(period)
+    assert lab.load_spin.value() == pytest.approx(load)
+    assert lab.preset_riser_spin.value() == pytest.approx(riser)
+    assert lab.preset_tread_spin.value() == pytest.approx(tread)
+
+    lab.refresh_active_design()
+    cycle = lab._cycle
+    trajectory = lab._preset_trajectory
+    assert cycle is not None and trajectory is not None
+    assert cycle.task_path.closed is False
+    assert not np.any(cycle.is_stance)
+    np.testing.assert_array_equal(cycle.t_s, trajectory.t_s)
+    np.testing.assert_array_equal(cycle.p_mm, trajectory.p_mm)
+    np.testing.assert_array_equal(cycle.v_mm_s, trajectory.v_mm_s)
+    np.testing.assert_array_equal(cycle.a_mm_s2, trajectory.a_mm_s2)
+    assert lab._actuator_report.cycle is cycle
+    assert lab._clearance_report.cycle is cycle
+    assert lab.gait_figure.axes
+    assert lab.clearance_figure.axes
+    assert lab.torque_figure.axes
+    assert "Point clearance only" in lab.preset_metadata_label.text()
+    assert "not full-leg terrain collision" in lab.preset_metadata_label.text()
+    assert any(
+        "Stair terrain" in line.get_label()
+        for line in lab.gait_figure.axes[0].lines
+    )
