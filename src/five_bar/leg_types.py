@@ -605,13 +605,16 @@ class PhysicalLegGeometry:
     foot_pad: CircleSpec | None = None
 
     @classmethod
-    def single_plane(cls, d_mm: float = 120.0) -> "PhysicalLegGeometry":
+    def single_plane(
+        cls, d_mm: float = 120.0, motor_radius_mm: float = 20.0
+    ) -> "PhysicalLegGeometry":
         spacing = _positive(d_mm, "d_mm")
+        motor_radius = _positive(motor_radius_mm, "motor_radius_mm")
         return cls(
             links=LinkGeometry.single_plane(),
             motor_cans=MotorCanGeometry(
-                CircleSpec(20.0, ZSpan(-50.0, -8.0)),
-                CircleSpec(20.0, ZSpan(-50.0, -8.0)),
+                CircleSpec(motor_radius, ZSpan(-50.0, -8.0)),
+                CircleSpec(motor_radius, ZSpan(-50.0, -8.0)),
             ),
             bracket=BoxSpec((spacing / 2.0, 0.0), (spacing + 40.0, 20.0), ZSpan(-8.0, -2.0)),
             bolt_heads=JointCircleGeometry.uniform(4.0, ZSpan(-2.0, 6.0)),
@@ -620,13 +623,16 @@ class PhysicalLegGeometry:
         )
 
     @classmethod
-    def staggered_scissor(cls, d_mm: float = 120.0) -> "PhysicalLegGeometry":
+    def staggered_scissor(
+        cls, d_mm: float = 120.0, motor_radius_mm: float = 20.0
+    ) -> "PhysicalLegGeometry":
         spacing = _positive(d_mm, "d_mm")
+        motor_radius = _positive(motor_radius_mm, "motor_radius_mm")
         return cls(
             links=LinkGeometry.staggered_scissor(),
             motor_cans=MotorCanGeometry(
-                CircleSpec(20.0, ZSpan(-50.0, -8.0)),
-                CircleSpec(20.0, ZSpan(-50.0, -8.0)),
+                CircleSpec(motor_radius, ZSpan(-50.0, -8.0)),
+                CircleSpec(motor_radius, ZSpan(-50.0, -8.0)),
             ),
             bracket=BoxSpec((spacing / 2.0, 0.0), (spacing + 40.0, 20.0), ZSpan(-8.0, -2.0)),
             bolt_heads=JointCircleGeometry.uniform(4.0, ZSpan(-2.0, 14.0)),

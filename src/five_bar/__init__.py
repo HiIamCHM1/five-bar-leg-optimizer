@@ -2,6 +2,19 @@
 
 from .actuators import LEFT_BRANCH_CONVENTION, evaluate_actuator_requirements
 from .clearance import check_physical_clearance
+from .catalog import (
+    CATALOG_COLUMNS,
+    PRIORITY_KEYS,
+    CatalogEvaluationReport,
+    MotorCatalogEntry,
+    MotorEvaluationRow,
+    PriorityRecommendation,
+    catalog_motor_radius_mm,
+    entry_to_actuator_spec,
+    evaluate_motor_catalog,
+    load_motor_catalog_csv,
+    save_motor_catalog_csv,
+)
 from .comparator import (
     CandidateComparison,
     CandidateDesign,
@@ -109,6 +122,17 @@ __all__ = [
     "CycleKinematics",
     "LEFT_BRANCH_CONVENTION",
     "evaluate_actuator_requirements",
+    "CATALOG_COLUMNS",
+    "PRIORITY_KEYS",
+    "CatalogEvaluationReport",
+    "MotorCatalogEntry",
+    "MotorEvaluationRow",
+    "PriorityRecommendation",
+    "catalog_motor_radius_mm",
+    "entry_to_actuator_spec",
+    "evaluate_motor_catalog",
+    "load_motor_catalog_csv",
+    "save_motor_catalog_csv",
     "check_physical_clearance",
     "BoxSpec",
     "CapsuleSpec",

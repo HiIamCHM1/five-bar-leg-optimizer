@@ -17,7 +17,7 @@ For the current GUI workflows, read [HOW_IT_WORKS.md](HOW_IT_WORKS.md). For the 
 
 Five Bar is a Python 3.11 desktop application for five-bar linkage path evaluation, optimization, packaging, extended toe and asymmetric-link analysis, and robotic-leg engineering checks.
 
-The core numerical stack is Qt-free. PySide6 enters through `app.py` and `leg_lab.py`; Matplotlib figures are constructed in `diagnostics.py`.
+The core numerical stack is Qt-free. PySide6 enters through `app.py`, `leg_lab.py`, and `motor_catalog_tab.py`; Matplotlib figures are constructed in `diagnostics.py`.
 
 ```text
 five-bar / python -m five_bar
@@ -47,7 +47,7 @@ Packaging: box coordinates <-> chassis coordinates around core evaluation
 Extended: separate toe/asymmetric evaluator, dual paths, tolerance, optimizer
 ```
 
-Only optimization and Leg Lab comparison use background workers. Ordinary analysis, live updates, the ordinary Compare action, tolerance checks, gait generation, actuator checks, clearance checks, import, export, and animation are synchronous.
+Only optimization, Leg Lab comparison, and Motor Catalog evaluation use background workers. Ordinary analysis, live updates, the ordinary Compare action, tolerance checks, gait generation, actuator checks, clearance checks, import, export, and animation are synchronous.
 
 ### Commands and entry point
 
@@ -155,6 +155,13 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 - [`LegLabWidget.send_gait_to_optimizer()`](src/five_bar/leg_lab.py#L1194-L1207) emits a chassis-frame Path A handoff. [`MainWindow._on_lab_gait_to_optimizer()`](src/five_bar/app.py#L2312-L2338) applies the box transform when packaging is active, and [`MainWindow._provide_optimizer_path_to_lab()`](src/five_bar/app.py#L2341-L2351) performs the inverse transform for custom-path evaluation.
 - The Leg Lab gait view locks a global 10%-margin bounding box for the whole cycle. Torque markers follow the animation sample, and the clearance card's `Sync with animation` toggle is off by default; when enabled, only its full-hardware subplot follows the live pose while the close-up remains at the worst-case witness.
 
+### Motor Catalog and housing-radius transfer
+
+- [`catalog.py`](src/five_bar/catalog.py) is Qt-free. It owns the exact 29-column CSV contract, independent actuator-rating conversion, catalog evaluation, and the five recommendation priorities. Blank numeric fields remain `None`; incomplete specifications can be provisional but never pass.
+- [`MotorCatalogTab`](src/five_bar/motor_catalog_tab.py) edits all 29 fields losslessly, evaluates a snapshot through `CatalogEvalWorker` on a `QThread`, and emits `send_motor_to_lab` without importing `app.py`.
+- [`catalog_motor_radius_mm()`](src/five_bar/catalog.py) resolves catalog width/height into a conservative half-max circular radius, including rectangular and single-dimension housings. Missing or invalid dimensions fall back to 20 mm with an explicit source note.
+- [`LegLabWidget.apply_catalog_motor()`](src/five_bar/leg_lab.py) transfers actuator limits and housing radius together, then refreshes gait, actuator, and clearance cards. The sidebar's `Motor radius [mm]` feeds `PhysicalLegGeometry.single_plane()` through `current_geometry()`, so active clearance, comparison scenarios, both Card 2 motor circles, and the global axis bounds share one value. Manual edits are marked `custom`; Reset restores the 20 mm default.
+
 ### Export
 
 - [`_export_result()`](src/five_bar/app.py#L2715-L2745) exports an optimization result or wraps the current analysis as a synthetic one-evaluation, zero-runtime `OptimizationResult`.
@@ -192,6 +199,8 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 | [actuators.py](src/five_bar/actuators.py#L515-L867) | Exact-sample differential kinematics and actuator requirements |
 | [clearance.py](src/five_bar/clearance.py#L1248-L1611) | Physical body-pair, axial-skip and hinge-angle checks |
 | [comparator.py](src/five_bar/comparator.py#L348-L411) | Cell verdicts, tiers, ranking and trade-offs |
+| [catalog.py](src/five_bar/catalog.py) | Qt-free motor CSV schema, actuator conversion, housing-radius helper, evaluation and recommendations |
+| [motor_catalog_tab.py](src/five_bar/motor_catalog_tab.py) | Editable catalog workspace, recommendation cards, evaluation worker and Leg Lab signal |
 | [leg_lab.py](src/five_bar/leg_lab.py#L374-L443) | Lab splitter, candidate dialog, path bridge, synchronous checks, animation and comparison worker |
 
 ## Question routing
@@ -212,8 +221,9 @@ Importing top-level `five_bar` does not import Qt; the desktop app is imported l
 | How is walking motion generated? | [`generate_walking_cycle()`](src/five_bar/gait.py#L232-L334) |
 | Why is an actuator design unverified? | [`ActuatorSpec`](src/five_bar/leg_types.py#L262-L310), [`evaluate_actuator_requirements()`](src/five_bar/actuators.py#L515-L867) |
 | Why did clearance pass, skip, or fail? | [`ClearanceReport`](src/five_bar/leg_types.py#L690-L734), [`check_physical_clearance()`](src/five_bar/clearance.py#L1248-L1611) |
+| How does a catalog housing resize collision math and motor circles? | [`catalog_motor_radius_mm()`](src/five_bar/catalog.py), [`PhysicalLegGeometry.single_plane()`](src/five_bar/leg_types.py), [`LegLabWidget.current_geometry()`](src/five_bar/leg_lab.py) |
 | How are candidates tiered and ranked? | [`compare_candidate_designs()`](src/five_bar/comparator.py#L60-L160), [ranking](src/five_bar/comparator.py#L537-L594) |
-| Which GUI action runs on a worker? | [`OptimizeWorker`](src/five_bar/app.py#L843-L969), [`ComparisonWorker`](src/five_bar/leg_lab.py#L353-L371) |
+| Which GUI action runs on a worker? | [`OptimizeWorker`](src/five_bar/app.py#L843-L969), [`ComparisonWorker`](src/five_bar/leg_lab.py#L353-L371), [`CatalogEvalWorker`](src/five_bar/motor_catalog_tab.py) |
 | How do Optimizer and Lab exchange paths? | [`LegLabWidget.send_gait_to_optimizer()`](src/five_bar/leg_lab.py#L1194-L1207), [`MainWindow._provide_optimizer_path_to_lab()`](src/five_bar/app.py#L2341-L2351) |
 
 ## Gotchas

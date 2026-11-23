@@ -60,6 +60,21 @@ With one checked goal, the canvas uses the classic blue left chain and orange ri
 
 Every checked design is interpolated at the same target-path sample fraction, so its tracked end effector follows the same target `P(t)` in sync. Multi-goal artists are created once and reused; updates change artist data and call `canvas.draw_idle()` rather than recreating the figure. Every frame explicitly updates all three artist groups: unchecked groups are hidden and their data cleared, while checked groups are made visible. Each checkbox toggle immediately rebuilds the legend and redraws even when paused, so unchecked goals cannot leave ghost links, joints, or legend entries.
 
+## Motor Catalog and physical motor housing
+
+The **Motor Catalog** workspace edits the complete 29-column motor CSV, evaluates motors against the active Leg Lab scenario in a background worker, and shows five recommendation cards. Blank numeric fields remain unspecified. An incomplete datasheet may receive a **PROVISIONAL (not_verified)** recommendation, but never a verified pass.
+
+**Send Selected Motor to Leg Lab** transfers both actuator limits and housing size. The Qt-free `catalog_motor_radius_mm()` helper resolves the circular collision envelope as follows:
+
+- Square or cylindrical housing: half the shared width/height; for example, 78.5 × 78.5 mm gives radius 39.25 mm.
+- Rectangular housing: half the larger width/height dimension; for example, 28.5 × 46.5 mm gives radius 23.25 mm.
+- Only one valid dimension: half that dimension.
+- No valid dimensions: the 20 mm default, explicitly labelled `size not in catalog`.
+
+The Leg Lab's **Physical Clearance Rules → Motor radius [mm]** control feeds the same `PhysicalLegGeometry` used by `check_physical_clearance()` and by Card 4 comparison scenarios. Card 2's full-hardware view and worst-case close-up draw Motor A and Motor B from that geometry too, so collision results and circle sizes cannot diverge. Changing the radius refreshes Cards 1–3 and recomputes Card 2's locked global bounds to prevent large housings from clipping.
+
+A catalog transfer refreshes the gait, torque-speed, and clearance cards immediately. Manual radius edits are labelled `custom`; **Reset** restores 20.0 mm with the default source label.
+
 ## Verification
 
 Run the complete suite headlessly:

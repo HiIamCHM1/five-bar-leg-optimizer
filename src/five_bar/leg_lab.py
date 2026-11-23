@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 
 from . import actuators as actuators_module
 from . import clearance as clearance_module
+from .catalog import MotorCatalogEntry, catalog_motor_radius_mm, entry_to_actuator_spec
 from . import comparator as comparator_module
 from . import gait as gait_module
 from . import gait_presets as gait_preset_module
@@ -549,11 +550,22 @@ class LegLabWidget(QWidget):
         motor_form = QFormLayout(motor_group)
         motor_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         self.load_spin = _spin(0.0, 5000.0, 30.0)
-        self.stall_spin = _spin(0.01, 5000.0, 10.0)
-        self.peak_spin = _spin(0.01, 5000.0, 12.0)
-        self.continuous_spin = _spin(0.01, 5000.0, 5.0)
-        self.no_load_spin = _spin(0.01, 500.0, 30.0)
-        self.max_speed_spin = _spin(0.01, 500.0, 25.0)
+        self.stall_spin = _spin(0.0, 5000.0, 10.0, decimals=6)
+        self.peak_spin = _spin(0.0, 5000.0, 12.0, decimals=6)
+        self.continuous_spin = _spin(0.0, 5000.0, 5.0, decimals=6)
+        self.no_load_spin = _spin(0.0, 500.0, 30.0, decimals=6)
+        self.max_speed_spin = _spin(0.0, 500.0, 25.0, decimals=6)
+        for widget in (
+            self.stall_spin,
+            self.peak_spin,
+            self.continuous_spin,
+            self.no_load_spin,
+            self.max_speed_spin,
+        ):
+            widget.setSpecialValueText("not specified")
+        self.loaded_motor_name_label = _wrapped_label("Motor source: manual inputs")
+        self.catalog_motor_label = self.loaded_motor_name_label
+        motor_form.addRow(self.loaded_motor_name_label)
         for label, widget in (
             ("Stance load [N]", self.load_spin),
             ("Stall [N m]", self.stall_spin),
@@ -570,8 +582,14 @@ class LegLabWidget(QWidget):
         clearance_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         self.min_clearance_spin = _spin(0.0, 50.0, 0.5)
         self.min_hinge_spin = _spin(0.0, 180.0, 5.0, 1)
+        self.motor_radius_spin = _spin(2.0, 150.0, 20.0, decimals=2, step=0.5)
+        self.motor_radius_source_label = _wrapped_label("default 20.0 mm")
+        self.motor_radius_source_label.setStyleSheet("color: #64748b;")
         clearance_form.addRow("Min gap [mm]", self.min_clearance_spin)
         clearance_form.addRow("Min hinge [deg]", self.min_hinge_spin)
+        clearance_form.addRow("Motor radius [mm]", self.motor_radius_spin)
+        clearance_form.addRow(self.motor_radius_source_label)
+        self.motor_radius_spin.valueChanged.connect(self._on_motor_radius_changed)
         scenario_layout.addWidget(clearance_group)
         layout.addWidget(scenario)
 
@@ -1023,6 +1041,10 @@ class LegLabWidget(QWidget):
 
     def reset_designs(self) -> None:
         """Restore the preset and request the current Optimizer design."""
+        self.motor_radius_spin.blockSignals(True)
+        self.motor_radius_spin.setValue(20.0)
+        self.motor_radius_spin.blockSignals(False)
+        self.motor_radius_source_label.setText("default 20.0 mm")
         self.clear_all()
         baseline = CandidateDesign(
             "Baseline",
@@ -1151,18 +1173,63 @@ class LegLabWidget(QWidget):
             ),
         )
 
+    @staticmethod
+    def _optional_spin_value(widget: QDoubleSpinBox) -> float | None:
+        value = float(widget.value())
+        return value if value > 0.0 else None
+
     def current_actuator_specs(self) -> ActuatorSpecs:
         spec = ActuatorSpec(
-            stall_torque_nm=float(self.stall_spin.value()),
-            peak_torque_nm=float(self.peak_spin.value()),
-            continuous_torque_nm=float(self.continuous_spin.value()),
-            no_load_speed_rad_s=float(self.no_load_spin.value()),
-            max_operating_speed_rad_s=float(self.max_speed_spin.value()),
+            stall_torque_nm=self._optional_spin_value(self.stall_spin),
+            peak_torque_nm=self._optional_spin_value(self.peak_spin),
+            continuous_torque_nm=self._optional_spin_value(self.continuous_spin),
+            no_load_speed_rad_s=self._optional_spin_value(self.no_load_spin),
+            max_operating_speed_rad_s=self._optional_spin_value(self.max_speed_spin),
         )
         return ActuatorSpecs.symmetric(spec)
 
+    def apply_catalog_motor(self, entry: MotorCatalogEntry):
+        """Apply one catalog row without inventing any missing motor rating."""
+        try:
+            spec = entry_to_actuator_spec(entry)
+        except ValueError as exc:
+            self.status_label.setText(f"Catalog motor could not be applied: {exc}")
+            return None
+        assignments = (
+            (self.stall_spin, spec.stall_torque_nm),
+            (self.peak_spin, spec.peak_torque_nm),
+            (self.continuous_spin, spec.continuous_torque_nm),
+            (self.no_load_spin, spec.no_load_speed_rad_s),
+            (self.max_speed_spin, spec.max_operating_speed_rad_s),
+        )
+        for widget, value in assignments:
+            widget.blockSignals(True)
+            widget.setValue(0.0 if value is None else float(value))
+            widget.blockSignals(False)
+        radius_mm, radius_source = catalog_motor_radius_mm(entry)
+        self.motor_radius_spin.blockSignals(True)
+        self.motor_radius_spin.setValue(radius_mm)
+        self.motor_radius_spin.blockSignals(False)
+        self.motor_radius_source_label.setText(radius_source)
+        self.loaded_motor_name_label.setText(
+            f"Loaded motor: {entry.manufacturer} {entry.model} ({entry.motor_id})"
+        )
+        self._clearance_axis_limits = None
+        self.stop_comparison()
+        self._on_scenario_changed()
+        self.refresh_active_design()
+        report = self._actuator_report
+        self.status_label.setText(
+            f"Loaded {entry.manufacturer} {entry.model}: {entry.spec_completeness}; "
+            f"motor radius {radius_mm:.2f} mm; actuator verdict {report.verdict}."
+        )
+        return report
+
     def current_geometry(self) -> PhysicalLegGeometry:
-        return PhysicalLegGeometry.single_plane(self.current_design().params.d)
+        return PhysicalLegGeometry.single_plane(
+            self.current_design().params.d,
+            motor_radius_mm=float(self.motor_radius_spin.value()),
+        )
 
     def current_actuator_config(self) -> ActuatorEvalConfig:
         return ActuatorEvalConfig(mode=self.current_mode())
@@ -1345,6 +1412,17 @@ class LegLabWidget(QWidget):
             )
         self.path_note_label.setText(note)
         self._on_scenario_changed()
+
+    def _on_motor_radius_changed(self, *_args) -> None:
+        """Apply a custom housing radius to math, drawing, and comparisons."""
+        self.motor_radius_source_label.setText("custom")
+        self._clearance_axis_limits = None
+        self.stop_comparison()
+        self._on_scenario_changed()
+        try:
+            self.refresh_active_design()
+        except Exception as exc:  # noqa: BLE001 - keep the edited scenario inspectable
+            self.status_label.setText(f"Evaluation failed: {type(exc).__name__}: {exc}")
 
     def _on_scenario_changed(self, *_args) -> None:
         self._cycle = None
@@ -2209,18 +2287,46 @@ class LegLabWidget(QWidget):
         axes = figure.add_subplot(111)
         axes.set_xlabel("Motor speed |q_dot| [rad/s]")
         axes.set_ylabel("Motor torque |tau| [N m]")
-        axes.set_title("Operating loops inside the motor envelope")
         spec = self.current_actuator_specs().left
-        max_speed = float(spec.max_operating_speed_rad_s)
-        no_load = float(spec.no_load_speed_rad_s)
-        stall = float(spec.stall_torque_nm)
-        peak = float(spec.peak_torque_nm)
-        speed_grid = np.linspace(0.0, max_speed, 200)
-        ceiling = np.minimum(peak, stall * np.maximum(0.0, 1.0 - speed_grid / no_load))
-        axes.fill_between(speed_grid, np.zeros_like(speed_grid), ceiling, color="tab:green", alpha=0.13, label="Safe envelope")
-        axes.plot(speed_grid, ceiling, color="tab:green", linewidth=1.8, label="Peak / stall-to-no-load limit")
-        axes.axvline(max_speed, color="tab:green", linestyle=":", linewidth=1.2)
-        axes.axhline(float(spec.continuous_torque_nm), color="tab:red", linestyle="--", linewidth=1.4, label="Continuous RMS limit")
+        complete_envelope = all(
+            value is not None
+            for value in (
+                spec.stall_torque_nm,
+                spec.peak_torque_nm,
+                spec.continuous_torque_nm,
+                spec.no_load_speed_rad_s,
+                spec.max_operating_speed_rad_s,
+            )
+        )
+        axes.set_title(
+            "Operating loops inside the motor envelope"
+            if complete_envelope
+            else "Operating loops · incomplete motor envelope"
+        )
+        if complete_envelope:
+            max_speed = float(spec.max_operating_speed_rad_s)
+            no_load = float(spec.no_load_speed_rad_s)
+            stall = float(spec.stall_torque_nm)
+            peak = float(spec.peak_torque_nm)
+            speed_grid = np.linspace(0.0, max_speed, 200)
+            ceiling = np.minimum(peak, stall * np.maximum(0.0, 1.0 - speed_grid / no_load))
+            axes.fill_between(speed_grid, np.zeros_like(speed_grid), ceiling, color="tab:green", alpha=0.13, label="Safe envelope")
+            axes.plot(speed_grid, ceiling, color="tab:green", linewidth=1.8, label="Peak / stall-to-no-load limit")
+        else:
+            axes.text(
+                0.02,
+                0.98,
+                "Envelope not verified; missing: " + ", ".join(spec.missing_fields),
+                transform=axes.transAxes,
+                ha="left",
+                va="top",
+                fontsize=8,
+                color="#a16207",
+            )
+        if spec.max_operating_speed_rad_s is not None:
+            axes.axvline(float(spec.max_operating_speed_rad_s), color="tab:green", linestyle=":", linewidth=1.2)
+        if spec.continuous_torque_nm is not None:
+            axes.axhline(float(spec.continuous_torque_nm), color="tab:red", linestyle="--", linewidth=1.4, label="Continuous RMS limit")
         cases = getattr(report, "case_reports", ()) or ()
         operating_loops: list[np.ndarray] = []
         if cases:

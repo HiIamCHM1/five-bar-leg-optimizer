@@ -87,6 +87,7 @@ from .io import export_csv, export_json, load_path, sample_paths
 from .kinematics import angle_diff, forward_kinematics
 from .leg_lab import LegLabWidget
 from .leg_types import CandidateDesign
+from .motor_catalog_tab import MotorCatalogTab
 from .optimizer import optimize_design
 from .packaging import (
     FREEHAND_JITTER_TOL_MM,
@@ -2154,9 +2155,18 @@ class MainWindow(QMainWindow):
             self._provide_optimizer_path_to_lab
         )
 
+        self.motor_catalog_tab = MotorCatalogTab(self._motor_catalog_context)
+        self.motor_catalog_tab.send_motor_to_lab.connect(
+            self.leg_lab.apply_catalog_motor
+        )
+        self.motor_catalog_tab.send_motor_to_lab.connect(
+            self._show_leg_lab_from_catalog
+        )
+
         self.workspace_tabs = QTabWidget()
         self.workspace_tabs.addTab(self.splitter, "Optimizer")
         self.workspace_tabs.addTab(self.leg_lab, "Robotic Leg Lab")
+        self.workspace_tabs.addTab(self.motor_catalog_tab, "Motor Catalog")
         self.workspace_tabs.currentChanged.connect(self._on_workspace_changed)
 
         outer.addWidget(self.workspace_tabs)
@@ -2544,10 +2554,27 @@ class MainWindow(QMainWindow):
             return
         self.leg_lab.import_candidate(design)
 
+    def _motor_catalog_context(self) -> dict[str, Any]:
+        """Inject the Lab's current scenario without coupling the two tabs."""
+        design = self.leg_lab.current_design()
+        return {
+            "design": design,
+            "design_name": design.name,
+            "eval_config": self.leg_lab.current_actuator_config(),
+            "gait_config": self.leg_lab.current_gait_config(),
+            "load_case": self.leg_lab.current_load_cases()[0],
+            "mount": design.mount,
+        }
+
+    def _show_leg_lab_from_catalog(self, _entry: object) -> None:
+        self.workspace_tabs.setCurrentIndex(1)
+
     def _on_workspace_changed(self, index: int) -> None:
-        """Auto-sync the current Optimizer design when the Lab is opened."""
+        """Auto-sync the Optimizer in the Lab and refresh catalog context."""
         if int(index) == 1:
             self._import_current_candidate()
+        elif int(index) == 2:
+            self.motor_catalog_tab.refresh_context_summary()
 
     def _on_lab_gait_to_optimizer(self, path: TaskPath) -> None:
         """Load a Lab walking cycle into Path A and show the Optimizer."""
@@ -2950,6 +2977,7 @@ class MainWindow(QMainWindow):
         self.leg_lab.animation_timer.stop()
         self._live_timer.stop()
         self.leg_lab.stop_comparison()
+        self.motor_catalog_tab.stop_evaluation()
         thread = self._thread
         if thread is not None:
             thread.quit()

@@ -16,11 +16,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
+from matplotlib.patches import Circle  # noqa: E402
 from PySide6.QtCore import QThread  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 
 from five_bar import leg_lab  # noqa: E402
 from five_bar.app import MainWindow  # noqa: E402
+from five_bar.catalog import MotorCatalogEntry  # noqa: E402
 from five_bar.extended import ExtendedLinkParams  # noqa: E402
 from five_bar.gait import generate_walking_cycle as _real_generate_walking_cycle  # noqa: E402
 from five_bar.leg_types import (  # noqa: E402
@@ -99,13 +101,15 @@ def window(qt_app):
 def test_workspace_wraps_existing_optimizer_offscreen(window) -> None:
     """The optimizer keeps its splitter, and the lab is the second page."""
     tabs = window.workspace_tabs
-    assert tabs.count() == 2
+    assert tabs.count() == 3
     assert [tabs.tabText(index) for index in range(tabs.count())] == [
         "Optimizer",
         "Robotic Leg Lab",
+        "Motor Catalog",
     ]
     assert tabs.widget(0) is window.splitter
     assert tabs.widget(1) is window.leg_lab
+    assert tabs.widget(2) is window.motor_catalog_tab
 
     sidebar = window.sidebar_tabs
     assert [sidebar.tabText(index) for index in range(sidebar.count())] == [
@@ -615,6 +619,69 @@ def test_clearance_sync_moves_only_the_full_hardware_pose(window, monkeypatch) -
     assert left_axes.get_xlim() == pytest.approx(left_limits[0])
     assert left_axes.get_ylim() == pytest.approx(left_limits[1])
     assert patch_points(right_axes) == pytest.approx(frozen_right)
+
+
+def test_catalog_motor_radius_updates_clearance_circles_and_comparison(window) -> None:
+    """Large, small, and blank housings share one radius through every layer."""
+    lab = window.leg_lab
+
+    def motor_pair_gap() -> float:
+        report = lab._clearance_report
+        summary = next(
+            item for item in report.pair_summaries if item.pair == ("motor_A", "motor_B")
+        )
+        return float(summary.min_clearance_mm)
+
+    def drawn_motor_radii() -> list[dict[str, float]]:
+        radii = []
+        for axes in lab.clearance_figure.axes:
+            by_name = {
+                patch.get_label(): float(patch.radius)
+                for patch in axes.patches
+                if isinstance(patch, Circle)
+                and patch.get_label() in ("Motor A", "Motor B")
+            }
+            radii.append(by_name)
+        return radii
+
+    large = MotorCatalogEntry(motor_id="large", width_mm=78.5, height_mm=78.5)
+    lab.apply_catalog_motor(large)
+    assert lab.motor_radius_spin.value() == pytest.approx(39.25)
+    assert lab.motor_radius_source_label.text() == "catalog Ø78.5 mm"
+    assert motor_pair_gap() == pytest.approx(100.0 - 2.0 * 39.25)
+    assert drawn_motor_radii() == [{"Motor A": 39.25, "Motor B": 39.25}] * 2
+    assert lab.current_scenario().geometry.motor_cans.motor_a.radius_mm == pytest.approx(39.25)
+    large_limits = lab._clearance_axis_limits
+    assert large_limits[0] <= -39.25
+    assert large_limits[1] >= 100.0 + 39.25
+
+    small = MotorCatalogEntry(motor_id="small", width_mm=25.0, height_mm=25.0)
+    lab.apply_catalog_motor(small)
+    assert lab.motor_radius_spin.value() == pytest.approx(12.5)
+    assert motor_pair_gap() == pytest.approx(75.0)
+    assert drawn_motor_radii() == [{"Motor A": 12.5, "Motor B": 12.5}] * 2
+    assert lab.current_scenario().geometry.motor_cans.motor_b.radius_mm == pytest.approx(12.5)
+    assert lab._clearance_axis_limits != large_limits
+
+    blank = MotorCatalogEntry(motor_id="blank", width_mm=None, height_mm=None)
+    lab.apply_catalog_motor(blank)
+    assert lab.motor_radius_spin.value() == pytest.approx(20.0)
+    assert lab.motor_radius_source_label.text() == "default 20.0 mm (size not in catalog)"
+    assert motor_pair_gap() == pytest.approx(60.0)
+    assert drawn_motor_radii() == [{"Motor A": 20.0, "Motor B": 20.0}] * 2
+
+
+def test_custom_and_reset_motor_radius_refresh_lab(window) -> None:
+    lab = window.leg_lab
+    lab.motor_radius_spin.setValue(31.0)
+    assert lab.motor_radius_source_label.text() == "custom"
+    assert lab._clearance_report is not None
+    assert lab.current_geometry().motor_cans.motor_a.radius_mm == pytest.approx(31.0)
+
+    lab.reset_button.click()
+    assert lab.motor_radius_spin.value() == pytest.approx(20.0)
+    assert lab.motor_radius_source_label.text() == "default 20.0 mm"
+    assert lab.current_geometry().motor_cans.motor_b.radius_mm == pytest.approx(20.0)
 
 
 def test_extended_optimization_writes_slid_motor_b_to_spinboxes(
