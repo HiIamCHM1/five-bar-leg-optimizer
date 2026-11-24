@@ -1433,6 +1433,51 @@ def test_two_click_motor_placement_works_without_packaging(window) -> None:
 
 
 @pytest.mark.gui
+def test_tilted_mount_places_flat_preset_on_world_horizontal_stance(window) -> None:
+    """A loaded walking preset never inherits the chassis tilt."""
+    window._set_motor_mount_without_signals(
+        MotorMount((65.0, 200.0), (185.0, 225.0))
+    )
+    window.gait_preset_combo.setCurrentIndex(
+        window.gait_preset_combo.findData("flat_walk_cheetah_bezier")
+    )
+
+    path = window.load_gait_preset("A")
+    stance = np.asarray(window._preset_trajectories["A"].is_stance, dtype=bool)
+    stance_points = np.asarray(path.points, dtype=np.float64)[stance]
+
+    assert stance_points.shape[0] > 1
+    assert abs(float(stance_points[0, 1] - stance_points[-1, 1])) < 1e-6
+    assert float(np.ptp(stance_points[:, 1])) < 1e-6
+    midpoint = 0.5 * (window.current_mount().a + window.current_mount().b)
+    trajectory = window._preset_trajectories["A"]
+    expected = trajectory.p_mm + midpoint - np.array(
+        [trajectory.x_center_mm, 0.0]
+    )
+    np.testing.assert_allclose(path.points, expected, atol=1e-9)
+
+
+@pytest.mark.gui
+def test_tilted_mount_keeps_preset_stair_treads_and_risers_world_orthogonal(
+    window,
+) -> None:
+    """The dashed terrain uses the same zero-rotation placement as its path."""
+    window._set_motor_mount_without_signals(
+        MotorMount((65.0, 200.0), (185.0, 225.0))
+    )
+    window.gait_preset_combo.setCurrentIndex(
+        window.gait_preset_combo.findData("stair_ascent_ibc_step")
+    )
+    window.load_gait_preset("A")
+
+    terrain = window._stair_context_for("A")
+    assert terrain.shape == (4, 2)
+    assert abs(float(terrain[0, 1] - terrain[1, 1])) < 1e-6
+    assert abs(float(terrain[2, 1] - terrain[3, 1])) < 1e-6
+    assert abs(float(terrain[1, 0] - terrain[2, 0])) < 1e-6
+
+
+@pytest.mark.gui
 def test_ibc_preset_auto_expands_box_without_scaling(window) -> None:
     """Auto-expand keeps the exact chassis geometry and fits path and motors."""
     window.gait_preset_combo.setCurrentIndex(

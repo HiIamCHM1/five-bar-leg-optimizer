@@ -30,7 +30,12 @@ from five_bar.leg_types import (  # noqa: E402
     ActuatorFinding,
     CandidateDesign,
 )
-from five_bar.packaging import MotorMount, PackagingBox, local_to_world  # noqa: E402
+from five_bar.packaging import (  # noqa: E402
+    MotorMount,
+    PackagingBox,
+    local_to_world,
+    world_to_local,
+)
 from five_bar.types import TaskPath  # noqa: E402
 
 
@@ -343,6 +348,105 @@ def test_mounted_witness_plot_uses_public_transform(window, monkeypatch) -> None
     assert callout is not None
     assert callout.get_facecolor() == pytest.approx((1.0, 1.0, 1.0, 0.95))
     assert callout.get_edgecolor()[:3] == pytest.approx((0.8627451, 0.14901961, 0.14901961))
+
+
+def test_horizontal_mount_preserves_legacy_gait_and_gravity_frames(window) -> None:
+    """A horizontal A-B mount takes the original code path without drift."""
+    lab = window.leg_lab
+    mount = MotorMount((65.0, 200.0), (185.0, 200.0))
+    design = CandidateDesign(
+        "Horizontal mount",
+        ExtendedLinkParams.from_symmetric(mount.distance, 90.0, 60.0),
+        mount=mount,
+        box=PackagingBox(300.0, 300.0, 5.0),
+    )
+    lab.import_candidate(design)
+
+    cycle = lab.run_gait()
+    expected = _real_generate_walking_cycle(lab.current_gait_config(), mount=mount)
+    np.testing.assert_array_equal(cycle.p_mm, expected.p_mm)
+    np.testing.assert_array_equal(cycle.v_mm_s, expected.v_mm_s)
+    np.testing.assert_array_equal(cycle.a_mm_s2, expected.a_mm_s2)
+    np.testing.assert_array_equal(cycle.task_path.points, expected.task_path.points)
+    assert lab.current_load_cases()[0].stance_grf_n == pytest.approx(
+        (0.0, lab.load_spin.value())
+    )
+    axes = lab.gait_figure.axes[0]
+    assert axes.get_xlabel() == "Chassis x [mm]"
+    assert axes.get_ylabel() == "Chassis y [mm]"
+    motors = next(
+        line for line in axes.lines if line.get_label() == "Motors A, B"
+    )
+    np.testing.assert_allclose(
+        motors.get_xydata(),
+        np.vstack((design.params.base_left, design.params.base_right)),
+    )
+
+
+def test_tilted_mount_uses_world_horizontal_gait_and_vertical_world_gravity(
+    window, monkeypatch
+) -> None:
+    """Card 1 matches Card 2 while all solver inputs use the tilted chassis."""
+    lab = window.leg_lab
+    mount = MotorMount((65.0, 200.0), (185.0, 225.0))
+    design = CandidateDesign(
+        "Tilted mount",
+        ExtendedLinkParams.from_symmetric(mount.distance, 90.0, 60.0),
+        mount=mount,
+        box=PackagingBox(350.0, 350.0, 5.0),
+    )
+    lab.import_candidate(design)
+
+    cycle = lab.run_gait()
+    source = _real_generate_walking_cycle(lab.current_gait_config(), mount=None)
+    midpoint = 0.5 * (mount.a + mount.b)
+    expected_world = source.p_mm + midpoint - np.array(
+        [source.stride_center_x_mm, 0.0]
+    )
+    np.testing.assert_allclose(cycle.task_path.points, expected_world, atol=1e-9)
+    np.testing.assert_allclose(
+        cycle.p_mm, world_to_local(expected_world, mount), atol=1e-9
+    )
+    stance = np.asarray(cycle.is_stance, dtype=bool)
+    assert float(np.ptp(expected_world[stance, 1])) < 1e-6
+
+    angle = -mount.angle_rad
+    rotation = np.array(
+        [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+    )
+    np.testing.assert_allclose(cycle.v_mm_s, source.v_mm_s @ rotation.T, atol=1e-9)
+    np.testing.assert_allclose(cycle.a_mm_s2, source.a_mm_s2 @ rotation.T, atol=1e-9)
+
+    lab.run_clearance()
+    card_one = lab.gait_figure.axes[0]
+    card_two = lab.clearance_figure.axes[0]
+    assert card_one.get_xlabel() == "World x [mm]"
+    assert card_one.get_ylabel() == "World y [mm]"
+    motors_one = next(
+        line for line in card_one.lines if line.get_label() == "Motors A, B"
+    )
+    motors_two = next(
+        line for line in card_two.lines if line.get_label() == "Motors A, B"
+    )
+    np.testing.assert_allclose(motors_one.get_xydata(), np.vstack((mount.a, mount.b)))
+    np.testing.assert_allclose(motors_one.get_xydata(), motors_two.get_xydata())
+    for line in card_one.lines:
+        if line.get_label() == "Stance":
+            points = np.asarray(line.get_xydata(), dtype=np.float64)
+            assert abs(float(points[0, 1] - points[1, 1])) < 1e-6
+
+    seen = {}
+
+    def actuator_spy(params, reported_cycle, load_cases, actuator_specs, config=None):
+        seen["cycle"] = reported_cycle
+        seen["load_cases"] = load_cases
+        return _FakeActuatorReport(cycle=reported_cycle)
+
+    monkeypatch.setattr(leg_lab, "evaluate_actuator_requirements", actuator_spy)
+    lab.run_actuator()
+    expected_force = rotation @ np.array([0.0, float(lab.load_spin.value())])
+    assert seen["cycle"] is cycle
+    assert seen["load_cases"][0].stance_grf_n == pytest.approx(expected_force)
 
 
 def test_unmounted_witness_plot_stays_in_the_chassis_frame(window, monkeypatch) -> None:

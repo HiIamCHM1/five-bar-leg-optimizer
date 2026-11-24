@@ -71,7 +71,13 @@ from .leg_types import (
     WalkingCycle,
     WorkingMode,
 )
-from .packaging import MotorMount, PackagingBox, local_to_world
+from .packaging import (
+    MotorMount,
+    PackagingBox,
+    local_to_world,
+    place_path_world,
+    world_to_local,
+)
 from .types import (
     MODE_LEFT_LEFT,
     MODE_O,
@@ -114,6 +120,47 @@ MATRIX_COLUMNS: tuple[str, ...] = (
 def generate_walking_cycle(gait_config: GaitConfig, mount: MotorMount | None = None):
     """Forward to the headless analytical gait generator."""
     return gait_module.generate_walking_cycle(gait_config, mount=mount)
+
+
+def _is_tilted_mount(mount: MotorMount | None) -> bool:
+    """Whether world and chassis axes differ beyond numerical noise."""
+    return mount is not None and abs(mount.angle_rad) > 1e-9
+
+
+def _world_horizontal_cycle(
+    cycle: WalkingCycle, mount: MotorMount
+) -> WalkingCycle:
+    """Adapt an unmounted analytical cycle to a tilted world/chassis pair.
+
+    The source samples describe world-horizontal ground. Their world placement
+    is a pure translation below the motor midpoint; positions, velocities, and
+    accelerations are then rotated into the chassis frame for the headless
+    solvers. ``task_path`` retains the world samples for both plotting cards.
+    """
+    world_points = place_path_world(
+        cycle.p_mm, mount, x_center_mm=cycle.stride_center_x_mm
+    )
+    chassis_points = world_to_local(world_points, mount)
+    angle = -mount.angle_rad
+    rotation = np.array(
+        [
+            [math.cos(angle), -math.sin(angle)],
+            [math.sin(angle), math.cos(angle)],
+        ],
+        dtype=np.float64,
+    )
+    return replace(
+        cycle,
+        task_path=TaskPath(
+            points=world_points,
+            name=cycle.task_path.name,
+            closed=cycle.task_path.closed,
+        ),
+        p_mm=chassis_points,
+        v_mm_s=np.asarray(cycle.v_mm_s, dtype=np.float64) @ rotation.T,
+        a_mm_s2=np.asarray(cycle.a_mm_s2, dtype=np.float64) @ rotation.T,
+        mount=mount,
+    )
 
 
 def evaluate_actuator_requirements(
@@ -1188,9 +1235,26 @@ class LegLabWidget(QWidget):
         )
 
     def current_load_cases(self) -> tuple[AssumedLoadCase, ...]:
+        mount = self.current_design().mount
+        world_force = np.array(
+            [0.0, float(self.load_spin.value())], dtype=np.float64
+        )
+        if _is_tilted_mount(mount):
+            assert mount is not None
+            angle = -mount.angle_rad
+            rotation = np.array(
+                [
+                    [math.cos(angle), -math.sin(angle)],
+                    [math.sin(angle), math.cos(angle)],
+                ],
+                dtype=np.float64,
+            )
+            chassis_force = rotation @ world_force
+        else:
+            chassis_force = world_force
         return (
             AssumedLoadCase(
-                "lab_load", (0.0, float(self.load_spin.value())), is_static=True
+                "lab_load", tuple(chassis_force), is_static=True
             ),
         )
 
@@ -1436,7 +1500,13 @@ class LegLabWidget(QWidget):
         self._preset_trajectory = trajectory
         self._update_preset_metadata(trajectory)
         self._update_preset_hip_warning()
-        return trajectory.to_walking_cycle(mount=self.current_design().mount)
+        mount = self.current_design().mount
+        if _is_tilted_mount(mount):
+            assert mount is not None
+            return _world_horizontal_cycle(
+                trajectory.to_walking_cycle(mount=None), mount
+            )
+        return trajectory.to_walking_cycle(mount=mount)
 
     def _on_path_source_changed(self) -> None:
         source = self.path_source_combo.currentData()
@@ -1522,10 +1592,22 @@ class LegLabWidget(QWidget):
             warnings=("Custom path applies Stance load as a constant vertical payload for the full cycle.",),
         )
 
+    def _standard_cycle(self) -> WalkingCycle:
+        """Generate the standard gait with world-horizontal ground when tilted."""
+        design = self.current_design()
+        mount = design.mount
+        cycle = generate_walking_cycle(
+            self.current_gait_config(),
+            mount=None if _is_tilted_mount(mount) else mount,
+        )
+        if _is_tilted_mount(mount):
+            assert mount is not None
+            cycle = _world_horizontal_cycle(cycle, mount)
+        return cycle
+
     def send_gait_to_optimizer(self) -> TaskPath:
         """Emit a chassis-frame walking cycle for Optimizer Path A."""
-        design = self.current_design()
-        cycle = generate_walking_cycle(self.current_gait_config(), mount=design.mount)
+        cycle = self._standard_cycle()
         path = TaskPath(
             points=np.asarray(cycle.p_mm, dtype=np.float64),
             name="Leg Lab walking gait",
@@ -1546,14 +1628,13 @@ class LegLabWidget(QWidget):
         elif source == "preset":
             cycle = self._preset_cycle()
         else:
-            cycle = generate_walking_cycle(
-                self.current_gait_config(), mount=design.mount
-            )
+            cycle = self._standard_cycle()
             self._preset_trajectory = None
         self._cycle = cycle
         self._poses = extended_ik(design.params, cycle.p_mm, design.eval_config.mode)
+        card_mount = design.mount if _is_tilted_mount(design.mount) else None
         self._gait_axis_limits = self._fixed_gait_limits(
-            design, self._poses, cycle.p_mm
+            design, self._poses, cycle.p_mm, mount=card_mount
         )
         self._animation_index = 0.0
         self.animation_slider.blockSignals(True)
@@ -1824,7 +1905,9 @@ class LegLabWidget(QWidget):
         self._draw_animation_frame()
 
     @staticmethod
-    def _fixed_gait_limits(design, poses, target_points) -> tuple[float, float, float, float]:
+    def _fixed_gait_limits(
+        design, poses, target_points, mount=None
+    ) -> tuple[float, float, float, float]:
         """Bound every drawable point of the cycle, with a 10% margin."""
         chunks = [
             np.asarray(design.params.base_left, dtype=np.float64).reshape(1, 2),
@@ -1838,6 +1921,8 @@ class LegLabWidget(QWidget):
             if np.any(valid):
                 chunks.append(values[valid])
         points = np.concatenate(chunks, axis=0)
+        if mount is not None:
+            points = local_to_world(points, mount)
         points = points[np.all(np.isfinite(points), axis=1)]
         if points.shape[0] == 0:
             points = np.zeros((1, 2), dtype=np.float64)
@@ -1924,6 +2009,7 @@ class LegLabWidget(QWidget):
         if self._poses is None:
             return
         design = self.current_design()
+        card_mount = design.mount if _is_tilted_mount(design.mount) else None
         index = int(self._animation_index) % cycle.n_samples
         figure = self.gait_figure
         figure.clear()
@@ -1932,18 +2018,29 @@ class LegLabWidget(QWidget):
         axes = figure.add_subplot(111)
         self._gait_axes = axes
         axes.set_aspect("equal", adjustable="box")
-        axes.set_xlabel("Chassis x [mm]")
-        axes.set_ylabel("Chassis y [mm]")
-        axes.set_title(f"{design.name} · one chassis coordinate frame")
+        if card_mount is None:
+            axes.set_xlabel("Chassis x [mm]")
+            axes.set_ylabel("Chassis y [mm]")
+            axes.set_title(f"{design.name} · one chassis coordinate frame")
+        else:
+            axes.set_xlabel("World x [mm]")
+            axes.set_ylabel("World y [mm]")
+            axes.set_title(
+                f"{design.name} · world frame · "
+                f"mount tilt {math.degrees(card_mount.angle_rad):+.2f} deg"
+            )
         if self._gait_axis_limits is None:
             self._gait_axis_limits = self._fixed_gait_limits(
-                design, self._poses, cycle.p_mm
+                design, self._poses, cycle.p_mm, mount=card_mount
             )
         xmin, xmax, ymin, ymax = self._gait_axis_limits
         axes.set_xlim(xmin, xmax)
         axes.set_ylim(ymin, ymax)
         axes.set_autoscale_on(False)
         points = np.asarray(cycle.p_mm, dtype=np.float64).reshape(-1, 2)
+        if card_mount is not None:
+            # The adapted cycle stores exact world-horizontal display geometry.
+            points = np.asarray(cycle.task_path.points, dtype=np.float64).reshape(-1, 2)
         custom = self.path_source_combo.currentData() == "custom"
         if custom:
             closed = np.vstack((points, points[0]))
@@ -1967,21 +2064,29 @@ class LegLabWidget(QWidget):
             height = -float(cycle.config.ride_height_mm)
             stance_points = points[np.asarray(cycle.is_stance, dtype=bool)]
             if stance_points.size:
+                if card_mount is not None:
+                    height = float(stance_points[0, 1])
                 low = float(np.min(stance_points[:, 0]))
                 high = float(np.max(stance_points[:, 0]))
                 axes.fill_between([low, high], [height - 3.0, height - 3.0], [height, height], color="tab:green", alpha=0.18, hatch="///", edgecolor="tab:green")
         if self._preset_trajectory is not None and not self._preset_trajectory.closed:
             stair = gait_preset_module.stair_outline_points(self._preset_trajectory)
+            if card_mount is not None:
+                stair = place_path_world(
+                    stair,
+                    card_mount,
+                    x_center_mm=self._preset_trajectory.x_center_mm,
+                )
             axes.plot(
                 stair[:, 0], stair[:, 1], color="0.55", linewidth=1.2,
                 linestyle="--", alpha=0.75,
                 label="Stair terrain (point clearance only)", zorder=0,
             )
-        a, b = self._pose_points(design, self._poses, index, None)[:2]
+        a, b = self._pose_points(design, self._poses, index, card_mount)[:2]
         axes.plot([a[0], b[0]], [a[1], b[1]], color="0.2", linewidth=4.0, label="Chassis A-B")
         axes.plot([a[0], b[0]], [a[1], b[1]], "s", color="0.15", markersize=8, label="Motors A, B")
         self._gait_pose_artists = self._create_pose_artists(
-            axes, design, self._poses, index, mount=None, capsules=False, geometry=None
+            axes, design, self._poses, index, mount=card_mount, capsules=False, geometry=None
         )
         axes.grid(True, alpha=0.2)
         axes.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0), fontsize=8)
@@ -2084,10 +2189,11 @@ class LegLabWidget(QWidget):
             self._show_gait(cycle)
             return
         design = self.current_design()
+        card_mount = design.mount if _is_tilted_mount(design.mount) else None
         index = int(self._animation_index) % cycle.n_samples
         self._update_pose_artists(
             self._gait_pose_artists, design, self._poses, index,
-            mount=None, capsules=False, geometry=None,
+            mount=card_mount, capsules=False, geometry=None,
         )
         self.gait_canvas.draw_idle()
         self.animation_slider.blockSignals(True)

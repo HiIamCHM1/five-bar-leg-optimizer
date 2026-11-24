@@ -101,6 +101,7 @@ from .packaging import (
     local_to_world,
     normalize_stroke_spacing,
     optimize_packaged_design,
+    place_path_world,
     slide_bounds,
     smooth_path_points,
     translate_path_clamped,
@@ -1785,7 +1786,16 @@ class MainWindow(QMainWindow):
             raise ValueError("which must be 'A' or 'B'")
         trajectory = self.current_gait_preset_trajectory()
         local_path = trajectory.to_task_path()
-        placed = local_to_world(local_path.points, self.current_mount())
+        mount = self.current_mount()
+        if abs(mount.angle_rad) > 1e-9:
+            # Ground and stairs are world geometry. Only their placement moves
+            # with the motors; the chassis tilt must not rotate that geometry.
+            placed = place_path_world(
+                local_path.points, mount, x_center_mm=trajectory.x_center_mm
+            )
+        else:
+            # Keep the established horizontal-mount path bit-for-bit compatible.
+            placed = local_to_world(local_path.points, mount)
         path = TaskPath(points=placed, name=local_path.name, closed=local_path.closed)
         fit_message = ""
         if self.packaging_check.isChecked():
@@ -3610,6 +3620,11 @@ class MainWindow(QMainWindow):
         if trajectory is None or trajectory.closed:
             return np.zeros((0, 2), dtype=np.float64)
         points = gait_preset_module.stair_outline_points(trajectory)
+        mount = self.current_mount()
+        if abs(mount.angle_rad) > 1e-9:
+            return place_path_world(
+                points, mount, x_center_mm=trajectory.x_center_mm
+            )
         return self._drawing_frame(points)
 
     def _combined_stair_context(self) -> np.ndarray:

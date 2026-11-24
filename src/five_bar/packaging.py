@@ -59,6 +59,7 @@ __all__ = [
     "translate_path_clamped",
     "world_to_local",
     "local_to_world",
+    "place_path_world",
     "evaluate_packaged_design",
     "spacing_is_pinned",
     "optimize_packaged_design",
@@ -544,6 +545,33 @@ def local_to_world(points: np.ndarray, mount: MotorMount) -> np.ndarray:
     rotation = _rotation(mount.angle_rad)
     world = array @ rotation.T + mount.a
     return world[0] if single else world
+
+
+def place_path_world(
+    points: np.ndarray,
+    mount: MotorMount,
+    *,
+    x_center_mm: float | None = None,
+) -> np.ndarray:
+    """Place a chassis-authored path in world coordinates by translation only.
+
+    The path's horizontal centre (the chassis midpoint by default) is anchored
+    at the world midpoint of the motors, and its local ``y = 0`` hip reference
+    is anchored at their mean world height. Unlike :func:`local_to_world`, this
+    helper deliberately does not rotate the path: horizontal stance segments
+    and orthogonal stair geometry therefore stay horizontal and vertical in
+    world space. The evaluator still applies :func:`world_to_local` afterwards
+    when it needs the same geometry in the tilted chassis frame.
+
+    For a horizontal mount with the default centre this is exactly the usual
+    ``points + mount.a`` placement, so horizontal-mount behaviour is unchanged.
+    """
+    array, single = _as_points(points)
+    center = mount.distance / 2.0 if x_center_mm is None else float(x_center_mm)
+    midpoint = 0.5 * (mount.a + mount.b)
+    shift = midpoint - np.array([center, 0.0], dtype=np.float64)
+    placed = array + shift
+    return placed[0] if single else placed
 
 
 def clamp_point(point: Sequence[float], box: PackagingBox) -> np.ndarray:
