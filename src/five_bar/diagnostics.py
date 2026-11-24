@@ -1178,12 +1178,13 @@ def plot_extended_mechanism(
     base_left = np.asarray(params.base_left, dtype=np.float64)
     base_right = np.asarray(params.base_right, dtype=np.float64)
 
-    if box is not None and mount is not None:
+    if mount is not None:
         placed = local_to_world(
             np.vstack([base_left, base_right, knee_e, knee_f, foot, toe]),
             mount,
         )
         base_left, base_right, knee_e, knee_f, foot, toe = placed
+    if box is not None:
         draw_packaging_overlay(axes, box)
 
     entries = link_legend_labels(params)

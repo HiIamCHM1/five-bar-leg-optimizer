@@ -40,6 +40,7 @@ from five_bar.io import (  # noqa: E402
     sample_paths,
 )
 from five_bar.optimizer import optimize_design  # noqa: E402
+from five_bar.packaging import local_to_world  # noqa: E402
 from five_bar.types import EvalConfig, MechanismParams, TaskPath  # noqa: E402
 
 #: The directory that holds the package, so a subprocess can import it.
@@ -407,8 +408,8 @@ def test_gui_animation_axes_span_the_whole_mechanism(window) -> None:
     y_min, y_max = axes.get_ylim()
 
     assert x_max - x_min > 120.0, f"the x span {x_max - x_min} does not cover d"
-    assert y_min < -100.0, f"the y span starts at {y_min}"
-    assert y_max > 0.0
+    assert y_min < float(np.min(window.current_path().points[:, 1]))
+    assert y_max > float(window.current_mount().a[1])
     assert not (-0.05 < x_min < 0.05 and -0.05 < x_max < 0.05)
     assert axes.get_aspect() == 1.0
 
@@ -421,8 +422,8 @@ def test_gui_animation_axes_are_fitted_at_startup(window) -> None:
     y_min, y_max = axes.get_ylim()
 
     assert x_max - x_min > 120.0
-    assert y_min < -100.0
-    assert y_max > 0.0
+    assert y_min < float(np.min(window.current_path().points[:, 1]))
+    assert y_max > float(window.current_mount().a[1])
 
 
 @pytest.mark.gui
@@ -436,6 +437,7 @@ def test_gui_animation_draws_the_target_foot_path(window) -> None:
 
     assert drawn.shape[0] > 1
     targets = np.asarray(report.p_target, dtype=np.float64).reshape(-1, 2)
+    targets = local_to_world(targets, window.current_mount())
     assert np.allclose(drawn[: targets.shape[0]], targets)
 
 
@@ -557,6 +559,10 @@ def test_gui_animation_draws_the_five_bars_without_a_phantom_link(window) -> Non
     knee_e = np.asarray(frame.knee_e, dtype=np.float64)
     knee_f = np.asarray(frame.knee_f, dtype=np.float64)
     foot = np.asarray(frame.foot, dtype=np.float64)
+    pivot_a, pivot_b, knee_e, knee_f, foot = local_to_world(
+        np.vstack((pivot_a, pivot_b, knee_e, knee_f, foot)),
+        window.current_mount(),
+    )
 
     def ends(artist):
         points = np.asarray(artist.get_xydata(), dtype=np.float64).reshape(-1, 2)
@@ -594,15 +600,19 @@ def test_gui_animation_marks_the_joints_and_leaves_a_trail(window) -> None:
 
     motors = np.asarray(view.motor_markers.get_xydata(), dtype=np.float64)
     assert motors.shape == (2, 2)
-    assert motors[0] == pytest.approx(np.asarray(params.base_left))
-    assert motors[1] == pytest.approx(np.asarray(params.base_right))
+    expected = local_to_world(
+        np.vstack((params.base_left, params.base_right, frame.knee_e, frame.knee_f, frame.foot)),
+        window.current_mount(),
+    )
+    assert motors[0] == pytest.approx(expected[0])
+    assert motors[1] == pytest.approx(expected[1])
     assert np.asarray(view.left_knee_marker.get_xydata())[0] == pytest.approx(
-        frame.knee_e
+        expected[2]
     )
     assert np.asarray(view.right_knee_marker.get_xydata())[0] == pytest.approx(
-        frame.knee_f
+        expected[3]
     )
-    assert np.asarray(view.foot_marker.get_xydata())[0] == pytest.approx(frame.foot)
+    assert np.asarray(view.foot_marker.get_xydata())[0] == pytest.approx(expected[4])
 
     # The two chains never share a colour, so they never merge when they cross.
     assert view.left_proximal_line.get_color() != view.right_proximal_line.get_color()

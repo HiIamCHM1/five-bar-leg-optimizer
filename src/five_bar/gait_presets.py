@@ -94,6 +94,7 @@ class GaitPresetSpec:
     closed: bool
     default_scale_mode: ScaleMode
     reference_H_mm: float = 300.0
+    nominal_H_mm: float | None = None
     normalized: Mapping[str, float] = field(default_factory=_metadata)
     absolute: Mapping[str, float] = field(default_factory=_metadata)
     timing: Mapping[str, object] = field(default_factory=_metadata)
@@ -108,6 +109,9 @@ class GaitPresetSpec:
             raise ValueError(f"unknown scale mode: {self.default_scale_mode}")
         if not math.isfinite(self.reference_H_mm) or self.reference_H_mm <= 0.0:
             raise ValueError("reference_H_mm must be finite and positive")
+        if self.nominal_H_mm is not None:
+            if not math.isfinite(self.nominal_H_mm) or self.nominal_H_mm <= 0.0:
+                raise ValueError("nominal_H_mm must be finite and positive")
         object.__setattr__(self, "normalized", _metadata(self.normalized))
         object.__setattr__(self, "absolute", _metadata(self.absolute))
         object.__setattr__(self, "timing", _metadata(self.timing))
@@ -119,6 +123,11 @@ class GaitPresetSpec:
                 "contact_schedule_metadata",
                 _metadata(self.contact_schedule_metadata),
             )
+
+    @property
+    def default_H_mm(self) -> float:
+        """The hip height loaded when either preset selector changes."""
+        return self.reference_H_mm if self.nominal_H_mm is None else self.nominal_H_mm
 
     @property
     def id(self) -> str:
@@ -236,6 +245,7 @@ _PRESETS: tuple[GaitPresetSpec, ...] = (
         closed=False,
         default_scale_mode="absolute",
         reference_H_mm=300.0,
+        nominal_H_mm=350.0,
         normalized={
             "riser_over_H": 0.50,
             "tread_over_H": 0.80,
@@ -268,6 +278,7 @@ _PRESETS: tuple[GaitPresetSpec, ...] = (
         closed=False,
         default_scale_mode="relative",
         reference_H_mm=300.0,
+        nominal_H_mm=120.0,
         normalized={
             "riser_over_H": 0.50,
             "tread_over_H": 0.80,

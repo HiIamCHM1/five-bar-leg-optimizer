@@ -1331,7 +1331,7 @@ def _evaluate_one(
     ground_violation = 0.0
     if ground_guard_enabled and np.any(valid):
         index = np.flatnonzero(valid)
-        if box is not None and mount is not None:
+        if mount is not None:
             toe_y = local_to_world(toes[index], mount)[:, 1]
             knee_e_y = local_to_world(knees_e[index], mount)[:, 1]
             knee_f_y = local_to_world(knees_f[index], mount)[:, 1]
@@ -1492,10 +1492,9 @@ def evaluate_extended_design(
             raise ValueError(f"density_factor must be finite and >= 1, got {factor!r}")
         spacing = float(config.sample_spacing_mm) / factor
 
-    use_packaging = box is not None and mount is not None
-    if use_packaging:
-        assert box is not None and mount is not None
-        mount = mount.clamped(box)
+    if mount is not None:
+        if box is not None:
+            mount = mount.clamped(box)
         local_path = _local_path(path, mount)
         local_secondary = (
             _local_path(secondary_path, mount) if secondary_path is not None else None
@@ -1509,7 +1508,7 @@ def evaluate_extended_design(
     # two motors the user placed by hand, and the greyed out d input must
     # not refuse a design the user cannot change.
     check_spacing_bounds = not spacing_is_pinned(
-        packaging=use_packaging, allow_slide_b=allow_slide_b
+        packaging=mount is not None, allow_slide_b=allow_slide_b
     )
 
     report_a = _evaluate_one(
@@ -1893,18 +1892,24 @@ def optimize_extended_design(
     if not np.isfinite(tolerance) or float(tolerance) < 0.0:
         raise ValueError(f"tolerance must be finite and non-negative, got {tolerance!r}")
 
-    use_packaging = box is not None and mount is not None
-    sliding = use_packaging and bool(allow_slide_b)
+    mounted = mount is not None
+    sliding = mounted and bool(allow_slide_b)
     spacing = 0.0
-    if use_packaging:
-        assert box is not None and mount is not None
-        mount = mount.clamped(box)
+    if mounted:
+        assert mount is not None
+        if box is not None:
+            mount = mount.clamped(box)
         spacing = mount.distance
         if not mount.is_valid:
             raise ValueError("the motor placement is degenerate")
         bounds = []
         if sliding:
-            bounds.append(slide_bounds(mount, box, config.d_bounds))
+            slide = (
+                slide_bounds(mount, box, config.d_bounds)
+                if box is not None
+                else tuple(float(value) for value in config.d_bounds)
+            )
+            bounds.append(slide)
         if symmetric:
             bounds.extend(
                 [
@@ -1942,7 +1947,7 @@ def optimize_extended_design(
 
     def build(candidate: np.ndarray) -> ExtendedLinkParams:
         """The design of one candidate vector."""
-        if use_packaging:
+        if mounted:
             offset = 1 if sliding else 0
             candidate_spacing = float(candidate[0]) if sliding else spacing
             if symmetric:

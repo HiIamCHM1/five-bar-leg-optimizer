@@ -772,8 +772,8 @@ class CandidateDesign:
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("candidate name cannot be empty")
-        if (self.mount is None) != (self.box is None):
-            raise ValueError("mount and box must be supplied together")
+        if self.box is not None and self.mount is None:
+            raise ValueError("a box requires a motor mount")
         if self.mount is not None and not math.isclose(
             self.params.d, self.mount.distance, rel_tol=0.0, abs_tol=1e-9
         ):

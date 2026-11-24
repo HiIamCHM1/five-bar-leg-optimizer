@@ -179,6 +179,9 @@ MOTOR_PICK_RADIUS_MM = 6.0
 #: The smallest motor spacing accepted by the two-click placement tool.
 MIN_MOTOR_SPACING_MM = 10.0
 
+#: Extra breathing room used by the explicit preset box-fit policies.
+PRESET_FIT_PADDING_MM = 5.0
+
 #: The three extended-search goals, in the order the Optimize button runs them.
 GOAL_ORDER: tuple[str, ...] = ("size", "balanced", "robust")
 GOAL_LABELS: dict[str, str] = {
@@ -786,6 +789,7 @@ def animation_envelope(
     frames: list[AnimationFrame],
     params: MechanismParams,
     target_points: np.ndarray | None = None,
+    base_points: np.ndarray | None = None,
 ) -> AnimationEnvelope:
     """The bounding box of the mechanism over every valid frame.
 
@@ -807,10 +811,12 @@ def animation_envelope(
     AnimationEnvelope
         The bounding box of the whole trajectory.
     """
-    chunks = [
-        np.asarray(params.base_left, dtype=np.float64),
-        np.asarray(params.base_right, dtype=np.float64),
-    ]
+    bases = (
+        np.vstack((params.base_left, params.base_right))
+        if base_points is None
+        else np.asarray(base_points, dtype=np.float64).reshape(-1, 2)
+    )
+    chunks = [np.asarray(point, dtype=np.float64) for point in bases]
     for frame in frames:
         if not frame.valid:
             continue
@@ -1239,10 +1245,10 @@ class MainWindow(QMainWindow):
         self.box_height_spin = _spin(10.0, 5000.0, 250.0, decimals=2, step=10.0)
         self.clearance_spin = _spin(0.0, 1000.0, 5.0, decimals=2, step=1.0)
 
-        self.motor_a_x_spin = _spin(0.0, 5000.0, 65.0, decimals=2, step=1.0)
-        self.motor_a_y_spin = _spin(0.0, 5000.0, 210.0, decimals=2, step=1.0)
-        self.motor_b_x_spin = _spin(0.0, 5000.0, 185.0, decimals=2, step=1.0)
-        self.motor_b_y_spin = _spin(0.0, 5000.0, 210.0, decimals=2, step=1.0)
+        self.motor_a_x_spin = _spin(-5000.0, 5000.0, 65.0, decimals=2, step=1.0)
+        self.motor_a_y_spin = _spin(-5000.0, 5000.0, 210.0, decimals=2, step=1.0)
+        self.motor_b_x_spin = _spin(-5000.0, 5000.0, 185.0, decimals=2, step=1.0)
+        self.motor_b_y_spin = _spin(-5000.0, 5000.0, 210.0, decimals=2, step=1.0)
 
         self.keep_horizontal_check = QCheckBox("Keep A-B horizontal")
         self.keep_horizontal_check.toggled.connect(self._on_keep_horizontal_toggled)
@@ -1491,6 +1497,14 @@ class MainWindow(QMainWindow):
             ("Original Robot", "use_original_dimensions"),
         ):
             self.gait_scale_combo.addItem(label, mode)
+        self.gait_box_fit_combo = QComboBox()
+        for label, mode in (
+            ("Auto-expand box to fit", "expand"),
+            ("Scale path to fit box (explicit)", "scale"),
+        ):
+            self.gait_box_fit_combo.addItem(label, mode)
+        self.gait_keep_h_check = QCheckBox("Keep current H")
+        self.gait_keep_h_check.setChecked(False)
         self.gait_h_spin = _spin(1.0, 2000.0, 120.0, decimals=2)
         self.gait_riser_spin = _spin(1.0, 2000.0, 178.0, decimals=2)
         self.gait_tread_spin = _spin(1.0, 2000.0, 279.0, decimals=2)
@@ -1506,10 +1520,23 @@ class MainWindow(QMainWindow):
         self.export_preset_button = QPushButton("Export Preset CSVs...")
         self.export_preset_button.clicked.connect(self._on_export_preset_clicked)
         self.gait_preset_note = _wrapped_label("")
+        self.gait_hip_warning_label = _wrapped_label("")
+        self.gait_hip_warning_label.setStyleSheet(
+            "background: #b91c1c; color: white; font-weight: bold; padding: 6px;"
+        )
+        self.gait_safe_h_button = QPushButton("Set Safe H Below Motors")
+        self.gait_safe_h_button.clicked.connect(self._on_set_safe_gait_h_clicked)
+        gait_warning_row = QHBoxLayout()
+        gait_warning_row.addWidget(self.gait_hip_warning_label, 1)
+        gait_warning_row.addWidget(self.gait_safe_h_button)
+        self.gait_hip_warning_label.setVisible(False)
+        self.gait_safe_h_button.setVisible(False)
 
         for widget in (
             self.gait_preset_combo,
             self.gait_scale_combo,
+            self.gait_box_fit_combo,
+            self.gait_keep_h_check,
             self.gait_h_spin,
             self.gait_riser_spin,
             self.gait_tread_spin,
@@ -1520,9 +1547,12 @@ class MainWindow(QMainWindow):
             _shrinkable(widget, widget.sizeHint().width())
         _compact_combo(self.gait_preset_combo)
         _compact_combo(self.gait_scale_combo)
+        _compact_combo(self.gait_box_fit_combo)
 
         layout.addRow("preset", self.gait_preset_combo)
         layout.addRow("scale mode", self.gait_scale_combo)
+        layout.addRow("Box fit (when Packaging ON)", self.gait_box_fit_combo)
+        layout.addRow(self.gait_keep_h_check)
         layout.addRow("H [mm]", self.gait_h_spin)
         layout.addRow("Riser [mm]", self.gait_riser_spin)
         layout.addRow("Tread [mm]", self.gait_tread_spin)
@@ -1530,6 +1560,7 @@ class MainWindow(QMainWindow):
         layout.addRow(self.load_preset_b_button)
         layout.addRow(self.export_preset_button)
         layout.addRow(self.gait_preset_note)
+        layout.addRow(gait_warning_row)
 
         self.gait_preset_combo.currentIndexChanged.connect(
             self._on_gait_preset_selected
@@ -1550,6 +1581,10 @@ class MainWindow(QMainWindow):
             max(0, self.gait_scale_combo.findData(spec.default_scale_mode))
         )
         self.gait_scale_combo.blockSignals(False)
+        if not self.gait_keep_h_check.isChecked():
+            self.gait_h_spin.blockSignals(True)
+            self.gait_h_spin.setValue(float(spec.default_H_mm))
+            self.gait_h_spin.blockSignals(False)
         self._sync_gait_preset_controls(reset_dimensions=True)
 
     def _on_gait_scale_selected(self, _index: int = 0) -> None:
@@ -1559,6 +1594,8 @@ class MainWindow(QMainWindow):
         # Absolute terrain is deliberately not rewritten when H changes.
         if self.gait_scale_combo.currentData() == "relative":
             self._sync_gait_preset_controls(reset_dimensions=True)
+        else:
+            self._update_gait_hip_warning()
 
     def _sync_gait_preset_controls(self, reset_dimensions: bool = False) -> None:
         spec = gait_preset_module.get_gait_preset(
@@ -1595,6 +1632,7 @@ class MainWindow(QMainWindow):
         self.gait_preset_note.setText(
             f"{spec.classification} · {spec.source_title}\n{spec.warning}"
         )
+        self._update_gait_hip_warning()
 
     def current_gait_preset_trajectory(self, x_center_mm: float | None = None):
         """Generate the selected preset once from the current library inputs."""
@@ -1621,26 +1659,152 @@ class MainWindow(QMainWindow):
             **overrides,
         )
 
+    def _update_gait_hip_warning(self) -> None:
+        """Show when the selected preset reaches the chassis hip line."""
+        trajectory = self.current_gait_preset_trajectory()
+        max_y = float(np.max(trajectory.p_mm[:, 1]))
+        unsafe = max_y >= 0.0
+        self.gait_hip_warning_label.setVisible(unsafe)
+        self.gait_safe_h_button.setVisible(unsafe)
+        if unsafe:
+            self.gait_hip_warning_label.setText(
+                "Warning: Path rises above hip motors "
+                f"(max y = {max_y:+.1f} mm). Increase H so the foot stays below the hips."
+            )
+        else:
+            self.gait_hip_warning_label.setText("")
+
+    def _on_set_safe_gait_h_clicked(self) -> None:
+        """Put the selected preset 60 mm below the chassis hip line."""
+        trajectory = self.current_gait_preset_trajectory()
+        max_above_takeoff = (
+            float(np.max(trajectory.p_mm[:, 1])) + float(trajectory.H_mm)
+        )
+        self.gait_h_spin.setValue(float(math.ceil(max_above_takeoff + 60.0)))
+        self._update_gait_hip_warning()
+
+    def _set_motor_mount_without_signals(self, mount: MotorMount) -> None:
+        """Store a complete mount without starting four partial refreshes."""
+        spins = (
+            self.motor_a_x_spin,
+            self.motor_a_y_spin,
+            self.motor_b_x_spin,
+            self.motor_b_y_spin,
+        )
+        for spin in spins:
+            spin.blockSignals(True)
+        self.motor_a_x_spin.setValue(float(mount.motor_a[0]))
+        self.motor_a_y_spin.setValue(float(mount.motor_a[1]))
+        self.motor_b_x_spin.setValue(float(mount.motor_b[0]))
+        self.motor_b_y_spin.setValue(float(mount.motor_b[1]))
+        for spin in spins:
+            spin.blockSignals(False)
+
+    def _expand_box_for_preset(self, path: TaskPath) -> tuple[TaskPath, str]:
+        """Fit a preset and its mount by translation and box expansion only."""
+        box = self.current_box()
+        mount = self.current_mount()
+        points = np.asarray(path.points, dtype=np.float64).reshape(-1, 2).copy()
+        everything = np.vstack((points, mount.a, mount.b))
+        margin = float(box.wall_clearance_mm) + PRESET_FIT_PADDING_MM
+        shift = np.array(
+            [
+                max(0.0, margin - float(np.min(everything[:, 0]))),
+                max(0.0, margin - float(np.min(everything[:, 1]))),
+            ],
+            dtype=np.float64,
+        )
+        if np.any(shift > 0.0):
+            points += shift
+            shifted = MotorMount(
+                motor_a=tuple(mount.a + shift),
+                motor_b=tuple(mount.b + shift),
+            )
+            self._set_motor_mount_without_signals(shifted)
+            everything = np.vstack((points, shifted.a, shifted.b))
+        width = max(
+            float(box.width_mm),
+            math.ceil((float(np.max(everything[:, 0])) + margin) / 10.0) * 10.0,
+        )
+        height = max(
+            float(box.height_mm),
+            math.ceil((float(np.max(everything[:, 1])) + margin) / 10.0) * 10.0,
+        )
+        for spin, value in (
+            (self.box_width_spin, width),
+            (self.box_height_spin, height),
+        ):
+            spin.blockSignals(True)
+            spin.setValue(float(value))
+            spin.blockSignals(False)
+        moved = TaskPath(points=points, name=path.name, closed=path.closed)
+        changed = (
+            bool(np.any(shift > 0.0))
+            or width > float(box.width_mm)
+            or height > float(box.height_mm)
+        )
+        message = f"Box auto-expanded to fit {path.name}" if changed else ""
+        return moved, message
+
+    def _scale_preset_to_box(self, path: TaskPath) -> tuple[TaskPath, str]:
+        """Scale a preset about its centroid and center it in the safe box."""
+        box = self.current_box()
+        points = np.asarray(path.points, dtype=np.float64).reshape(-1, 2)
+        margin = min(
+            float(box.wall_clearance_mm) + PRESET_FIT_PADDING_MM,
+            0.45 * min(float(box.width_mm), float(box.height_mm)),
+        )
+        low = np.array([margin, margin], dtype=np.float64)
+        high = np.array(
+            [float(box.width_mm) - margin, float(box.height_mm) - margin],
+            dtype=np.float64,
+        )
+        available = np.maximum(high - low, 1e-9)
+        span = np.maximum(np.max(points, axis=0) - np.min(points, axis=0), 0.0)
+        ratios = [
+            float(available[axis] / span[axis])
+            for axis in (0, 1)
+            if span[axis] > 1e-12
+        ]
+        scale = min([1.0, *ratios]) if ratios else 1.0
+        scale = max(float(scale), 1e-9)
+        centroid = np.mean(points, axis=0)
+        scaled = centroid + scale * (points - centroid)
+        bounds_center = 0.5 * (np.min(scaled, axis=0) + np.max(scaled, axis=0))
+        scaled += 0.5 * (low + high) - bounds_center
+        moved = TaskPath(points=scaled, name=path.name, closed=path.closed)
+        message = (
+            f"Path scaled by {scale:.3g}x to fit box "
+            "(absolute dimensions scaled by user request)"
+        )
+        return moved, message
+
     def load_gait_preset(self, which: str = "A") -> TaskPath:
         """Load one fixed preset into Path A or B with its exact closure."""
         if which not in ("A", "B"):
             raise ValueError("which must be 'A' or 'B'")
         trajectory = self.current_gait_preset_trajectory()
-        path = trajectory.to_task_path()
+        local_path = trajectory.to_task_path()
+        placed = local_to_world(local_path.points, self.current_mount())
+        path = TaskPath(points=placed, name=local_path.name, closed=local_path.closed)
+        fit_message = ""
+        if self.packaging_check.isChecked():
+            if self.gait_box_fit_combo.currentData() == "scale":
+                path, fit_message = self._scale_preset_to_box(path)
+            else:
+                path, fit_message = self._expand_box_for_preset(path)
+
         self._preset_trajectories[which] = trajectory
         self._path_closed[which] = trajectory.closed
         if which == "A":
-            self._path = path
+            self._path = local_path
         else:
-            self._path_b = path
+            self._path_b = local_path
             self.secondary_path_check.setChecked(True)
 
-        local = np.asarray(path.points, dtype=np.float64).reshape(-1, 2)
         raw = self._raw_for(which)
         raw.clear()
-        if self.packaging_check.isChecked():
-            placed = local_to_world(local, self.current_mount())
-            raw.extend((float(x), float(y)) for x, y in placed)
+        raw.extend((float(x), float(y)) for x, y in np.asarray(path.points))
         self._target_path = which
         self.target_path_combo.blockSignals(True)
         self.target_path_combo.setCurrentIndex(
@@ -1655,10 +1819,13 @@ class MainWindow(QMainWindow):
         self._refresh_drawn_path()
         self._after_packaging_change()
         self._request_live_update()
-        self.status_label.setText(
+        message = (
             f"Loaded {trajectory.preset_id} into Path {which} "
             f"({'closed' if trajectory.closed else 'open'})."
         )
+        if fit_message:
+            message += " " + fit_message
+        self.status_label.setText(message)
         return self.current_path()
 
     def export_gait_preset(self, directory: str | Path) -> tuple[Path, Path, Path]:
@@ -2233,9 +2400,7 @@ class MainWindow(QMainWindow):
         MechanismParams
             The design read from the three link inputs.
         """
-        spacing = float(self.d_spin.value())
-        if self.packaging_check.isChecked():
-            spacing = self.current_mount().distance
+        spacing = self.current_mount().distance
         return MechanismParams(
             d=spacing,
             a=float(self.a_spin.value()),
@@ -2335,7 +2500,7 @@ class MainWindow(QMainWindow):
                 np.asarray(raw, dtype=np.float64).reshape(-1, 2),
                 self._smooth_level,
                 closed=self._path_closed[which],
-                box=self.current_box(),
+                box=(self.current_box() if self.packaging_check.isChecked() else None),
             )
         example = self._example_for(which)
         mount = self.current_mount()
@@ -2360,17 +2525,9 @@ class MainWindow(QMainWindow):
         closed = self._path_closed[which]
         example = self._example_for(which)
         raw = self._raw_for(which)
-        if self.packaging_check.isChecked():
-            points = self._packaged_points_for(which)
-            name = "drawn path" if raw else f"{example.name} (packaged)"
-            return TaskPath(points=points, name=name, closed=closed)
-        if bool(example.closed) == closed:
-            return example
-        return TaskPath(
-            points=np.asarray(example.points, dtype=np.float64),
-            name=example.name,
-            closed=closed,
-        )
+        points = self._packaged_points_for(which)
+        name = "drawn path" if raw else f"{example.name} (placed)"
+        return TaskPath(points=points, name=name, closed=closed)
 
     @property
     def raw_path_points(self) -> tuple[tuple[float, float], ...]:
@@ -2423,7 +2580,7 @@ class MainWindow(QMainWindow):
             raw,
             self._smooth_level,
             closed=self._path_closed[self._target_path],
-            box=self.current_box(),
+            box=(self.current_box() if self.packaging_check.isChecked() else None),
         )
 
     def packaged_example_points(self) -> np.ndarray:
@@ -2501,9 +2658,7 @@ class MainWindow(QMainWindow):
         ExtendedLinkParams
             The design read from the design and the advanced leg panels.
         """
-        spacing = float(self.d_spin.value())
-        if self.packaging_check.isChecked():
-            spacing = self.current_mount().distance
+        spacing = self.current_mount().distance
         if self.asymmetric_check.isChecked():
             a_l = float(self.a_l_spin.value())
             b_l = float(self.b_l_spin.value())
@@ -2536,10 +2691,9 @@ class MainWindow(QMainWindow):
             Nothing. The candidate shows up in the lab.
         """
         box: PackagingBox | None = None
-        mount: MotorMount | None = None
+        mount: MotorMount = self.current_mount()
         if self.packaging_check.isChecked():
             box = self.current_box()
-            mount = self.current_mount()
         try:
             design = CandidateDesign(
                 name="Optimizer (Auto-Synced)",
@@ -2579,6 +2733,7 @@ class MainWindow(QMainWindow):
     def _on_lab_gait_to_optimizer(self, path: TaskPath) -> None:
         """Load a Lab walking cycle into Path A and show the Optimizer."""
         local = np.asarray(path.points, dtype=np.float64).reshape(-1, 2)
+        placed = local_to_world(local, self.current_mount())
         self._path = TaskPath(
             points=local,
             name="Leg Lab walking gait",
@@ -2593,13 +2748,7 @@ class MainWindow(QMainWindow):
             max(0, self.target_path_combo.findData("A"))
         )
         self.target_path_combo.blockSignals(False)
-        if self.packaging_check.isChecked():
-            placed = local_to_world(local, self.current_mount())
-            self._raw_path_points = [
-                (float(x), float(y)) for x, y in placed
-            ]
-        else:
-            self._raw_path_points = []
+        self._raw_path_points = [(float(x), float(y)) for x, y in placed]
         self.closed_check.setChecked(True)
         self._sync_path_controls()
         self._refresh_drawn_path()
@@ -2610,9 +2759,10 @@ class MainWindow(QMainWindow):
     def _provide_optimizer_path_to_lab(self) -> None:
         """Return Path A to the Lab in chassis coordinates."""
         path = self._path_for("A")
-        points = np.asarray(path.points, dtype=np.float64).reshape(-1, 2)
-        if self.packaging_check.isChecked():
-            points = world_to_local(points, self.current_mount())
+        points = world_to_local(
+            np.asarray(path.points, dtype=np.float64).reshape(-1, 2),
+            self.current_mount(),
+        )
         self.leg_lab.set_optimizer_path(
             TaskPath(points=points, name=path.name, closed=path.closed)
         )
@@ -2692,7 +2842,7 @@ class MainWindow(QMainWindow):
             self._update_dimension_card()
             self._refresh_plots(report, params, config)
             return report
-        report = evaluate_design(params, path, config)
+        report = evaluate_design(params, self._chassis_path(), config)
         self._analysis = report
         self._analysis_params = params
         self._show_report(report, params)
@@ -2717,11 +2867,8 @@ class MainWindow(QMainWindow):
         secondary = self.current_secondary_path()
         config = self.current_config()
 
-        box = None
-        mount = None
-        if self.packaging_check.isChecked():
-            box = self.current_box()
-            mount = self.current_mount()
+        box = self.current_box() if self.packaging_check.isChecked() else None
+        mount = self.current_mount()
 
         dual = evaluate_extended_design(
             params,
@@ -2773,9 +2920,10 @@ class MainWindow(QMainWindow):
             f"loop = {report.max_loop_residual:.3e}"
         )
         self.angle_label.setText(self._angle_text(report, None))
+        packaging_text = ""
         if self.packaging_check.isChecked():
             box = self.current_box()
-            self.packaging_label.setText(
+            packaging_text = (
                 f"box: {box.width_mm:.1f} x {box.height_mm:.1f} mm, clearance "
                 f"{box.wall_clearance_mm:.1f} mm | envelope overshoot "
                 f"{float(dual.violations.get('envelope', 0.0)):.3f} mm | "
@@ -2783,10 +2931,8 @@ class MainWindow(QMainWindow):
                 f"{float(dual.violations.get('ground', 0.0)):.3f} mm"
             )
         if dual.report_b is not None:
-            self.packaging_label.setText(
-                self.packaging_label.text()
-                + f" | path B: {dual.report_b.path_name}"
-            )
+            packaging_text += f" | path B: {dual.report_b.path_name}"
+        self.packaging_label.setText(packaging_text)
 
     def build_optimize_worker(self, all_three_goals: bool = False) -> OptimizeWorker:
         """Build the worker that carries out the search.
@@ -2805,10 +2951,9 @@ class MainWindow(QMainWindow):
         baseline = self.current_baseline_params()
 
         box: PackagingBox | None = None
-        mount: MotorMount | None = None
+        mount: MotorMount = self.current_mount()
         if self.packaging_check.isChecked():
             box = self.current_box()
-            mount = self.current_mount()
 
         # The advanced engine works on the extended design, so the baseline
         # has to be handed over in the same shape.
@@ -2834,10 +2979,9 @@ class MainWindow(QMainWindow):
             box=box,
             mount=mount,
             allow_slide_b=bool(self.slide_b_check.isChecked()),
-            # The Optimize button always compares all three goals. That
-            # comparison uses the extended result type even when every
-            # advanced feature is switched off.
-            extended=bool(all_three_goals) or self.uses_extended_engine(),
+            # A mount is always active, including when the box is disabled.
+            # The extended engine honors that rigid frame in either case.
+            extended=True,
             secondary_path=self.current_secondary_path(),
             objective_mode=str(self.objective_combo.currentData()),
             symmetric=not bool(self.asymmetric_check.isChecked()),
@@ -2936,6 +3080,7 @@ class MainWindow(QMainWindow):
         self._path = task_path
         self._path_closed["A"] = bool(task_path.closed)
         self._preset_trajectories["A"] = None
+        self._raw_path_points = []
         self._invalidate_goal_results()
         self._sync_path_controls()
         return task_path
@@ -3134,19 +3279,12 @@ class MainWindow(QMainWindow):
         mount = self.current_mount()
         self.grid_label.setText(box.grid_label)
         self.animation_view.mode = str(self.canvas_mode_combo.currentData())
-        rebuilt = self.animation_view.set_packaging(
-            box if active else None, mount if active else None
-        )
-        self.d_spin.setEnabled(not active)
-        self.d_spin.setToolTip(
-            "the chassis spacing follows the motor placement in packaging mode"
-            if active
-            else ""
-        )
-        if active:
-            self.d_spin.blockSignals(True)
-            self.d_spin.setValue(mount.distance)
-            self.d_spin.blockSignals(False)
+        rebuilt = self.animation_view.set_packaging(box if active else None, mount)
+        self.d_spin.setEnabled(False)
+        self.d_spin.setToolTip("the chassis spacing follows the motor placement")
+        self.d_spin.blockSignals(True)
+        self.d_spin.setValue(mount.distance)
+        self.d_spin.blockSignals(False)
         self._refresh_drawn_path()
         if rebuilt:
             # The box changed, so the view is fitted to it again. A pan or a
@@ -3279,36 +3417,14 @@ class MainWindow(QMainWindow):
 
         other = "B" if self._target_path == "A" else "A"
         packaging = bool(self.packaging_check.isChecked())
-        if packaging:
-            box = self.current_box()
-            mount = self.current_mount()
-            target = TaskPath(
-                points=self.packaged_target_points(),
-                name=self._example_for(self._target_path).name,
-                closed=False,
-            )
-            secondary = TaskPath(
-                points=self._packaged_points_for(other),
-                name=self._example_for(other).name,
-                closed=False,
-            )
-        else:
-            box = None
-            mount = None
-            target = TaskPath(
-                points=np.asarray(
-                    self._example_for(self._target_path).points, dtype=np.float64
-                ).reshape(-1, 2),
-                name=self._example_for(self._target_path).name,
-                closed=False,
-            )
-            secondary = TaskPath(
-                points=np.asarray(
-                    self._example_for(other).points, dtype=np.float64
-                ).reshape(-1, 2),
-                name=self._example_for(other).name,
-                closed=False,
-            )
+        box = self.current_box() if packaging else None
+        mount = self.current_mount()
+        target = self._path_for(self._target_path)
+        secondary = (
+            self._path_for(other)
+            if self.secondary_path_check.isChecked()
+            else None
+        )
 
         rows = self._dimension_rows(report)
         mechanism = plot_extended_mechanism(
@@ -3431,8 +3547,6 @@ class MainWindow(QMainWindow):
             The target path in chassis coordinates.
         """
         path = self.current_path()
-        if not self.packaging_check.isChecked():
-            return path
         points = world_to_local(
             np.asarray(path.points, dtype=np.float64), self.current_mount()
         )
@@ -3450,10 +3564,7 @@ class MainWindow(QMainWindow):
         (N, 2) float64
             The target foot positions, in mm.
         """
-        if self.packaging_check.isChecked():
-            return self.packaged_target_points()
-        example = self._example_for(self._target_path)
-        return np.asarray(example.points, dtype=np.float64).reshape(-1, 2)
+        return self.packaged_target_points()
 
     def _secondary_in_drawing_frame(self) -> np.ndarray | None:
         """The second gait in the frame the canvas draws in.
@@ -3466,10 +3577,7 @@ class MainWindow(QMainWindow):
         secondary = self.current_secondary_path()
         if secondary is None:
             return None
-        points = np.asarray(secondary.points, dtype=np.float64).reshape(-1, 2)
-        if self.packaging_check.isChecked():
-            return points
-        return self._drawing_frame(points)
+        return np.asarray(secondary.points, dtype=np.float64).reshape(-1, 2)
 
     def _drawing_frame(self, points: np.ndarray) -> np.ndarray:
         """Map chassis coordinates into the frame the canvas draws in.
@@ -3488,8 +3596,6 @@ class MainWindow(QMainWindow):
             The points in the frame the canvas draws in, in mm.
         """
         array = np.asarray(points, dtype=np.float64).reshape(-1, 2)
-        if not self.packaging_check.isChecked():
-            return array
         return local_to_world(array, self.current_mount())
 
     def _active_stair_paths(self) -> tuple[str, ...]:
@@ -3647,13 +3753,14 @@ class MainWindow(QMainWindow):
         ):
             self._invalidate_goal_results()
         box = self.current_box()
-        if sender in (self.motor_a_x_spin, self.motor_a_y_spin):
+        active = self.packaging_check.isChecked()
+        if active and sender in (self.motor_a_x_spin, self.motor_a_y_spin):
             point = box.clamp_point(
                 (self.motor_a_x_spin.value(), self.motor_a_y_spin.value())
             )
             self.motor_a_x_spin.setValue(float(point[0]))
             self.motor_a_y_spin.setValue(float(point[1]))
-        elif sender in (self.motor_b_x_spin, self.motor_b_y_spin):
+        elif active and sender in (self.motor_b_x_spin, self.motor_b_y_spin):
             point = box.clamp_point(
                 (self.motor_b_x_spin.value(), self.motor_b_y_spin.value())
             )
@@ -3707,9 +3814,12 @@ class MainWindow(QMainWindow):
         self.animation_view.mode = mode
         if mode in ("motors", "motor_pair", "waypoints", "freehand", "move"):
             self.animation_view.disable_toolbar_pan()
+        if mode in ("waypoints", "freehand"):
+            self._raw_for(self._target_path).clear()
+            self._preset_trajectories[self._target_path] = None
+            self._invalidate_goal_results()
+            self._refresh_drawn_path()
         if mode == "motor_pair":
-            if not self.packaging_check.isChecked():
-                self.packaging_check.setChecked(True)
             self.status_label.setText("Click on the canvas to place Motor A")
 
     def _on_smoothing_slider_changed(self, value: int) -> None:
@@ -3774,8 +3884,11 @@ class MainWindow(QMainWindow):
         point : (2,) float64
             The new position in box coordinates, in mm.
         """
-        box = self.current_box()
-        clamped = box.clamp_point(point)
+        clamped = (
+            self.current_box().clamp_point(point)
+            if self.packaging_check.isChecked()
+            else np.asarray(point, dtype=np.float64).reshape(2)
+        )
         if which == "A":
             self.motor_a_x_spin.setValue(float(clamped[0]))
             self.motor_a_y_spin.setValue(float(clamped[1]))
@@ -3789,9 +3902,13 @@ class MainWindow(QMainWindow):
 
     def _on_motor_pair_placed(self, first: np.ndarray, second: np.ndarray) -> None:
         """Commit the two clicked motor positions as one fixed placement."""
-        box = self.current_box()
-        motor_a = box.clamp_point(first)
-        motor_b = box.clamp_point(second)
+        if self.packaging_check.isChecked():
+            box = self.current_box()
+            motor_a = box.clamp_point(first)
+            motor_b = box.clamp_point(second)
+        else:
+            motor_a = np.asarray(first, dtype=np.float64).reshape(2)
+            motor_b = np.asarray(second, dtype=np.float64).reshape(2)
         motor_spins = (
             self.motor_a_x_spin,
             self.motor_a_y_spin,
@@ -3848,6 +3965,7 @@ class MainWindow(QMainWindow):
         self._raw_for(self._target_path).append((float(values[0]), float(values[1])))
         self._invalidate_goal_results()
         self._refresh_drawn_path()
+        self._request_live_update()
 
     def _on_stroke_finished(
         self,
@@ -3949,6 +4067,7 @@ class MainWindow(QMainWindow):
             self._path = path
             self._path_closed["A"] = bool(path.closed)
             self._preset_trajectories["A"] = None
+            self._raw_path_points = []
             self._invalidate_goal_results()
             self._sync_path_controls()
             self._request_live_update()
@@ -3964,10 +4083,6 @@ class MainWindow(QMainWindow):
         """
         which = self._target_path
         self._path_closed[which] = bool(checked)
-        if which == "A":
-            self._path = self.current_path()
-        else:
-            self._path_b = self.current_path()
         self._invalidate_goal_results()
         self._request_live_update()
 
@@ -4303,10 +4418,9 @@ class MainWindow(QMainWindow):
         for goal in GOAL_ORDER:
             result = self._goal_results[goal]
             box: PackagingBox | None = None
-            mount: MotorMount | None = None
+            mount: MotorMount = result.mount or self.current_mount()
             if self.packaging_check.isChecked():
                 box = self.current_box()
-                mount = result.mount or self.current_mount()
             design = CandidateDesign(
                 name=GOAL_LAB_NAMES[goal],
                 params=result.params,
@@ -4328,7 +4442,7 @@ class MainWindow(QMainWindow):
             The finished result.
         """
         params = result.params
-        if self.packaging_check.isChecked() and result.mount is not None:
+        if result.mount is not None:
             self.motor_b_x_spin.setValue(float(result.mount.motor_b[0]))
             self.motor_b_y_spin.setValue(float(result.mount.motor_b[1]))
         self.a_spin.setValue(params.a_l)
@@ -4360,11 +4474,8 @@ class MainWindow(QMainWindow):
         try:
             params = self.current_extended_params()
             config = self.current_config()
-            box = None
-            mount = None
-            if self.packaging_check.isChecked():
-                box = self.current_box()
-                mount = self.current_mount()
+            box = self.current_box() if self.packaging_check.isChecked() else None
+            mount = self.current_mount()
             self._tolerance_report = check_tolerance_robustness(
                 params,
                 self.current_path(),
@@ -4455,7 +4566,9 @@ class MainWindow(QMainWindow):
         self.animation_view.set_trajectory(
             self._frames,
             optimized,
-            np.asarray(optimized_report.p_target, dtype=np.float64).reshape(-1, 2),
+            self._drawing_frame(
+                np.asarray(optimized_report.p_target, dtype=np.float64).reshape(-1, 2)
+            ),
             closed=bool(path.closed),
         )
         self.animation_slider.setEnabled(bool(self._frames))
@@ -5048,7 +5161,12 @@ class _AnimationView:
             )
             for frame in frames
         ]
-        return animation_envelope(moved, params, envelope_targets)
+        return animation_envelope(
+            moved,
+            params,
+            envelope_targets,
+            base_points=np.vstack((self.mount.a, self.mount.b)),
+        )
 
     def fit_view(self) -> None:
         """Show the whole envelope with a margin around it."""
@@ -5264,7 +5382,7 @@ class _AnimationView:
         foot = np.asarray(frame.foot, dtype=np.float64)
         toe = None if frame.toe is None else np.asarray(frame.toe, dtype=np.float64)
         mount = result_mount or self.mount
-        if self.box is not None and mount is not None:
+        if mount is not None:
             stack = [base_left, base_right, knee_e, knee_f, foot]
             if toe is not None:
                 stack.append(toe)
@@ -5772,9 +5890,6 @@ class _AnimationView:
 
     def _place_motor_pair_point(self, point: np.ndarray) -> None:
         """Consume one clamped click of the Motor A -> B placement tool."""
-        if self.box is None:
-            self._motor_pair_status("Enable Packaging mode to place motors")
-            return
         if self._pending_motor_a is None:
             self._pending_motor_a = np.asarray(point, dtype=np.float64).reshape(2).copy()
             self.pending_motor_marker.set_data(

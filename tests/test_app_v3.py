@@ -36,6 +36,7 @@ from five_bar.packaging import (  # noqa: E402
     PackagingBox,
     evaluate_packaged_design,
     local_to_world,
+    world_to_local,
 )
 from five_bar.types import EvalConfig, MechanismParams, TaskPath  # noqa: E402
 
@@ -1153,7 +1154,7 @@ def test_gui_optimize_without_extended_toggles_still_compares_all_three(
         assert result.params.toe_length_mm == pytest.approx(0.0)
         assert result.report.report_a.ground_guard_enabled is False
         assert result.report.report_b is None
-        assert result.mount is None
+        assert result.mount == window.current_mount()
         check = window.goal_checkboxes[goal]
         assert check.isEnabled() is True
         assert f"{result.report.length:.1f} mm" in check.text()
@@ -1376,3 +1377,152 @@ def test_gui_send_all_three_goals_upserts_leg_lab(window, monkeypatch) -> None:
     assert window._goal_results == {}
     assert window.send_all_goals_button.isEnabled() is False
     assert window.goal_size_check.isEnabled() is False
+
+
+@pytest.mark.gui
+def test_two_click_motor_placement_works_without_packaging(window) -> None:
+    """Two clicks update the active mount without enabling box constraints."""
+    window.packaging_check.setChecked(False)
+    window.canvas_mode_combo.setCurrentIndex(
+        window.canvas_mode_combo.findData("motor_pair")
+    )
+    assert window.packaging_check.isChecked() is False
+    view = window.animation_view
+    view.canvas.draw()
+
+    for point in ((-20.0, 30.0), (100.0, 80.0)):
+        x_pixel, y_pixel = view.axes.transData.transform(point)
+        event = MouseEvent(
+            "button_press_event", view.canvas, x_pixel, y_pixel, button=1
+        )
+        event.inaxes = view.axes
+        view.canvas.callbacks.process("button_press_event", event)
+        release = MouseEvent(
+            "button_release_event", view.canvas, x_pixel, y_pixel, button=1
+        )
+        release.inaxes = view.axes
+        view.canvas.callbacks.process("button_release_event", release)
+
+    mount = window.current_mount()
+    assert mount.motor_a == pytest.approx((-20.0, 30.0), abs=1.0)
+    assert mount.motor_b == pytest.approx((100.0, 80.0), abs=1.0)
+    assert window.packaging_check.isChecked() is False
+    assert view.box is None
+    assert view.mount == mount
+    assert window.current_params().d == pytest.approx(mount.distance)
+
+    report = window.analyze()
+    local_target = world_to_local(window.current_path().points, mount)
+    np.testing.assert_allclose(report.p_target[0], local_target[0], atol=1e-9)
+    assert window._analysis_params.d == pytest.approx(mount.distance)
+    window.seeds_spin.setValue(1)
+    window.max_iter_spin.setValue(1)
+    window.population_spin.setValue(3)
+    worker = window.build_optimize_worker()
+    assert worker._mount == mount
+    assert worker._box is None
+    results = []
+    errors = []
+    worker.finished.connect(results.append)
+    worker.failed.connect(errors.append)
+    worker.run()
+    assert not errors
+    assert len(results) == 1
+    assert results[0].mount == mount
+    assert results[0].report.violations["envelope"] == pytest.approx(0.0)
+
+
+@pytest.mark.gui
+def test_ibc_preset_auto_expands_box_without_scaling(window) -> None:
+    """Auto-expand keeps the exact chassis geometry and fits path and motors."""
+    window.gait_preset_combo.setCurrentIndex(
+        window.gait_preset_combo.findData("stair_ascent_ibc_step")
+    )
+    assert window.gait_h_spin.value() == pytest.approx(350.0)
+    window.packaging_check.setChecked(True)
+    assert window.gait_box_fit_combo.currentData() == "expand"
+
+    path = window.load_gait_preset("A")
+    box = window.current_box()
+    assert box.height_mm > 250.0
+    assert "Box auto-expanded to fit stair_ascent_ibc_step" in window.status_label.text()
+    all_points = np.vstack(
+        (path.points, window.current_mount().a, window.current_mount().b)
+    )
+    assert np.all(all_points[:, 0] >= box.x_min)
+    assert np.all(all_points[:, 0] <= box.x_max)
+    assert np.all(all_points[:, 1] >= box.y_min)
+    assert np.all(all_points[:, 1] <= box.y_max)
+
+    chassis = world_to_local(path.points, window.current_mount())
+    np.testing.assert_allclose(
+        chassis, window._preset_trajectories["A"].p_mm, atol=1e-9
+    )
+    assert float(np.max(chassis[:, 1])) < 0.0
+
+
+@pytest.mark.gui
+def test_ibc_preset_explicit_scale_is_uniform_and_reported(window) -> None:
+    """Only the explicit policy scales the absolute preset path."""
+    window.packaging_check.setChecked(True)
+    window.gait_box_fit_combo.setCurrentIndex(
+        window.gait_box_fit_combo.findData("scale")
+    )
+    window.box_width_spin.setValue(180.0)
+    window.box_height_spin.setValue(180.0)
+    window.gait_preset_combo.setCurrentIndex(
+        window.gait_preset_combo.findData("stair_ascent_ibc_step")
+    )
+    original = local_to_world(
+        window.current_gait_preset_trajectory().p_mm, window.current_mount()
+    )
+    box = window.current_box()
+    path = window.load_gait_preset("A")
+
+    centered_original = original - np.mean(original, axis=0)
+    centered_actual = path.points - np.mean(path.points, axis=0)
+    scale = float(
+        np.sum(centered_actual * centered_original)
+        / np.sum(centered_original * centered_original)
+    )
+    assert 0.0 < scale < 1.0
+    np.testing.assert_allclose(
+        centered_actual, scale * centered_original, atol=1e-9
+    )
+    assert np.all(path.points[:, 0] >= box.x_min)
+    assert np.all(path.points[:, 0] <= box.x_max)
+    assert np.all(path.points[:, 1] >= box.y_min)
+    assert np.all(path.points[:, 1] <= box.y_max)
+    assert (
+        f"Path scaled by {scale:.3g}x to fit box "
+        "(absolute dimensions scaled by user request)"
+    ) in window.status_label.text()
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("packaging", [False, True])
+def test_move_path_translates_loaded_preset_in_both_modes(window, packaging) -> None:
+    """Move Path rigidly translates a loaded preset with or without a box."""
+    window.packaging_check.setChecked(packaging)
+    window.gait_preset_combo.setCurrentIndex(
+        window.gait_preset_combo.findData("stair_ascent_ibc_step")
+    )
+    before = np.asarray(window.load_gait_preset("A").points, dtype=np.float64).copy()
+    snapshot = window._on_path_snapshot()
+    delta = np.array([12.0, 7.0])
+    window._on_path_translated(snapshot, delta)
+    window._on_path_drag_finished()
+
+    np.testing.assert_allclose(window.current_path().points, before + delta, atol=1e-9)
+    assert np.asarray(window.raw_path_points).shape == before.shape
+
+
+@pytest.mark.gui
+def test_path_b_status_suffix_never_duplicates(window) -> None:
+    """Repeated extended refreshes rebuild rather than append status text."""
+    window.secondary_path_check.setChecked(True)
+    window.analyze()
+    window.analyze()
+    assert window.packaging_label.text().count("| path B:") == 1
+    window.analyze()
+    assert window.packaging_label.text().count("| path B:") == 1

@@ -518,11 +518,24 @@ class LegLabWidget(QWidget):
             ("Original Robot", "use_original_dimensions"),
         ):
             self.preset_scale_combo.addItem(label, mode)
+        self.preset_keep_h_check = QCheckBox("Keep current H")
+        self.preset_keep_h_check.setChecked(False)
         self.preset_h_spin = _spin(1.0, 2000.0, 120.0)
         self.preset_period_spin = _spin(0.05, 30.0, 0.80, decimals=3)
         self.preset_riser_spin = _spin(1.0, 2000.0, 178.0)
         self.preset_tread_spin = _spin(1.0, 2000.0, 279.0)
         self.preset_metadata_label = _wrapped_label("")
+        self.preset_hip_warning_label = _wrapped_label("")
+        self.preset_hip_warning_label.setStyleSheet(
+            "background: #b91c1c; color: white; font-weight: bold; padding: 6px;"
+        )
+        self.preset_safe_h_button = QPushButton("Set Safe H Below Motors")
+        self.preset_safe_h_button.clicked.connect(self._on_set_safe_h_clicked)
+        hip_warning_row = QHBoxLayout()
+        hip_warning_row.addWidget(self.preset_hip_warning_label, 1)
+        hip_warning_row.addWidget(self.preset_safe_h_button)
+        self.preset_hip_warning_label.setVisible(False)
+        self.preset_safe_h_button.setVisible(False)
         for label, widget in (
             ("Preset", self.preset_combo),
             ("Scale mode", self.preset_scale_combo),
@@ -532,7 +545,9 @@ class LegLabWidget(QWidget):
             ("Tread [mm]", self.preset_tread_spin),
         ):
             preset_form.addRow(label, widget)
+        preset_form.addRow(self.preset_keep_h_check)
         preset_form.addRow(self.preset_metadata_label)
+        preset_form.addRow(hip_warning_row)
         scenario_layout.addWidget(self.preset_controls)
         self.preset_controls.setVisible(False)
         self.preset_combo.currentIndexChanged.connect(self._on_preset_selected)
@@ -719,6 +734,12 @@ class LegLabWidget(QWidget):
         clearance_plot = QVBoxLayout()
         self.clearance_figure, self.clearance_canvas, self.clearance_toolbar = _figure_and_toolbar(clearance_card)
         clearance_plot.addWidget(self.clearance_toolbar)
+        self.clearance_explainer_label = _wrapped_label(
+            "2.5D Z-layered check: stacked links on different Z-planes can cross "
+            "safely; close-up shows the worst frame across the full cycle."
+        )
+        self.clearance_explainer_label.setStyleSheet("color: #64748b;")
+        clearance_plot.addWidget(self.clearance_explainer_label)
         clearance_plot.addWidget(self.clearance_canvas)
         clearance_layout.addLayout(clearance_plot, 1)
         clearance_side = QVBoxLayout()
@@ -1286,6 +1307,10 @@ class LegLabWidget(QWidget):
             max(0, self.preset_scale_combo.findData(spec.default_scale_mode))
         )
         self.preset_scale_combo.blockSignals(False)
+        if not self.preset_keep_h_check.isChecked():
+            self.preset_h_spin.blockSignals(True)
+            self.preset_h_spin.setValue(float(spec.default_H_mm))
+            self.preset_h_spin.blockSignals(False)
         self._sync_preset_controls(reset_dimensions=True, reset_timing=True)
         self._on_scenario_changed()
 
@@ -1382,10 +1407,35 @@ class LegLabWidget(QWidget):
             **overrides,
         )
 
+    def _update_preset_hip_warning(self) -> None:
+        """Show the physical guard for the currently resolved preset path."""
+        trajectory = self.current_preset_trajectory()
+        max_y = float(np.max(trajectory.p_mm[:, 1]))
+        unsafe = max_y >= 0.0
+        self.preset_hip_warning_label.setVisible(unsafe)
+        self.preset_safe_h_button.setVisible(unsafe)
+        if unsafe:
+            self.preset_hip_warning_label.setText(
+                "Warning: Path rises above hip motors "
+                f"(max y = {max_y:+.1f} mm). Increase H so the foot stays below the hips."
+            )
+        else:
+            self.preset_hip_warning_label.setText("")
+
+    def _on_set_safe_h_clicked(self) -> None:
+        """Put the highest path point 60 mm below the hip motor line."""
+        trajectory = self.current_preset_trajectory()
+        max_above_takeoff = (
+            float(np.max(trajectory.p_mm[:, 1])) + float(trajectory.H_mm)
+        )
+        self.preset_h_spin.setValue(float(math.ceil(max_above_takeoff + 60.0)))
+        self._update_preset_hip_warning()
+
     def _preset_cycle(self) -> WalkingCycle:
         trajectory = self.current_preset_trajectory()
         self._preset_trajectory = trajectory
         self._update_preset_metadata(trajectory)
+        self._update_preset_hip_warning()
         return trajectory.to_walking_cycle(mount=self.current_design().mount)
 
     def _on_path_source_changed(self) -> None:
@@ -1434,6 +1484,8 @@ class LegLabWidget(QWidget):
             self._refresh_design_list()
             self._update_inspector()
         self.status_label.setText("Scenario changed. Refresh the active design to update its reports.")
+        if self.path_source_combo.currentData() == "preset":
+            self._update_preset_hip_warning()
 
     # -- bidirectional path bridge -----------------------------------------
 

@@ -152,10 +152,10 @@ def test_current_optimizer_candidate_imports(window) -> None:
     assert design.params == window.current_extended_params()
     assert design.eval_config.mode == window.current_config().mode
     assert design.params.toe_length_mm == pytest.approx(12.0)
-    assert design.mount is None
+    assert design.mount == window.current_mount()
     assert design.box is None
 
-    # In packaging mode the box and the mount travel together.
+    # In packaging mode the box joins the persistent mount.
     window.packaging_check.setChecked(True)
     window.leg_lab.import_current_button.click()
     design = window.leg_lab.selected_candidate
@@ -459,7 +459,8 @@ def test_send_gait_loads_optimizer_path_a_in_both_frames(window) -> None:
     assert window.workspace_tabs.currentIndex() == 0
     assert window._target_path == "A"
     assert window.current_path().closed
-    assert np.allclose(window.current_path().points, sent.points)
+    expected = local_to_world(sent.points, window.current_mount())
+    assert np.allclose(window.current_path().points, expected)
 
     window.packaging_check.setChecked(True)
     sent = lab.send_gait_to_optimizer()
@@ -729,7 +730,9 @@ def test_optimizer_loads_open_stair_preset_and_preserves_absolute_terrain(window
     assert window.current_path().closed is False
     assert path.n_points == 100
     trajectory = window._preset_trajectories["A"]
-    np.testing.assert_allclose(path.points, trajectory.p_mm)
+    np.testing.assert_allclose(
+        path.points, local_to_world(trajectory.p_mm, window.current_mount())
+    )
     window.analyze()
     assert any(
         "Stair terrain" in line.get_label()
@@ -784,4 +787,65 @@ def test_leg_lab_preset_feeds_all_three_cards_without_resampling(window) -> None
     assert any(
         "Stair terrain" in line.get_label()
         for line in lab.gait_figure.axes[0].lines
+    )
+
+
+def test_preset_switch_loads_nominal_h_and_safe_h_fixes_hip_warning(window) -> None:
+    """Preset switches restore nominal H, and the guard repairs a low H."""
+    lab = window.leg_lab
+    lab.path_source_combo.setCurrentIndex(lab.path_source_combo.findData("preset"))
+    lab.preset_combo.setCurrentIndex(
+        lab.preset_combo.findData("stair_ascent_ibc_step")
+    )
+    assert lab.preset_keep_h_check.isChecked() is False
+    assert lab.preset_h_spin.value() == pytest.approx(350.0)
+
+    nominal = lab.current_preset_trajectory()
+    assert float(np.max(nominal.p_mm[:, 1])) < 0.0
+    midpoint = 0.5 * (
+        float(np.min(nominal.p_mm[:, 0])) + float(np.max(nominal.p_mm[:, 0]))
+    )
+    assert midpoint == pytest.approx(lab.current_design().params.d / 2.0)
+    assert lab.preset_hip_warning_label.isVisibleTo(lab.preset_controls) is False
+
+    lab.preset_h_spin.setValue(120.0)
+    warning = lab.preset_hip_warning_label
+    assert warning.isVisibleTo(lab.preset_controls) is True
+    max_y = float(np.max(lab.current_preset_trajectory().p_mm[:, 1]))
+    assert (
+        f"Warning: Path rises above hip motors (max y = {max_y:+.1f} mm)."
+        in warning.text()
+    )
+    assert lab.preset_safe_h_button.isVisibleTo(lab.preset_controls) is True
+    riser = lab.preset_riser_spin.value()
+    tread = lab.preset_tread_spin.value()
+
+    lab.preset_safe_h_button.click()
+    assert lab.preset_h_spin.value() == pytest.approx(268.0)
+    assert lab.preset_riser_spin.value() == pytest.approx(riser)
+    assert lab.preset_tread_spin.value() == pytest.approx(tread)
+    safe = lab.current_preset_trajectory()
+    assert float(np.max(safe.p_mm[:, 1])) <= -60.0
+    assert warning.isVisibleTo(lab.preset_controls) is False
+
+    lab.preset_keep_h_check.setChecked(True)
+    lab.preset_combo.setCurrentIndex(
+        lab.preset_combo.findData("stair_ascent_normalized")
+    )
+    assert lab.preset_h_spin.value() == pytest.approx(268.0)
+    lab.preset_keep_h_check.setChecked(False)
+    lab.preset_combo.setCurrentIndex(
+        lab.preset_combo.findData("flat_walk_cheetah_bezier")
+    )
+    lab.preset_combo.setCurrentIndex(
+        lab.preset_combo.findData("stair_ascent_normalized")
+    )
+    assert lab.preset_h_spin.value() == pytest.approx(120.0)
+
+
+def test_clearance_card_has_2_5d_explainer(window) -> None:
+    """Card 2 states the Z-layer rule and worst-frame close-up scope."""
+    assert window.leg_lab.clearance_explainer_label.text() == (
+        "2.5D Z-layered check: stacked links on different Z-planes can cross "
+        "safely; close-up shows the worst frame across the full cycle."
     )

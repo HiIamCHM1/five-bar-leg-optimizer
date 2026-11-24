@@ -878,7 +878,7 @@ def test_gui_two_click_rejects_close_motors_and_cancels_cleanly(window) -> None:
     """The 10 mm guard, Escape, and mode switches preserve a clean state."""
     window.packaging_check.setChecked(False)
     _select_canvas_mode(window, "motor_pair")
-    assert window.packaging_check.isChecked() is True
+    assert window.packaging_check.isChecked() is False
     view = window.animation_view
     view.canvas.draw()
     original_b = window.current_mount().motor_b
