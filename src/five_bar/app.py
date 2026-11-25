@@ -1138,6 +1138,9 @@ class MainWindow(QMainWindow):
         self._analysis: Any = None
         self._analysis_params: Any = None
         self._result: OptimizationResult | None = None
+        #: The last finished search, used by the compact feasibility summary.
+        self._last_optimization_result: Any = None
+        self._last_optimization_signature: tuple[float, ...] | None = None
         self._baseline_report: PathEvalReport | None = None
         self._thread: QThread | None = None
         self._worker: OptimizeWorker | None = None
@@ -1185,6 +1188,15 @@ class MainWindow(QMainWindow):
         self._live_timer.setInterval(LIVE_UPDATE_INTERVAL_MS)
         self._live_timer.timeout.connect(self._on_live_update)
 
+        # Essential view is the startup default. Every control is still built;
+        # this switch only changes the visibility of the advanced rows.
+        self.show_advanced_checkbox = QCheckBox("Show Advanced Settings")
+        self.show_advanced_checkbox.setChecked(False)
+        self.show_advanced_checkbox.setToolTip(
+            "Show solver tuning, joint limits, toe, robustness, and raw status details"
+        )
+        self.show_advanced_checkbox.toggled.connect(self._on_show_advanced_toggled)
+
         self._build_task_panel()
         self._build_packaging_panel()
         self._build_canvas_panel()
@@ -1199,6 +1211,7 @@ class MainWindow(QMainWindow):
         self._build_status_area()
         self._build_sidebar()
         self._assemble()
+        self._apply_advanced_visibility()
         self._install_wheel_guards()
         self._sync_path_controls()
         self._apply_packaging_state()
@@ -1386,6 +1399,9 @@ class MainWindow(QMainWindow):
 
         self.mu1_spin = _spin(0.0, 1.0, 0.05, decimals=4, step=0.01)
         self.mu2_spin = _spin(0.0, 1.0, 0.05, decimals=4, step=0.01)
+        self.max_step_spin = _spin(
+            0.1, 180.0, EvalConfig().max_step_deg, decimals=1, step=1.0
+        )
         self.spacing_spin = _spin(0.1, 100.0, 5.0, decimals=3, step=1.0)
 
         # Every input of the design panel feeds the real-time update.
@@ -1397,6 +1413,7 @@ class MainWindow(QMainWindow):
             self.joint_high_spin,
             self.mu1_spin,
             self.mu2_spin,
+            self.max_step_spin,
             self.spacing_spin,
         ):
             spin.valueChanged.connect(self._on_advanced_field_changed)
@@ -1410,6 +1427,7 @@ class MainWindow(QMainWindow):
             self.joint_high_spin,
             self.mu1_spin,
             self.mu2_spin,
+            self.max_step_spin,
             self.spacing_spin,
         ):
             _shrinkable(spin, spin.sizeHint().width() + 12)
@@ -1425,6 +1443,7 @@ class MainWindow(QMainWindow):
         layout.addRow("limit high [deg]", self.joint_high_spin)
         layout.addRow("mu1 threshold", self.mu1_spin)
         layout.addRow("mu2 threshold", self.mu2_spin)
+        layout.addRow("max step [deg]", self.max_step_spin)
         layout.addRow("sample spacing [mm]", self.spacing_spin)
         self.design_group = group
 
@@ -1604,7 +1623,6 @@ class MainWindow(QMainWindow):
         )
         stair = not spec.closed
         for spin in (self.gait_riser_spin, self.gait_tread_spin):
-            spin.setVisible(stair)
             spin.setEnabled(stair)
         if stair and reset_dimensions:
             mode = str(self.gait_scale_combo.currentData())
@@ -1633,6 +1651,7 @@ class MainWindow(QMainWindow):
         self.gait_preset_note.setText(
             f"{spec.classification} · {spec.source_title}\n{spec.warning}"
         )
+        self._apply_gait_preset_visibility()
         self._update_gait_hip_warning()
 
     def current_gait_preset_trajectory(self, x_center_mm: float | None = None):
@@ -1926,6 +1945,78 @@ class MainWindow(QMainWindow):
         layout.addRow(self.robustness_header)
         layout.addRow(self.tolerance_label)
         self.robustness_group = group
+
+    @staticmethod
+    def _set_form_row_visible(field: QWidget, visible: bool) -> None:
+        """Show or hide a form field and its generated label together."""
+        field.setVisible(bool(visible))
+        parent = field.parentWidget()
+        layout = parent.layout() if parent is not None else None
+        if isinstance(layout, QFormLayout):
+            label = layout.labelForField(field)
+            if label is not None:
+                label.setVisible(bool(visible))
+
+    def _apply_gait_preset_visibility(self) -> None:
+        """Keep the preset workflow short without losing its stair inputs."""
+        advanced = bool(self.show_advanced_checkbox.isChecked())
+        spec = gait_preset_module.get_gait_preset(
+            str(self.gait_preset_combo.currentData())
+        )
+        stair = not spec.closed
+
+        for field in (
+            self.gait_box_fit_combo,
+            self.gait_keep_h_check,
+            self.load_preset_b_button,
+            self.export_preset_button,
+        ):
+            self._set_form_row_visible(field, advanced)
+        self._set_form_row_visible(self.gait_scale_combo, advanced or stair)
+        for spin in (self.gait_riser_spin, self.gait_tread_spin):
+            self._set_form_row_visible(spin, advanced or stair)
+        self.gait_preset_note.setVisible(advanced)
+
+    def _on_show_advanced_toggled(self, _checked: bool) -> None:
+        """Switch between Essential and Advanced without changing any value."""
+        self._apply_advanced_visibility()
+
+    def _apply_advanced_visibility(self) -> None:
+        """Apply the Essential/Advanced split to existing Optimizer widgets."""
+        advanced = bool(self.show_advanced_checkbox.isChecked())
+
+        for field in (self.keep_horizontal_check, self.slide_b_check):
+            self._set_form_row_visible(field, advanced)
+        for field in (
+            self.target_path_combo,
+            self.smoothing_slider,
+            self.smoothing_spin,
+        ):
+            self._set_form_row_visible(field, advanced)
+        for field in (
+            self.joint_limits_check,
+            self.joint_low_spin,
+            self.joint_high_spin,
+        ):
+            self._set_form_row_visible(field, advanced)
+
+        self.advanced_group.setVisible(advanced)
+        self.robustness_group.setVisible(advanced)
+
+        for field in (
+            self.seeds_spin,
+            self.max_iter_spin,
+            self.population_spin,
+            self.baseline_d_spin,
+            self.baseline_a_spin,
+            self.baseline_b_spin,
+            self.compare_button,
+        ):
+            self._set_form_row_visible(field, advanced)
+
+        # The raw labels keep receiving text even while their group is hidden.
+        self.status_group.setVisible(advanced)
+        self._apply_gait_preset_visibility()
 
     def _build_sidebar(self) -> None:
         """Organise the left controls into three scrollable tabs.
@@ -2259,7 +2350,42 @@ class MainWindow(QMainWindow):
         return page
 
     def _build_status_area(self) -> None:
-        """Build the status labels."""
+        """Build the compact demo summary and the detailed status labels."""
+        summary = QGroupBox("Summary Output")
+        summary.setStyleSheet(
+            "QGroupBox { background-color: #f8fafc; border: 2px solid #0f172a; "
+            "border-radius: 6px; margin-top: 8px; padding-top: 8px; } "
+            "QGroupBox::title { subcontrol-origin: margin; left: 8px; "
+            "padding: 0 4px; color: #0f172a; font-weight: bold; }"
+        )
+        summary_layout = QVBoxLayout(summary)
+        summary_layout.setContentsMargins(8, 8, 8, 8)
+        summary_layout.setSpacing(5)
+        self.summary_link_lengths_label = _wrapped_label(
+            "Link lengths: —", bold=True
+        )
+        self.summary_feasibility_label = _wrapped_label(
+            "Feasibility verdict: NOT ANALYZED", bold=True
+        )
+        self.summary_margins_label = _wrapped_label(
+            "Singularity margins: mu1 = —, mu2 = —", bold=True
+        )
+        self.summary_angles_label = _wrapped_label(
+            "Hip angles: q1 = —, q2 = —", bold=True
+        )
+        self.summary_output_labels = (
+            self.summary_link_lengths_label,
+            self.summary_feasibility_label,
+            self.summary_margins_label,
+            self.summary_angles_label,
+        )
+        for label in self.summary_output_labels:
+            summary_layout.addWidget(label)
+        self.summary_output_group = summary
+        #: Short aliases keep the four readouts convenient to drive in tests.
+        self.summary_group = summary
+        self.summary_links_label = self.summary_link_lengths_label
+
         self.status_label = QLabel("no analysis yet")
         self.objective_label = QLabel("")
         self.reasons_label = QLabel("")
@@ -2303,9 +2429,13 @@ class MainWindow(QMainWindow):
         sidebar = QWidget()
         left = QVBoxLayout(sidebar)
         left.setContentsMargins(4, 4, 4, 4)
-        # The tab widget takes the free height, the status group only the
-        # room it needs, so no dead gray space is left in between.
+        # The view switch stays above the sub-tabs. The compact summary is
+        # always visible; only the detailed Status group follows the switch.
+        left.addWidget(self.show_advanced_checkbox, 0)
+        # The tab widget takes the free height, the output cards only the
+        # room they need, so no dead gray space is left in between.
         left.addWidget(self.sidebar_tabs, 1)
+        left.addWidget(self.summary_output_group, 0)
         left.addWidget(self.status_group, 0)
         sidebar.setMinimumWidth(410)
 
@@ -2632,6 +2762,7 @@ class MainWindow(QMainWindow):
             sample_spacing_mm=float(self.spacing_spin.value()),
             mu1_min=float(self.mu1_spin.value()),
             mu2_min=float(self.mu2_spin.value()),
+            max_step_deg=float(self.max_step_spin.value()),
             joint_limits_rad=joint_limits,
         )
 
@@ -2809,6 +2940,121 @@ class MainWindow(QMainWindow):
         rows = self._dimension_rows(self._analysis)
         if rows:
             self.animation_view.set_dimension_card(rows)
+
+    @staticmethod
+    def _summary_design_signature(params: Any) -> tuple[float, ...]:
+        """Identify the design an optimization verdict belongs to."""
+        if isinstance(params, ExtendedLinkParams):
+            return (
+                float(params.d),
+                float(params.a_l),
+                float(params.b_l),
+                float(params.a_r),
+                float(params.b_r),
+                float(params.toe_length_mm),
+                float(params.toe_angle_deg),
+            )
+        return (float(params.d), float(params.a), float(params.b))
+
+    def _update_summary_output(self, frame: AnimationFrame | None = None) -> None:
+        """Refresh the four high-visibility lines from the current core state."""
+        params = self._analysis_params
+        if params is None:
+            params = (
+                self.current_extended_params()
+                if self.asymmetric_check.isChecked()
+                else self.current_params()
+            )
+
+        if isinstance(params, ExtendedLinkParams) and (
+            self.asymmetric_check.isChecked() or not params.is_symmetric
+        ):
+            links = (
+                f"Link lengths: d={params.d:.1f}, a_L={params.a_l:.1f}, "
+                f"b_L={params.b_l:.1f}, a_R={params.a_r:.1f}, "
+                f"b_R={params.b_r:.1f} mm"
+            )
+        else:
+            if isinstance(params, ExtendedLinkParams):
+                a, b = float(params.a_l), float(params.b_l)
+            else:
+                a, b = float(params.a), float(params.b)
+            links = (
+                f"Link lengths: d={float(params.d):.1f}, a={a:.1f}, b={b:.1f} mm "
+                f"(L={2.0 * (a + b):.1f} mm)"
+            )
+        self.summary_link_lengths_label.setText(links)
+
+        result = self._last_optimization_result
+        if (
+            result is not None
+            and self._last_optimization_signature
+            != self._summary_design_signature(params)
+        ):
+            # A verdict from an older design must not be attached to a new one.
+            result = None
+        if result is not None:
+            found = bool(getattr(result, "found_feasible", False))
+            verified = bool(getattr(result, "verified_feasible", False))
+            if found and verified:
+                verdict = "FEASIBLE (found & verified)"
+                color = "#15803d"
+            elif found:
+                verdict = "FEASIBLE (found, not verified)"
+                color = "#b45309"
+            else:
+                verdict = "INFEASIBLE (not found)"
+                color = "#b91c1c"
+        else:
+            report = self._analysis
+            if isinstance(params, ExtendedLinkParams) and self._extended_report is not None:
+                report = self._extended_report
+            elif self.packaging_check.isChecked() and self._packaged_report is not None:
+                report = self._packaged_report
+            feasible = getattr(report, "feasible", None)
+            if feasible is None:
+                verdict = "NOT ANALYZED"
+                color = "#334155"
+            elif bool(feasible):
+                verdict = "FEASIBLE (analyzed)"
+                color = "#15803d"
+            else:
+                verdict = "INFEASIBLE (analyzed)"
+                color = "#b91c1c"
+        self.summary_feasibility_label.setText(f"Feasibility verdict: {verdict}")
+        self.summary_feasibility_label.setStyleSheet(f"color: {color};")
+
+        margins = self._analysis
+        if isinstance(params, ExtendedLinkParams) and self._extended_report is not None:
+            margins = self._extended_report
+
+        def margin_text(value: Any) -> str:
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return "—"
+            return f"{number:.3f}" if math.isfinite(number) else "—"
+
+        mu1 = margin_text(getattr(margins, "obs_mu1_min", float("nan")))
+        mu2 = margin_text(getattr(margins, "obs_mu2_min", float("nan")))
+        self.summary_margins_label.setText(
+            f"Singularity margins: mu1 = {mu1}, mu2 = {mu2}"
+        )
+
+        pose = frame if frame is not None else self.animation_view._last_frame
+        angles: np.ndarray | None = None
+        if pose is not None and pose.valid:
+            candidate = np.asarray(pose.q_deg, dtype=np.float64).reshape(2)
+            if np.all(np.isfinite(candidate)):
+                angles = candidate
+        if angles is not None:
+            angle_text = (
+                f"Hip angles: q1 = {angles[0]:.1f} deg, "
+                f"q2 = {angles[1]:.1f} deg"
+            )
+        else:
+            angle_text = "Hip angles: q1 = —, q2 = —"
+        self.summary_angles_label.setText(angle_text)
 
     # -- actions ------------------------------------------------------------
 
@@ -3281,6 +3527,7 @@ class MainWindow(QMainWindow):
         self._packaged_report = packaged
         self._out_of_box = packaged.out_of_box
         self._show_packaged_report(packaged)
+        self._update_summary_output()
 
     def _apply_packaging_state(self) -> None:
         """Push the box, the motors, and the drawn path into the canvas."""
@@ -3507,6 +3754,7 @@ class MainWindow(QMainWindow):
             self.animation_view.update(
                 params, self._frames[0], trace=False, fraction=0.0
             )
+        self._update_summary_output(self._frames[0] if self._frames else None)
 
     def _load_frames(self, frames: list[AnimationFrame], closed: bool) -> None:
         """Take a new trajectory and rewind the playback clock.
@@ -3543,6 +3791,7 @@ class MainWindow(QMainWindow):
             stair_points=self._combined_stair_context(),
         )
         self.animation_slider.setEnabled(False)
+        self._update_summary_output()
 
     def _chassis_path(self) -> TaskPath:
         """The current target path in the chassis frame of the core evaluator.
@@ -3747,6 +3996,7 @@ class MainWindow(QMainWindow):
             self.objective_label.setText("")
             self.packaging_label.setText("")
             self.animation_view.set_violations(np.zeros((0, 2), dtype=np.float64), False)
+        self._update_summary_output()
 
     def _on_packaging_field_changed(self, value: float) -> None:
         """React to a change of a box, clearance, or motor input.
@@ -4211,6 +4461,16 @@ class MainWindow(QMainWindow):
         result : Any
             The finished search.
         """
+        self._last_optimization_result = result
+        params = self._analysis_params
+        if params is None:
+            params = (
+                self.current_extended_params()
+                if self.asymmetric_check.isChecked()
+                else self.current_params()
+            )
+        self._last_optimization_signature = self._summary_design_signature(params)
+
         headline = "done: Feasible (verified)"
         if not bool(getattr(result, "found_feasible", False)):
             report = getattr(result, "report", None)
@@ -4223,6 +4483,7 @@ class MainWindow(QMainWindow):
             f"Objective: {float(result.objective):.1f} mm | "
             f"{int(result.n_evaluations)} evals in {float(result.runtime_s):.2f} s"
         )
+        self._update_summary_output()
 
     def _on_optimize_clicked(self) -> None:
         """Start the background search."""
@@ -4690,6 +4951,7 @@ class MainWindow(QMainWindow):
         self.animation_view.update(
             self._analysis_params, frame, trace=trace, fraction=fraction
         )
+        self._update_summary_output(frame)
 
     def advance_animation(self, dt: float) -> AnimationFrame | None:
         """Advance the animation by a time step and draw the new pose.

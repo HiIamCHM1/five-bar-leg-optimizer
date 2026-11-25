@@ -588,6 +588,8 @@ def test_gui_buttons_span_both_columns_of_their_form(qt_app, window) -> None:
     # label column and the field column. A button in the field column would
     # be squeezed into the narrow right hand column and lose its caption.
     window.show()
+    # Geometry checks include advanced groups, so exercise their visible state.
+    window.show_advanced_checkbox.setChecked(True)
     for index, groups in (
         (
             0,
@@ -655,6 +657,7 @@ def test_gui_spinboxes_keep_their_arrows_at_the_narrowest_sidebar(
     # The sidebar is never narrower than 410 px, and even there the arrows
     # of the spin boxes stay inside the column.
     window.show()
+    window.show_advanced_checkbox.setChecked(True)
     window.splitter.setSizes([410, 1200])
     for index in range(window.sidebar_tabs.count()):
         window.sidebar_tabs.setCurrentIndex(index)
@@ -679,6 +682,7 @@ def test_gui_no_control_reaches_over_the_right_edge(qt_app, window) -> None:
     # Every control of every group stays inside its own group, so the
     # scroll area can never slice an arrow or a caption off.
     window.show()
+    window.show_advanced_checkbox.setChecked(True)
     groups = {
         0: (window.task_group, window.packaging_group, window.canvas_group),
         1: (window.design_group, window.advanced_group, window.bounds_group),
@@ -1571,3 +1575,156 @@ def test_path_b_status_suffix_never_duplicates(window) -> None:
     assert window.packaging_label.text().count("| path B:") == 1
     window.analyze()
     assert window.packaging_label.text().count("| path B:") == 1
+
+
+# --------------------------------------------------------------------------
+# Essential / Advanced demo view and compact output
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.gui
+def test_gui_essential_view_defaults_and_advanced_controls_toggle(
+    qt_app, window
+) -> None:
+    """Startup is concise, and Advanced reveals rather than recreates widgets."""
+    window.show()
+    qt_app.processEvents()
+
+    assert window.show_advanced_checkbox.isChecked() is False
+    assert window.show_advanced_checkbox.isVisible() is True
+    assert [window.workspace_tabs.tabText(index) for index in range(3)] == [
+        "Optimizer",
+        "Robotic Leg Lab",
+        "Motor Catalog",
+    ]
+
+    advanced = (
+        (window.keep_horizontal_check, window.box_paths_page),
+        (window.target_path_combo, window.box_paths_page),
+        (window.smoothing_spin, window.box_paths_page),
+        (window.joint_limits_check, window.linkage_page),
+        (window.asymmetric_check, window.linkage_page),
+        (window.toe_length_spin, window.linkage_page),
+        (window.seeds_spin, window.optimize_page),
+        (window.ground_guard_check, window.optimize_page),
+        (window.compare_button, window.optimize_page),
+    )
+    essential = (
+        (window.path_combo, window.box_paths_page),
+        (window.packaging_check, window.box_paths_page),
+        (window.gait_preset_combo, window.box_paths_page),
+        (window.gait_h_spin, window.box_paths_page),
+        (window.load_preset_a_button, window.box_paths_page),
+        (window.d_spin, window.linkage_page),
+        (window.mu1_spin, window.linkage_page),
+        (window.mu2_spin, window.linkage_page),
+        (window.max_step_spin, window.linkage_page),
+        (window.d_min_spin, window.linkage_page),
+        (window.a_max_spin, window.linkage_page),
+        (window.b_max_spin, window.linkage_page),
+        (window.analyze_button, window.optimize_page),
+        (window.optimize_button, window.optimize_page),
+        (window.export_json_button, window.optimize_page),
+        (window.export_csv_button, window.optimize_page),
+        (window.export_path_label, window.optimize_page),
+    )
+
+    for widget, page in advanced:
+        assert widget.isVisibleTo(page.widget()) is False
+    for widget, page in essential:
+        assert widget.isVisibleTo(page.widget()) is True
+    assert window.summary_output_group.isHidden() is False
+    assert window.status_group.isHidden() is True
+
+    widgets_before = tuple(widget for widget, _page in advanced)
+    window.show_advanced_checkbox.setChecked(True)
+    qt_app.processEvents()
+    for widget, page in advanced:
+        assert widget.isVisibleTo(page.widget()) is True
+    assert widgets_before == tuple(widget for widget, _page in advanced)
+    assert window.summary_output_group.isHidden() is False
+    assert window.status_group.isHidden() is False
+
+    window.show_advanced_checkbox.setChecked(False)
+    qt_app.processEvents()
+    for widget, page in advanced:
+        assert widget.isVisibleTo(page.widget()) is False
+    for widget, page in essential:
+        assert widget.isVisibleTo(page.widget()) is True
+
+
+@pytest.mark.gui
+def test_gui_max_step_is_an_essential_eval_config_input(window) -> None:
+    """The new threshold is visible and preserves the core default."""
+    assert window.max_step_spin.value() == pytest.approx(EvalConfig().max_step_deg)
+    assert window.max_step_spin.isVisibleTo(window.linkage_page.widget()) is True
+
+    window.max_step_spin.setValue(25.0)
+    assert window.current_config().max_step_deg == pytest.approx(25.0)
+
+
+@pytest.mark.gui
+def test_gui_summary_output_updates_after_analysis_and_frame_scrub(window) -> None:
+    """All four bold lines track the evaluated design and the displayed pose."""
+    labels = (
+        window.summary_link_lengths_label,
+        window.summary_feasibility_label,
+        window.summary_margins_label,
+        window.summary_angles_label,
+    )
+    for label, field in zip(
+        labels,
+        ("Link lengths:", "Feasibility verdict:", "Singularity margins:", "Hip angles:"),
+    ):
+        assert field in label.text()
+        assert label.font().bold() is True
+        assert label.wordWrap() is True
+
+    window.analyze_button.click()
+    report = window._analysis
+    assert report is not None
+    assert window.summary_link_lengths_label.text() == (
+        "Link lengths: d=120.0, a=90.0, b=60.0 mm (L=300.0 mm)"
+    )
+    assert "FEASIBLE (analyzed)" in window.summary_feasibility_label.text()
+    assert f"mu1 = {report.obs_mu1_min:.3f}" in window.summary_margins_label.text()
+    assert f"mu2 = {report.obs_mu2_min:.3f}" in window.summary_margins_label.text()
+    first = window._frames[0]
+    assert f"q1 = {first.q_deg[0]:.1f} deg" in window.summary_angles_label.text()
+    assert f"q2 = {first.q_deg[1]:.1f} deg" in window.summary_angles_label.text()
+    # Hiding the detailed group never stops its established text updates.
+    assert window.status_group.isHidden() is True
+    assert window.status_label.text().startswith("FEASIBLE")
+
+    window.animation_slider.setValue(500)
+    frame = window.animation_view._last_frame
+    assert frame is not None
+    assert f"q1 = {frame.q_deg[0]:.1f} deg" in window.summary_angles_label.text()
+    assert f"q2 = {frame.q_deg[1]:.1f} deg" in window.summary_angles_label.text()
+
+
+@pytest.mark.gui
+def test_gui_summary_output_reports_optimization_and_asymmetric_lengths(
+    window, monkeypatch
+) -> None:
+    """Search flags and asymmetric dimensions appear without opening Advanced."""
+    _run_fake_three_goals(window, monkeypatch, toe_length_mm=0.0, objective_index=0)
+
+    result = window._goal_results["size"]
+    assert result.found_feasible is True
+    assert result.verified_feasible is True
+    assert window.summary_feasibility_label.text() == (
+        "Feasibility verdict: FEASIBLE (found & verified)"
+    )
+    assert "#15803d" in window.summary_feasibility_label.styleSheet()
+
+    window.asymmetric_check.setChecked(True)
+    window.a_l_spin.setValue(95.0)
+    window.b_l_spin.setValue(61.0)
+    window.a_r_spin.setValue(85.0)
+    window.b_r_spin.setValue(59.0)
+    window.analyze()
+
+    assert window.summary_link_lengths_label.text() == (
+        "Link lengths: d=120.0, a_L=95.0, b_L=61.0, a_R=85.0, b_R=59.0 mm"
+    )
