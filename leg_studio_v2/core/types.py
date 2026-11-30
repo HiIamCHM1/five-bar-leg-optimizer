@@ -1,0 +1,252 @@
+"""Frozen data contracts for the headless five-bar design engine."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+MODE_OUTWARD = (-1, 1)
+GOALS = ("minimize_size", "balanced", "maximize_robustness")
+VIOLATION_KEYS = (
+    "bounds",
+    "continuity",
+    "degenerate",
+    "knee_above_foot",
+    "margin",
+    "mode",
+    "reach",
+    "residual",
+)
+DEFAULT_VIOLATION_WEIGHTS = {key: 1000.0 for key in VIOLATION_KEYS}
+DEFAULT_VIOLATION_WEIGHTS["continuity"] = 500.0
+DEFAULT_VIOLATION_WEIGHTS["mode"] = 100.0
+
+
+def _point(value: Any, name: str) -> tuple[float, float]:
+    array = np.asarray(value, dtype=float).reshape(-1)
+    if array.size != 2 or not np.all(np.isfinite(array)):
+        raise ValueError(f"{name} must contain two finite coordinates")
+    return float(array[0]), float(array[1])
+
+
+@dataclass(frozen=True, slots=True)
+class MechanismParams:
+    """Symmetrical link dimensions and fixed motor pivots in millimetres."""
+
+    d: float
+    a: float
+    b: float
+    motor_a: tuple[float, float] = (0.0, 0.0)
+    motor_b: tuple[float, float] | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("d", "a", "b"):
+            value = float(getattr(self, name))
+            if not np.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{name} must be a finite positive length")
+            object.__setattr__(self, name, value)
+        first = _point(self.motor_a, "motor_a")
+        second = _point((self.d, 0.0) if self.motor_b is None else self.motor_b, "motor_b")
+        spacing = float(np.hypot(second[0] - first[0], second[1] - first[1]))
+        if not np.isclose(spacing, self.d, rtol=0.0, atol=1e-7):
+            raise ValueError("d must equal the distance between motor_a and motor_b")
+        object.__setattr__(self, "motor_a", first)
+        object.__setattr__(self, "motor_b", second)
+
+    @property
+    def base_left(self) -> np.ndarray:
+        return np.asarray(self.motor_a, dtype=float)
+
+    @property
+    def base_right(self) -> np.ndarray:
+        return np.asarray(self.motor_b, dtype=float)
+
+    @property
+    def total_length(self) -> float:
+        return 2.0 * (self.a + self.b)
+
+    def as_array(self) -> np.ndarray:
+        return np.array([self.d, self.a, self.b], dtype=float)
+
+    def with_links(self, a: float, b: float) -> "MechanismParams":
+        return MechanismParams(self.d, a, b, self.motor_a, self.motor_b)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class TaskPath:
+    """A strictly closed target foot path in millimetres."""
+
+    points: np.ndarray
+    name: str = "Path"
+    closed: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.closed:
+            raise ValueError("V2.0 accepts strictly closed paths only")
+        points = np.asarray(self.points, dtype=float)
+        if points.ndim != 2 or points.shape[1] != 2:
+            raise ValueError("points must have shape (N, 2)")
+        if len(points) > 1 and np.allclose(points[0], points[-1], rtol=0.0, atol=1e-9):
+            points = points[:-1]
+        if len(points) < 3:
+            raise ValueError("a closed path needs at least three points")
+        if not np.all(np.isfinite(points)):
+            raise ValueError("path points must be finite")
+        if np.any(np.linalg.norm(np.roll(points, -1, axis=0) - points, axis=1) <= 1e-9):
+            raise ValueError("consecutive path points must be distinct")
+        object.__setattr__(self, "points", np.array(points, dtype=float, copy=True))
+        self.points.setflags(write=False)
+
+    @property
+    def n_points(self) -> int:
+        return len(self.points)
+
+
+@dataclass(frozen=True, slots=True)
+class EvalConfig:
+    """Sampling and hard-constraint settings shared by every path."""
+
+    mode: tuple[int, int] = MODE_OUTWARD
+    a_bounds: tuple[float, float] = (60.0, 180.0)
+    b_bounds: tuple[float, float] = (50.0, 180.0)
+    sample_spacing_mm: float = 4.0
+    mu1_min: float = 0.05
+    mu2_min: float = 0.05
+    fk_residual_tol_mm: float = 1e-6
+    loop_residual_tol_mm: float = 1e-6
+    max_step_deg: float = 60.0
+    verify_density_factor: float = 5.0
+    violation_weights: dict[str, float] = field(
+        default_factory=lambda: dict(DEFAULT_VIOLATION_WEIGHTS)
+    )
+
+    def __post_init__(self) -> None:
+        if tuple(self.mode) != MODE_OUTWARD:
+            raise ValueError("V2.0 requires outward knee working mode (-1, +1)")
+        for name in ("a_bounds", "b_bounds"):
+            low, high = getattr(self, name)
+            if not (np.isfinite(low) and np.isfinite(high) and 0.0 < low < high):
+                raise ValueError(f"{name} must satisfy 0 < low < high")
+        for name in ("sample_spacing_mm", "fk_residual_tol_mm", "loop_residual_tol_mm"):
+            if not np.isfinite(getattr(self, name)) or getattr(self, name) <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
+        for name in ("mu1_min", "mu2_min"):
+            value = float(getattr(self, name))
+            if not np.isfinite(value) or not 0.0 <= value <= 1.0:
+                raise ValueError(f"{name} must lie in [0, 1]")
+        if not 0.0 < self.max_step_deg <= 180.0:
+            raise ValueError("max_step_deg must lie in (0, 180]")
+        if not np.isfinite(self.verify_density_factor) or self.verify_density_factor < 1.0:
+            raise ValueError("verify_density_factor must be at least 1")
+        if set(self.violation_weights) != set(VIOLATION_KEYS):
+            raise ValueError("violation_weights must match VIOLATION_KEYS")
+        if any(not np.isfinite(v) or v < 0.0 for v in self.violation_weights.values()):
+            raise ValueError("violation weights must be finite and non-negative")
+
+    @property
+    def max_step_rad(self) -> float:
+        return float(np.deg2rad(self.max_step_deg))
+
+    @property
+    def l_max(self) -> float:
+        return 2.0 * (self.a_bounds[1] + self.b_bounds[1])
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PathEvalReport:
+    """Sampled diagnostics for one candidate on one closed path."""
+
+    path_name: str
+    feasible: bool
+    length: float
+    objective: float
+    penalty: float
+    rejection_reasons: tuple[str, ...]
+    violations: dict[str, float]
+    valid: np.ndarray
+    q: np.ndarray
+    q_wrapped: np.ndarray
+    p: np.ndarray
+    p_target: np.ndarray
+    knee_left: np.ndarray
+    knee_right: np.ndarray
+    mu1: np.ndarray
+    mu2: np.ndarray
+    max_step_deg: float
+    min_knee_clearance_mm: float
+
+    @property
+    def n_samples(self) -> int:
+        return len(self.valid)
+
+    @property
+    def n_valid(self) -> int:
+        return int(np.count_nonzero(self.valid))
+
+    @property
+    def obs_mu1_min(self) -> float:
+        return _finite_min(self.mu1)
+
+    @property
+    def obs_mu2_min(self) -> float:
+        return _finite_min(self.mu2)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class MultiPathReport:
+    """Aggregate verdict for one physical linkage on all active paths."""
+
+    params: MechanismParams
+    goal: str
+    reports: tuple[PathEvalReport, ...]
+    feasible: bool
+    objective: float
+    penalty: float
+    rejection_reasons: tuple[str, ...]
+    violations: dict[str, float]
+
+    @property
+    def length(self) -> float:
+        return self.params.total_length
+
+    @property
+    def obs_mu1_min(self) -> float:
+        return _finite_min(np.array([r.obs_mu1_min for r in self.reports]))
+
+    @property
+    def obs_mu2_min(self) -> float:
+        return _finite_min(np.array([r.obs_mu2_min for r in self.reports]))
+
+    @property
+    def min_knee_clearance_mm(self) -> float:
+        return _finite_min(np.array([r.min_knee_clearance_mm for r in self.reports]))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class OptimizationResult:
+    """One goal's coarse verdict and independent 5x dense verdict."""
+
+    goal: str
+    success: bool
+    found_feasible: bool
+    verified_feasible: bool
+    params: MechanismParams
+    objective: float
+    report: MultiPathReport
+    verified_report: MultiPathReport
+    n_evaluations: int
+    runtime_s: float
+    lock_a: bool
+    lock_b: bool
+
+    @property
+    def x(self) -> np.ndarray:
+        return self.params.as_array()
+
+
+def _finite_min(values: np.ndarray) -> float:
+    finite = np.asarray(values, dtype=float)
+    finite = finite[np.isfinite(finite)]
+    return float(np.min(finite)) if finite.size else float("nan")

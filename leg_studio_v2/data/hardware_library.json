@@ -1,0 +1,29 @@
+{
+  "screws": [
+    {"id": "screw_m3x16", "size": "M3", "diameter_mm": 3.0, "length_mm": 16.0, "thread": "0.5 mm"},
+    {"id": "screw_m4x20", "size": "M4", "diameter_mm": 4.0, "length_mm": 20.0, "thread": "0.7 mm"},
+    {"id": "screw_m5x25", "size": "M5", "diameter_mm": 5.0, "length_mm": 25.0, "thread": "0.8 mm"}
+  ],
+  "nuts": [
+    {"id": "nut_m3", "size": "M3", "diameter_mm": 3.0, "across_flats_mm": 5.5, "thickness_mm": 2.4},
+    {"id": "nut_m4", "size": "M4", "diameter_mm": 4.0, "across_flats_mm": 7.0, "thickness_mm": 3.2},
+    {"id": "nut_m5", "size": "M5", "diameter_mm": 5.0, "across_flats_mm": 8.0, "thickness_mm": 4.0}
+  ],
+  "bearings": [
+    {"id": "bearing_683", "designation": "683", "bore_mm": 3.0, "outer_diameter_mm": 7.0, "width_mm": 2.0},
+    {"id": "bearing_684", "designation": "684", "bore_mm": 4.0, "outer_diameter_mm": 9.0, "width_mm": 2.5},
+    {"id": "bearing_685", "designation": "685", "bore_mm": 5.0, "outer_diameter_mm": 11.0, "width_mm": 3.0},
+    {"id": "bearing_608", "designation": "608", "bore_mm": 8.0, "outer_diameter_mm": 22.0, "width_mm": 7.0}
+  ],
+  "spacers": [
+    {"id": "spacer_m3_3mm", "size": "M3", "bore_mm": 3.2, "outer_diameter_mm": 6.0, "length_mm": 3.0},
+    {"id": "spacer_m4_4mm", "size": "M4", "bore_mm": 4.2, "outer_diameter_mm": 8.0, "length_mm": 4.0},
+    {"id": "spacer_m5_5mm", "size": "M5", "bore_mm": 5.2, "outer_diameter_mm": 10.0, "length_mm": 5.0},
+    {"id": "spacer_m8_8mm", "size": "M8", "bore_mm": 8.2, "outer_diameter_mm": 14.0, "length_mm": 8.0}
+  ],
+  "plates": [
+    {"id": "plate_3mm", "material": "PLA", "thickness_mm": 3.0, "description": "Hip mounting plate pair"},
+    {"id": "plate_5mm", "material": "PLA", "thickness_mm": 5.0, "description": "Reinforced hip mounting plate pair"},
+    {"id": "plate_8mm", "material": "6061-T6", "thickness_mm": 8.0, "description": "High-load hip mounting plate pair"}
+  ]
+}

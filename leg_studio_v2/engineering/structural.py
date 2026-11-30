@@ -1,0 +1,242 @@
+"""Quasi-static link loads, structural sizing, and assembly recommendations."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+
+from leg_studio_v2.core.evaluator import verify_paths
+from leg_studio_v2.core.io_project import LoadSpec, ManufacturingSpec
+from leg_studio_v2.core.kinematics import differential_matrices
+from leg_studio_v2.core.types import EvalConfig, MechanismParams, PathEvalReport, TaskPath
+
+from .libraries import load_hardware_library
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class QuasiStaticPath:
+    path_name: str
+    torque_nm: np.ndarray
+    axial_n: np.ndarray
+    q_rad: np.ndarray
+    foot_mm: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
+class BOMItem:
+    category: str
+    item_id: str
+    description: str
+    quantity: int
+    specifications: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class AssemblyBOM:
+    items: tuple[BOMItem, ...]
+    z_stack: str
+
+
+@dataclass(frozen=True, slots=True)
+class StructuralReport:
+    material_name: str
+    thickness_mm: float
+    auto_sized: bool
+    design_stance_load_n: float
+    design_landing_load_n: float
+    peak_tension_n: dict[str, float]
+    peak_compression_n: dict[str, float]
+    pin_shear_mpa: dict[str, float]
+    hole_bearing_mpa: float
+    tear_out_mpa: float
+    buckling_critical_n: dict[str, float]
+    safety_factors: dict[str, float]
+    overall_safety_factor: float
+    stance_load_capacity_n: float
+    landing_load_capacity_n: float
+    link_mass_g: float
+    bom: AssemblyBOM
+    assumptions: tuple[str, ...]
+
+
+def quasi_static_path(
+    params: MechanismParams,
+    report: PathEvalReport,
+    foot_load_n: float,
+) -> QuasiStaticPath:
+    """Solve motor torque and signed two-force-member axial loads at each valid sample."""
+    if foot_load_n < 0.0 or not math.isfinite(foot_load_n):
+        raise ValueError("foot_load_n must be finite and non-negative")
+    valid = np.asarray(report.valid, dtype=bool)
+    if not np.all(valid):
+        raise ValueError("quasi-static analysis requires a kinematically valid path")
+    q = np.asarray(report.q_wrapped, dtype=float)
+    feet = np.asarray(report.p_target, dtype=float)
+    left = np.asarray(report.knee_left, dtype=float)
+    right = np.asarray(report.knee_right, dtype=float)
+    matrix_a, matrix_b = differential_matrices(q, params, feet)
+    jacobian_m_rad = 1e-3 * np.linalg.solve(matrix_a, matrix_b)
+    foot_force = np.tile(np.array([0.0, -float(foot_load_n)]), (len(q), 1))
+    torque = -np.einsum("nji,nj->ni", jacobian_m_rad, foot_force)
+
+    left_direction = (left - feet) / params.b
+    right_direction = (right - feet) / params.b
+    axial_matrix = np.stack((left_direction, right_direction), axis=2)
+    axial = np.linalg.solve(axial_matrix, -foot_force[..., None])[..., 0]
+    return QuasiStaticPath(report.path_name, torque, axial, q, feet)
+
+
+def analyze_structure(
+    params: MechanismParams,
+    paths: Sequence[TaskPath],
+    config: EvalConfig,
+    material_name: str,
+    material: Mapping[str, float],
+    load: LoadSpec,
+    manufacturing: ManufacturingSpec,
+    hardware: Mapping[str, Any] | None = None,
+) -> StructuralReport:
+    """Size thickness for the landing case, then report capacity at the same load basis."""
+    reports = verify_paths(params, paths, config).reports
+    landing_load = load.design_load_n * load.landing_multiplier
+    samples = tuple(quasi_static_path(params, report, landing_load) for report in reports)
+    axial = np.concatenate([sample.axial_n for sample in samples], axis=0)
+    if manufacturing.auto_thickness:
+        thickness = next(
+            (
+                0.5 * step
+                for step in range(1, 401)
+                if _safety_metrics(params, axial, material, 0.5 * step, manufacturing)["overall"]
+                >= load.target_safety_factor
+            ),
+            -1.0,
+        )
+        if thickness < 0.0:
+            raise ValueError(
+                "No thickness up to 200 mm meets the target safety factor. "
+                "Reduce the load, increase the pin/bore size, or choose a stronger material."
+            )
+    else:
+        thickness = float(manufacturing.thickness_mm)
+    metrics = _safety_metrics(params, axial, material, thickness, manufacturing)
+    maximum_force = float(np.max(np.abs(axial)))
+    bore = manufacturing.bore_diameter_mm
+    width = manufacturing.link_width_mm
+    ligament = (width - bore) / 2.0
+    pin_area = math.pi * bore**2 / 4.0
+    pin_shear = {
+        "hip": maximum_force / pin_area,
+        "knee": maximum_force / pin_area,
+        "foot": maximum_force / pin_area,
+    }
+    bearing = maximum_force / (bore * thickness)
+    tear_out = maximum_force / (2.0 * thickness * ligament)
+    overall = metrics["overall"]
+    stance_capacity = landing_load * overall / load.landing_multiplier
+    mass = _link_mass(params, thickness, manufacturing, material)
+    bom = recommend_bom(thickness, bore, hardware or load_hardware_library())
+    return StructuralReport(
+        material_name,
+        thickness,
+        manufacturing.auto_thickness,
+        load.design_load_n,
+        landing_load,
+        {"a": metrics["tension"], "b": metrics["tension"]},
+        {"a": metrics["compression"], "b": metrics["compression"]},
+        pin_shear,
+        bearing,
+        tear_out,
+        {"a": metrics["buckling_a"], "b": metrics["buckling_b"]},
+        {key: value for key, value in metrics.items() if key.endswith("_sf")},
+        overall,
+        stance_capacity,
+        stance_capacity * load.landing_multiplier,
+        mass,
+        bom,
+        (
+            "Quasi-static vertical foot load; dynamic foot forces and link inertia are excluded.",
+            "Two-force links, single-shear pins, pinned-end Euler buckling with K=1.",
+            "Material values are editable placeholders. Printed parts require coupon testing and hole-tolerance review.",
+        ),
+    )
+
+
+def _safety_metrics(
+    params: MechanismParams,
+    axial: np.ndarray,
+    material: Mapping[str, float],
+    thickness: float,
+    manufacturing: ManufacturingSpec,
+) -> dict[str, float]:
+    width = manufacturing.link_width_mm
+    bore = manufacturing.bore_diameter_mm
+    area = width * thickness
+    tension = max(0.0, float(np.max(axial)))
+    compression = max(0.0, -float(np.min(axial)))
+    maximum = max(float(np.max(np.abs(axial))), 1e-12)
+    tensile = float(material["tensile_yield_mpa"])
+    compressive = float(material["compressive_strength_mpa"])
+    shear = float(material["shear_strength_mpa"])
+    modulus = float(material["youngs_modulus_mpa"])
+    inertia = width * thickness**3 / 12.0
+    buckling_a = math.pi**2 * modulus * inertia / params.a**2
+    buckling_b = math.pi**2 * modulus * inertia / params.b**2
+    ligament = (width - bore) / 2.0
+    values = {
+        "tension_sf": tensile * area / max(tension, 1e-12),
+        "compression_yield_sf": compressive * area / max(compression, 1e-12),
+        "pin_shear_sf": shear * math.pi * bore**2 / 4.0 / maximum,
+        "hole_bearing_sf": compressive * bore * thickness / maximum,
+        "tear_out_sf": tensile * 2.0 * thickness * ligament / maximum,
+        "buckling_a_sf": buckling_a / max(compression, 1e-12),
+        "buckling_b_sf": buckling_b / max(compression, 1e-12),
+    }
+    return {
+        "tension": tension,
+        "compression": compression,
+        "buckling_a": buckling_a,
+        "buckling_b": buckling_b,
+        **values,
+        "overall": min(values.values()),
+    }
+
+
+def recommend_bom(thickness_mm: float, bore_mm: float, hardware: Mapping[str, Any]) -> AssemblyBOM:
+    bearings = sorted(hardware["bearings"], key=lambda item: item["bore_mm"])
+    bearing = next((item for item in bearings if item["bore_mm"] >= bore_mm), bearings[-1])
+    screws = sorted(hardware["screws"], key=lambda item: item["diameter_mm"])
+    screw = max((item for item in screws if item["diameter_mm"] <= bearing["bore_mm"]), key=lambda item: item["diameter_mm"])
+    nut = next(item for item in hardware["nuts"] if item["size"] == screw["size"])
+    spacer = next(item for item in hardware["spacers"] if item["size"] == screw["size"])
+    plate = next((item for item in hardware["plates"] if item["thickness_mm"] >= thickness_mm), hardware["plates"][-1])
+    items = (
+        BOMItem("screws", screw["id"], f"{screw['size']} x {screw['length_mm']} mm screw", 6, dict(screw)),
+        BOMItem("nuts", nut["id"], f"{nut['size']} nut", 6, dict(nut)),
+        BOMItem("bearings", bearing["id"], f"{bearing['designation']} bearing, {bearing['bore_mm']} mm bore", 6, dict(bearing)),
+        BOMItem("spacers", spacer["id"], f"{spacer['size']} spacer, {spacer['length_mm']} mm", 6, dict(spacer)),
+        BOMItem("plates", plate["id"], plate["description"], 2, dict(plate)),
+    )
+    z_stack = (
+        f"Plate / motor shoulder / {spacer['length_mm']:.1f} mm spacer / "
+        f"{thickness_mm:.1f} mm link on {bearing['designation']} / spacer / plate / {nut['size']} nut"
+    )
+    return AssemblyBOM(items, z_stack)
+
+
+def _link_mass(
+    params: MechanismParams,
+    thickness: float,
+    manufacturing: ManufacturingSpec,
+    material: Mapping[str, float],
+) -> float:
+    width = manufacturing.link_width_mm
+    bore = manufacturing.bore_diameter_mm
+    radius = width / 2.0
+    # Capsule area: rectangle between centers plus one full end-circle area, less two bores.
+    area_a = params.a * width + math.pi * radius**2 - 2.0 * math.pi * (bore / 2.0) ** 2
+    area_b = params.b * width + math.pi * radius**2 - 2.0 * math.pi * (bore / 2.0) ** 2
+    volume_mm3 = 2.0 * (area_a + area_b) * thickness
+    return volume_mm3 * float(material["density_kg_m3"]) * 1e-6
