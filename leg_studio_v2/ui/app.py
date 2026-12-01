@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt
@@ -28,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from leg_studio_v2.core.evaluator import evaluate_paths
+from leg_studio_v2.core.evaluator import check_fabrication_tolerance, evaluate_paths
 from leg_studio_v2.core.io_project import (
     LoadSpec,
     ManufacturingSpec,
@@ -40,7 +41,7 @@ from leg_studio_v2.core.io_project import (
 )
 from leg_studio_v2.core.optimizer import optimize_three_goals
 from leg_studio_v2.core.packaging import BoundingBox, MotorMount, snap_box_to_ground
-from leg_studio_v2.core.paths import export_path_csv, flat_walk, get_preset, import_path_csv
+from leg_studio_v2.core.paths import export_path_csv, get_preset, import_path_csv
 from leg_studio_v2.core.types import EvalConfig, TaskPath
 from leg_studio_v2.engineering.libraries import load_hardware_library, load_material_library, load_motor_catalog
 from leg_studio_v2.engineering.motor_control import export_motor_control, generate_multi_speed
@@ -58,8 +59,10 @@ class LegStudioWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("Five-Bar Leg Studio V2.0")
         self.resize(1440, 900)
-        self.paths: list[TaskPath] = [flat_walk()]
+        self.paths: list[TaskPath] = []
         self.results = {}
+        self.default_report = None
+        self.default_tolerance = None
         self.loaded_optimization_results = {}
         self.eval_config = EvalConfig()
         self.structural_report = None
@@ -238,6 +241,9 @@ class LegStudioWindow(QMainWindow):
         self.material_combo.addItems(self.material_library["materials"])
         self.material_combo.setCurrentText("PLA")
         form.addRow("Material", self.material_combo)
+        self.fabrication_tolerance = _double(0.5, 0.0, 20.0, " mm")
+        self.fabrication_tolerance.valueChanged.connect(self.refresh_design)
+        form.addRow("Fabrication tolerance ±", self.fabrication_tolerance)
         self.levels.addItem(page, "Level 3: Manufacturability and load")
 
     def _build_workspace(self) -> None:
@@ -248,11 +254,15 @@ class LegStudioWindow(QMainWindow):
         self.mode_button = QPushButton("Switch to Animation View")
         self.mode_button.setCheckable(True)
         self.mode_button.toggled.connect(self._mode_toggled)
+        self.show_default_design = QCheckBox("Show Default Design")
+        self.show_default_design.setChecked(False)
+        self.show_default_design.toggled.connect(self.refresh_design)
         self.goal_selector = QComboBox()
         self.goal_selector.currentTextChanged.connect(self._goal_changed)
         self.pose_slider = QSlider(Qt.Horizontal)
         self.pose_slider.valueChanged.connect(self.design_pose_changed)
         controls.addWidget(self.mode_button)
+        controls.addWidget(self.show_default_design)
         controls.addWidget(QLabel("Goal"))
         controls.addWidget(self.goal_selector)
         controls.addWidget(QLabel("Pose"))
@@ -385,7 +395,11 @@ class LegStudioWindow(QMainWindow):
             self.selected_motor(),
             load,
             manufacturing,
-            eval_config=self.eval_config,
+            eval_config=replace(
+                self.eval_config,
+                fabrication_tolerance_mm=self.fabrication_tolerance.value(),
+                packaging_box=snapped,
+            ),
             optimization_results=results,
         )
 
@@ -396,17 +410,68 @@ class LegStudioWindow(QMainWindow):
         if not hasattr(self, "design_canvas"):
             return
         try:
-            project = self.current_project()
-            snapped = snap_box_to_ground(project.box, project.paths, project.mount)
-            self.warning_banner.setText("\n".join(warning.message for warning in snapped.warnings))
-            result = self.results.get(self.goal_selector.currentText())
-            if result is None:
-                report = evaluate_paths(project.mechanism(), project.paths, project.eval_config)
-                params = project.mechanism()
+            if not self.paths:
+                mount = MotorMount(
+                    (self.motor_a_x.value(), self.motor_a_y.value()),
+                    (self.motor_b_x.value(), self.motor_b_y.value()),
+                )
+                box = BoundingBox(
+                    self.box_width.value(),
+                    self.box_height.value(),
+                    self.wall_margin_mm_value(),
+                    x_center_mm=(mount.motor_a[0] + mount.motor_b[0]) / 2.0,
+                )
+                self.default_report = None
+                self.default_tolerance = None
+                self.design_canvas.set_design(
+                    (), box, mount, None, None, status_message="Ready — draw or add a closed target path."
+                )
+                self.warning_banner.setText("Add at least one closed path to evaluate a design.")
             else:
-                report = result.verified_report
-                params = result.params
-            self.design_canvas.set_design(project.paths, snapped.box, project.mount, params, report)
+                project = self.current_project()
+                snapped = snap_box_to_ground(project.box, project.paths, project.mount)
+                self.warning_banner.setText("\n".join(warning.message for warning in snapped.warnings))
+                result = self.results.get(self.goal_selector.currentText())
+                params = None
+                report = None
+                tolerance = None
+                status = ""
+                show_linkage = False
+                self.default_report = None
+                self.default_tolerance = None
+                if result is not None:
+                    params = result.params
+                    report = result.verified_report
+                    tolerance = result.tolerance or check_fabrication_tolerance(
+                        params, project.paths, project.eval_config
+                    )
+                    show_linkage = True
+                elif self.show_default_design.isChecked():
+                    candidate = project.mechanism()
+                    self.default_report = evaluate_paths(candidate, project.paths, project.eval_config)
+                    if self.default_report.feasible:
+                        self.default_tolerance = check_fabrication_tolerance(
+                            candidate, project.paths, project.eval_config
+                        )
+                        params = candidate
+                        report = self.default_report
+                        tolerance = self.default_tolerance
+                        show_linkage = True
+                    else:
+                        status = (
+                            "Default design cannot walk this path — adjust links or click "
+                            "Run 3-Goal Optimize."
+                        )
+                self.design_canvas.set_design(
+                    project.paths,
+                    snapped.box,
+                    project.mount,
+                    params,
+                    report,
+                    tolerance,
+                    show_linkage=show_linkage,
+                    status_message=status,
+                )
             self.pose_slider.blockSignals(True)
             self.pose_slider.setRange(0, max(0, self.design_canvas.frame_count - 1))
             self.pose_slider.setValue(self.design_canvas.current_frame)
@@ -415,8 +480,8 @@ class LegStudioWindow(QMainWindow):
             self.warning_banner.setText(str(error))
 
     def run_optimization(self) -> None:
-        project = self.current_project()
         try:
+            project = self.current_project()
             self.results = optimize_three_goals(
                 project.paths,
                 project.eval_config,
@@ -432,6 +497,9 @@ class LegStudioWindow(QMainWindow):
     def present_results(self) -> None:
         if not self.results:
             return
+        self.show_default_design.blockSignals(True)
+        self.show_default_design.setChecked(False)
+        self.show_default_design.blockSignals(False)
         self.goal_selector.blockSignals(True)
         self.goal_selector.clear()
         self.goal_selector.addItems(self.results)
@@ -622,6 +690,7 @@ class LegStudioWindow(QMainWindow):
         else:
             self.motor_combo.setCurrentText(project.motor.name)
         self.eval_config = project.eval_config
+        self.fabrication_tolerance.setValue(project.eval_config.fabrication_tolerance_mm)
         self.results.clear()
         self.loaded_optimization_results = dict(project.optimization_results)
         self.structural_report = None

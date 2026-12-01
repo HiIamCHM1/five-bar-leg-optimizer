@@ -32,11 +32,11 @@ def test_two_path_end_to_end_unlocked_and_lock_a(tmp_path: Path) -> None:
     assert min(np.min(path.points[:, 1]) for path in paths) > 0.0
     mount = MotorMount()
     original_motors = (mount.motor_a, mount.motor_b)
-    snapped = snap_box_to_ground(BoundingBox(y_min_mm=0.0), paths, mount)
+    snapped = snap_box_to_ground(BoundingBox(width_mm=400.0, height_mm=400.0, y_min_mm=0.0), paths, mount)
     assert snapped.box.y_min == min(np.min(path.points[:, 1]) for path in paths)
     assert (snapped.mount.motor_a, snapped.mount.motor_b) == original_motors
 
-    config = EvalConfig(sample_spacing_mm=4.0)
+    config = EvalConfig(sample_spacing_mm=4.0, packaging_box=snapped.box)
     initial = MechanismParams(mount.distance, 90.0, 90.0, mount.motor_a, mount.motor_b)
     unlocked = optimize_three_goals(paths, config, initial, max_iterations=10, population_size=6)
     locked_a = optimize_three_goals(

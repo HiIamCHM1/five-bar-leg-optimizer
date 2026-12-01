@@ -1,0 +1,24 @@
+OK nonempty results\PRESENTATION_RESULTS.md (33195 bytes)
+OK nonempty results\pytest_output.txt (2505 bytes)
+OK nonempty results\observed_metrics.json (53840 bytes)
+OK nonempty results\task1_core_result.json (5665 bytes)
+OK nonempty results\task1_core_motion.csv (5778 bytes)
+OK nonempty results\task2_size.json (60374 bytes)
+OK nonempty results\task2_balanced.json (60315 bytes)
+OK nonempty results\task2_robust.json (60533 bytes)
+OK nonempty results\task3_seed_sensitivity.csv (348 bytes)
+OK nonempty results\figures\task1_mechanism.png (338320 bytes)
+OK nonempty results\figures\task1_margins.png (229561 bytes)
+OK nonempty results\figures\task2_packaging_comparison.png (469166 bytes)
+OK nonempty results\code\generate_presentation_results.py (88547 bytes)
+OK Task 1 JSON round-trip and 48 dense motion rows
+OK Task 2 size: L=293.030825022007, tolerance=2/4
+OK Task 2 balanced: L=323.2211744017921, tolerance=2/4
+OK Task 2 robust: L=339.2939223134357, tolerance=2/4
+OK five independent seed rows; verified-feasible range correctly N/A
+OK pytest 430 passed in 20 files; named tests and missing CI audited
+OK figure task1_mechanism.png: (4234, 1984), dpi=(299.9994, 299.9994)
+OK figure task1_margins.png: (3034, 2134), dpi=(299.9994, 299.9994)
+OK figure task2_packaging_comparison.png: (3776, 3634), dpi=(299.9994, 299.9994)
+OK all report sections, artifact audit, and forbidden-folder audit
+FINAL VALIDATION PASSED

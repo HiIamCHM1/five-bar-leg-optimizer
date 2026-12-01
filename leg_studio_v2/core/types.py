@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .packaging import BoundingBox
 
 import numpy as np
 
@@ -11,6 +14,7 @@ MODE_OUTWARD = (-1, 1)
 GOALS = ("minimize_size", "balanced", "maximize_robustness")
 VIOLATION_KEYS = (
     "bounds",
+    "box_wall",
     "continuity",
     "degenerate",
     "knee_above_foot",
@@ -104,6 +108,14 @@ class TaskPath:
         return len(self.points)
 
 
+def _default_eval_packaging_box() -> "BoundingBox":
+    # A roomy headless default keeps general analyses independent of the UI's
+    # smaller editable startup box; the UI always supplies its snapped box.
+    from .packaging import BoundingBox
+
+    return BoundingBox(width_mm=300.0, height_mm=300.0)
+
+
 @dataclass(frozen=True, slots=True)
 class EvalConfig:
     """Sampling and hard-constraint settings shared by every path."""
@@ -118,6 +130,8 @@ class EvalConfig:
     loop_residual_tol_mm: float = 1e-6
     max_step_deg: float = 60.0
     verify_density_factor: float = 5.0
+    fabrication_tolerance_mm: float = 0.5
+    packaging_box: BoundingBox = field(default_factory=_default_eval_packaging_box)
     violation_weights: dict[str, float] = field(
         default_factory=lambda: dict(DEFAULT_VIOLATION_WEIGHTS)
     )
@@ -140,6 +154,12 @@ class EvalConfig:
             raise ValueError("max_step_deg must lie in (0, 180]")
         if not np.isfinite(self.verify_density_factor) or self.verify_density_factor < 1.0:
             raise ValueError("verify_density_factor must be at least 1")
+        if not np.isfinite(self.fabrication_tolerance_mm) or self.fabrication_tolerance_mm < 0.0:
+            raise ValueError("fabrication_tolerance_mm must be finite and non-negative")
+        from .packaging import BoundingBox
+
+        if not isinstance(self.packaging_box, BoundingBox):
+            raise ValueError("packaging_box must be a BoundingBox")
         if set(self.violation_weights) != set(VIOLATION_KEYS):
             raise ValueError("violation_weights must match VIOLATION_KEYS")
         if any(not np.isfinite(v) or v < 0.0 for v in self.violation_weights.values()):
@@ -176,6 +196,9 @@ class PathEvalReport:
     mu2: np.ndarray
     max_step_deg: float
     min_knee_clearance_mm: float
+    box_wall_violation_count: int = 0
+    max_box_wall_overshoot_mm: float = 0.0
+    min_box_clearance_mm: float = float("nan")
 
     @property
     def n_samples(self) -> int:
@@ -223,6 +246,62 @@ class MultiPathReport:
     def min_knee_clearance_mm(self) -> float:
         return _finite_min(np.array([r.min_knee_clearance_mm for r in self.reports]))
 
+    @property
+    def worst_margin(self) -> float:
+        """V1-compatible minimum observed singularity margin across all paths."""
+        return _finite_min(np.array([self.obs_mu1_min, self.obs_mu2_min]))
+
+    @property
+    def box_wall_violation_count(self) -> int:
+        return sum(report.box_wall_violation_count for report in self.reports)
+
+    @property
+    def max_box_wall_overshoot_mm(self) -> float:
+        return max((report.max_box_wall_overshoot_mm for report in self.reports), default=0.0)
+
+    @property
+    def min_box_clearance_mm(self) -> float:
+        return _finite_min(np.array([report.min_box_clearance_mm for report in self.reports]))
+
+
+@dataclass(frozen=True, slots=True)
+class FabricationCornerResult:
+    """One symmetrical (a, b) tolerance-corner verdict."""
+
+    a_mm: float
+    b_mm: float
+    feasible: bool
+    worst_margin: float
+    rejection_reasons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class FabricationToleranceReport:
+    """Four-corner fabrication robustness using the V1 margin convention."""
+
+    delta_mm: float
+    corners: tuple[FabricationCornerResult, ...]
+
+    @property
+    def corners_passed(self) -> int:
+        return sum(corner.feasible for corner in self.corners)
+
+    @property
+    def pass_rate_pct(self) -> float:
+        return 100.0 * self.corners_passed / len(self.corners) if self.corners else 0.0
+
+    @property
+    def verdict(self) -> str:
+        if self.corners_passed == 4:
+            return "Feasible"
+        if self.corners_passed:
+            return "Partial"
+        return "Infeasible"
+
+    @property
+    def worst_corner_margin(self) -> float:
+        return min((corner.worst_margin for corner in self.corners), default=0.0)
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class OptimizationResult:
@@ -240,6 +319,7 @@ class OptimizationResult:
     runtime_s: float
     lock_a: bool
     lock_b: bool
+    tolerance: FabricationToleranceReport | None = None
 
     @property
     def x(self) -> np.ndarray:

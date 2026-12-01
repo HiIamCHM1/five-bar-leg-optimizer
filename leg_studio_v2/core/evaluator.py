@@ -7,10 +7,13 @@ from collections.abc import Sequence
 import numpy as np
 
 from .kinematics import angle_diff, chain_knees, forward_roots, margins_batch, wrap_to_pi
+from .packaging import measure_packaging
 from .types import (
     GOALS,
     VIOLATION_KEYS,
     EvalConfig,
+    FabricationCornerResult,
+    FabricationToleranceReport,
     MechanismParams,
     MultiPathReport,
     PathEvalReport,
@@ -77,6 +80,15 @@ def evaluate_at_spacing(
     violations["reach"] = float(np.sum(reach_left + reach_right))
     degenerate = (status_left == 3) | (status_right == 3)
     violations["degenerate"] = float(np.count_nonzero(degenerate))
+
+    # Motors, both knees, and the target foot are checked at every sample.
+    # Since the clearance rectangle is convex, joint containment also keeps
+    # every straight link segment inside the same three-side clearance zone.
+    motor_a = np.broadcast_to(params.base_left, (count, 2))
+    motor_b = np.broadcast_to(params.base_right, (count, 2))
+    joints = np.stack((motor_a, motor_b, left, right, samples), axis=1)
+    packaging = measure_packaging(joints.reshape(-1, 2), config.packaging_box)
+    violations["box_wall"] = packaging.total_overshoot_mm
 
     q_wrapped = np.full((count, 2), np.nan)
     q_wrapped[:, 0] = np.arctan2(left[:, 1] - params.base_left[1], left[:, 0] - params.base_left[0])
@@ -178,6 +190,9 @@ def evaluate_at_spacing(
         mu2=mu2,
         max_step_deg=max_step,
         min_knee_clearance_mm=min_clearance,
+        box_wall_violation_count=packaging.violation_count,
+        max_box_wall_overshoot_mm=packaging.max_overshoot_mm,
+        min_box_clearance_mm=packaging.min_clearance_mm,
     )
 
 
@@ -254,3 +269,47 @@ def evaluate_paths(
 
 def verify_paths(params: MechanismParams, paths: Sequence[TaskPath], config: EvalConfig, goal: str = "balanced") -> MultiPathReport:
     return evaluate_paths(params, paths, config, goal, dense=True)
+
+
+def check_fabrication_tolerance(
+    params: MechanismParams,
+    paths: Sequence[TaskPath],
+    config: EvalConfig,
+    *,
+    delta_mm: float | None = None,
+    dense: bool = False,
+) -> FabricationToleranceReport:
+    """Evaluate the four coupled symmetrical link-length tolerance corners.
+
+    A failed corner contributes zero to the worst-margin metric, matching V1.
+    Passing corners contribute their smallest observed singularity margin.
+    """
+    delta = config.fabrication_tolerance_mm if delta_mm is None else float(delta_mm)
+    if not np.isfinite(delta) or delta < 0.0:
+        raise ValueError("delta_mm must be finite and non-negative")
+    active = tuple(paths)
+    if not active:
+        raise ValueError("at least one active path is required")
+    offsets = ((delta, delta), (delta, -delta), (-delta, delta), (-delta, -delta))
+    corners: list[FabricationCornerResult] = []
+    for a_offset, b_offset in offsets:
+        try:
+            candidate = params.with_links(params.a + a_offset, params.b + b_offset)
+            report = evaluate_paths(candidate, active, config, dense=dense)
+            feasible = report.feasible
+            margin = report.worst_margin if feasible else 0.0
+            reasons = report.rejection_reasons
+        except ValueError:
+            feasible = False
+            margin = 0.0
+            reasons = ("bounds",)
+        corners.append(
+            FabricationCornerResult(
+                params.a + a_offset,
+                params.b + b_offset,
+                feasible,
+                float(margin) if np.isfinite(margin) else 0.0,
+                tuple(reasons),
+            )
+        )
+    return FabricationToleranceReport(float(delta), tuple(corners))

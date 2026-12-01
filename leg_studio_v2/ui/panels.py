@@ -40,6 +40,8 @@ class DiagnosticsPanel(QWidget):
         controls.addStretch(1)
         layout = QVBoxLayout(self)
         layout.addLayout(controls)
+        self.packaging_summary = QLabel("Box-wall violations: not evaluated")
+        layout.addWidget(self.packaging_summary)
         layout.addWidget(self.canvas)
         self.results = {}
         self.goal_combo.currentTextChanged.connect(self.update_plot)
@@ -58,6 +60,7 @@ class DiagnosticsPanel(QWidget):
         result = self.results.get(self.goal_combo.currentText())
         self.figure.clear()
         if result is None:
+            self.packaging_summary.setText("Box-wall violations: not evaluated")
             self.canvas.draw_idle()
             return
         reports = result.verified_report.reports
@@ -69,6 +72,10 @@ class DiagnosticsPanel(QWidget):
             self.path_combo.setCurrentText(current_path)
         self.path_combo.blockSignals(False)
         report = reports[self.path_combo.currentIndex()]
+        self.packaging_summary.setText(
+            f"Box-wall violations: {report.box_wall_violation_count} joint-samples | "
+            f"Max overshoot: {report.max_box_wall_overshoot_mm:.3f} mm"
+        )
         progress = np.linspace(0.0, 1.0, report.n_samples)
         first = self.figure.add_subplot(211)
         first.plot(progress, report.mu1, label="mu1")
@@ -137,6 +144,17 @@ class MeasurementsPanel(QWidget):
             ("Minimum knee-foot clearance", f"{report.min_knee_clearance_mm:.3f} mm"),
             ("Overall structural safety factor", f"{structural.overall_safety_factor:.3f}"),
         )
+        tolerance_values = ()
+        if result.tolerance is not None:
+            tolerance = result.tolerance
+            tolerance_values = (
+                (
+                    f"Fabrication tolerance ±{tolerance.delta_mm:g} mm",
+                    f"{tolerance.corners_passed}/4 ({tolerance.pass_rate_pct:g}% pass) — {tolerance.verdict}",
+                ),
+                ("Worst corner singularity margin", f"{tolerance.worst_corner_margin:.4f}"),
+            )
+        values = tolerance_values + values
         self.metrics.setRowCount(len(values))
         for row, (name, value) in enumerate(values):
             self.metrics.setItem(row, 0, QTableWidgetItem(name))

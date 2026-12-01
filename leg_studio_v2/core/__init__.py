@@ -1,6 +1,6 @@
 """Headless math core. This package never imports Qt."""
 
-from .evaluator import evaluate_design, evaluate_paths, verify_design, verify_paths
+from .evaluator import check_fabrication_tolerance, evaluate_design, evaluate_paths, verify_design, verify_paths
 from .optimizer import optimize_design, optimize_three_goals
 from .packaging import BoundingBox, MotorMount, snap_box_to_ground
 from .paths import chaikin_smooth, flat_walk, stair_up
@@ -14,6 +14,7 @@ __all__ = [
     "OptimizationResult",
     "TaskPath",
     "chaikin_smooth",
+    "check_fabrication_tolerance",
     "evaluate_design",
     "evaluate_paths",
     "flat_walk",

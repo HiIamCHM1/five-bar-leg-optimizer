@@ -1,0 +1,1697 @@
+{
+  "generated_at": "2026-11-25T13:38:32.789904+08:00",
+  "python_executable": "C:\\Users\\CHM\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "python_version": "3.13.15 (tags/v3.13.15:4061bc4, Aug  5 2026, 13:05:39) [MSC v.1944 64 bit (AMD64)]",
+  "script": "results/code/generate_presentation_results.py",
+  "config": {
+    "mode": [
+      -1,
+      1
+    ],
+    "d_bounds": [
+      60.0,
+      260.0
+    ],
+    "a_bounds": [
+      40.0,
+      200.0
+    ],
+    "b_bounds": [
+      20.0,
+      120.0
+    ],
+    "sample_spacing_mm": 5.0,
+    "verify_density_factor": 5.0,
+    "dense_spacing_mm": 1.0,
+    "mu1_min": 0.05,
+    "mu2_min": 0.05,
+    "joint_limits_rad": null,
+    "max_step_deg": 45.0,
+    "fk_residual_tol_mm": 1e-06,
+    "loop_residual_tol_mm": 1e-06,
+    "violation_weights": {
+      "bounds": 1000.0,
+      "continuity": 500.0,
+      "degenerate": 1000.0,
+      "limits": 100.0,
+      "margin": 1000.0,
+      "mode": 10.0,
+      "reach": 1000.0,
+      "residual": 1000.0
+    }
+  },
+  "task1": {
+    "path_name": "square-12mm",
+    "search_settings": {
+      "seeds": [
+        0
+      ],
+      "max_iterations": 100,
+      "population_size": 15,
+      "tolerance": 1e-06
+    },
+    "baseline": {
+      "design": {
+        "d": 120.0,
+        "a": 90.0,
+        "b": 60.0
+      },
+      "search": {
+        "feasible": true,
+        "length_mm": 300.0,
+        "objective": 300.0,
+        "penalty": 0.0,
+        "rejection_reasons": [],
+        "violations": {
+          "bounds": 0.0,
+          "continuity": 0.0,
+          "degenerate": 0.0,
+          "limits": 0.0,
+          "margin": 0.0,
+          "mode": 0.0,
+          "reach": 0.0,
+          "residual": 0.0
+        },
+        "violation_details": {
+          "bounds": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "N/A"
+          },
+          "continuity": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "left sample of each adjacent pair exceeding max_step; closed boundary counted separately in report"
+          },
+          "degenerate": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "invalid samples; aggregate type comes from report.violations"
+          },
+          "limits": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "N/A"
+          },
+          "margin": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "valid samples below either margin threshold or with undefined margin"
+          },
+          "mode": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "invalid samples; aggregate type comes from report.violations"
+          },
+          "reach": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": null,
+            "locations": [],
+            "location_basis": "invalid samples are candidate reach locations; per-chain reach count is not stored"
+          },
+          "residual": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "valid samples whose FK residual exceeds tolerance; loop-residual count not stored"
+          }
+        },
+        "positive_violation_type_count": 0,
+        "obs_mu1_min": 0.668509387441488,
+        "obs_mu2_min": 0.6848455094546653,
+        "n_samples": 10,
+        "n_valid": 10,
+        "mode_mismatch_samples": 0,
+        "max_fk_residual_mm": 7.140866117879973e-14,
+        "max_loop_residual_mm": 2.1316282072803006e-14,
+        "max_step_deg": 3.6815964739701266,
+        "boundary_step_deg": 1.5417539996834406
+      },
+      "common": {
+        "feasible": true,
+        "length_mm": 300.0,
+        "objective": 300.0,
+        "penalty": 0.0,
+        "rejection_reasons": [],
+        "violations": {
+          "bounds": 0.0,
+          "continuity": 0.0,
+          "degenerate": 0.0,
+          "limits": 0.0,
+          "margin": 0.0,
+          "mode": 0.0,
+          "reach": 0.0,
+          "residual": 0.0
+        },
+        "violation_details": {
+          "bounds": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "N/A"
+          },
+          "continuity": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "left sample of each adjacent pair exceeding max_step; closed boundary counted separately in report"
+          },
+          "degenerate": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "invalid samples; aggregate type comes from report.violations"
+          },
+          "limits": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "N/A"
+          },
+          "margin": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "valid samples below either margin threshold or with undefined margin"
+          },
+          "mode": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "invalid samples; aggregate type comes from report.violations"
+          },
+          "reach": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": null,
+            "locations": [],
+            "location_basis": "invalid samples are candidate reach locations; per-chain reach count is not stored"
+          },
+          "residual": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "valid samples whose FK residual exceeds tolerance; loop-residual count not stored"
+          }
+        },
+        "positive_violation_type_count": 0,
+        "obs_mu1_min": 0.668509387441488,
+        "obs_mu2_min": 0.6848455094546653,
+        "n_samples": 48,
+        "n_valid": 48,
+        "mode_mismatch_samples": 0,
+        "max_fk_residual_mm": 7.140866117879973e-14,
+        "max_loop_residual_mm": 2.1316282072803006e-14,
+        "max_step_deg": 0.758176424381378,
+        "boundary_step_deg": 0.5485913788486082
+      }
+    },
+    "optimized": {
+      "design": {
+        "d": 107.68188677362458,
+        "a": 40.00509156477774,
+        "b": 99.57272293836746
+      },
+      "common": {
+        "feasible": false,
+        "length_mm": 279.1556290062904,
+        "objective": 2972.238417678223,
+        "penalty": 2972.238417678223,
+        "rejection_reasons": [
+          "reach"
+        ],
+        "violations": {
+          "bounds": 0.0,
+          "continuity": 0.0,
+          "degenerate": 0.0,
+          "limits": 0.0,
+          "margin": 0.0,
+          "mode": 0.0,
+          "reach": 1.32944686138816,
+          "residual": 0.0
+        },
+        "violation_details": {
+          "bounds": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "N/A"
+          },
+          "continuity": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "left sample of each adjacent pair exceeding max_step; closed boundary counted separately in report"
+          },
+          "degenerate": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "invalid samples; aggregate type comes from report.violations"
+          },
+          "limits": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "N/A"
+          },
+          "margin": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "valid samples below either margin threshold or with undefined margin"
+          },
+          "mode": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "invalid samples; aggregate type comes from report.violations"
+          },
+          "reach": {
+            "aggregate_value": 1.32944686138816,
+            "sample_or_entry_count": null,
+            "locations": [
+              {
+                "index": 11,
+                "progress": 0.23404255319148937,
+                "target_mm": [
+                  65.0,
+                  -124.0
+                ]
+              },
+              {
+                "index": 12,
+                "progress": 0.2553191489361702,
+                "target_mm": [
+                  66.0,
+                  -124.0
+                ]
+              },
+              {
+                "index": 13,
+                "progress": 0.2765957446808511,
+                "target_mm": [
+                  66.0,
+                  -123.0
+                ]
+              }
+            ],
+            "location_basis": "invalid samples are candidate reach locations; per-chain reach count is not stored"
+          },
+          "residual": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "valid samples whose FK residual exceeds tolerance; loop-residual count not stored"
+          }
+        },
+        "positive_violation_type_count": 1,
+        "obs_mu1_min": 0.05000383559311966,
+        "obs_mu2_min": 0.8628774061952806,
+        "n_samples": 48,
+        "n_valid": 45,
+        "mode_mismatch_samples": 0,
+        "max_fk_residual_mm": 4.322062729257126e-14,
+        "max_loop_residual_mm": 4.263256414560601e-14,
+        "max_step_deg": 5.9167431239509325,
+        "boundary_step_deg": 2.185804771203739
+      },
+      "result": {
+        "success": false,
+        "found_feasible": true,
+        "verified_feasible": false,
+        "x": [
+          107.68188677362458,
+          40.00509156477774,
+          99.57272293836746
+        ],
+        "objective": 279.1556290062904,
+        "runtime_s": 1.7909046999993734,
+        "n_evaluations": 3825,
+        "report": {
+          "feasible": true,
+          "length_mm": 279.1556290062904,
+          "objective": 279.1556290062904,
+          "penalty": 0.0,
+          "rejection_reasons": [],
+          "violations": {
+            "bounds": 0.0,
+            "continuity": 0.0,
+            "degenerate": 0.0,
+            "limits": 0.0,
+            "margin": 0.0,
+            "mode": 0.0,
+            "reach": 0.0,
+            "residual": 0.0
+          },
+          "violation_details": {
+            "bounds": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "N/A"
+            },
+            "continuity": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "left sample of each adjacent pair exceeding max_step; closed boundary counted separately in report"
+            },
+            "degenerate": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "invalid samples; aggregate type comes from report.violations"
+            },
+            "limits": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "N/A"
+            },
+            "margin": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "valid samples below either margin threshold or with undefined margin"
+            },
+            "mode": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "invalid samples; aggregate type comes from report.violations"
+            },
+            "reach": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": null,
+              "locations": [],
+              "location_basis": "invalid samples are candidate reach locations; per-chain reach count is not stored"
+            },
+            "residual": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "valid samples whose FK residual exceeds tolerance; loop-residual count not stored"
+            }
+          },
+          "positive_violation_type_count": 0,
+          "obs_mu1_min": 0.05000383559311966,
+          "obs_mu2_min": 0.8628774061952806,
+          "n_samples": 10,
+          "n_valid": 10,
+          "mode_mismatch_samples": 0,
+          "max_fk_residual_mm": 4.263256414560601e-14,
+          "max_loop_residual_mm": 4.263256414560601e-14,
+          "max_step_deg": 16.160553803875374,
+          "boundary_step_deg": 6.0384669560383735
+        },
+        "verified_report": {
+          "feasible": false,
+          "length_mm": 279.1556290062904,
+          "objective": 2972.238417678223,
+          "penalty": 2972.238417678223,
+          "rejection_reasons": [
+            "reach"
+          ],
+          "violations": {
+            "bounds": 0.0,
+            "continuity": 0.0,
+            "degenerate": 0.0,
+            "limits": 0.0,
+            "margin": 0.0,
+            "mode": 0.0,
+            "reach": 1.32944686138816,
+            "residual": 0.0
+          },
+          "violation_details": {
+            "bounds": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "N/A"
+            },
+            "continuity": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "left sample of each adjacent pair exceeding max_step; closed boundary counted separately in report"
+            },
+            "degenerate": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "invalid samples; aggregate type comes from report.violations"
+            },
+            "limits": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "N/A"
+            },
+            "margin": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "valid samples below either margin threshold or with undefined margin"
+            },
+            "mode": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "invalid samples; aggregate type comes from report.violations"
+            },
+            "reach": {
+              "aggregate_value": 1.32944686138816,
+              "sample_or_entry_count": null,
+              "locations": [
+                {
+                  "index": 11,
+                  "progress": 0.23404255319148937,
+                  "target_mm": [
+                    65.0,
+                    -124.0
+                  ]
+                },
+                {
+                  "index": 12,
+                  "progress": 0.2553191489361702,
+                  "target_mm": [
+                    66.0,
+                    -124.0
+                  ]
+                },
+                {
+                  "index": 13,
+                  "progress": 0.2765957446808511,
+                  "target_mm": [
+                    66.0,
+                    -123.0
+                  ]
+                }
+              ],
+              "location_basis": "invalid samples are candidate reach locations; per-chain reach count is not stored"
+            },
+            "residual": {
+              "aggregate_value": 0.0,
+              "sample_or_entry_count": 0,
+              "locations": [],
+              "location_basis": "valid samples whose FK residual exceeds tolerance; loop-residual count not stored"
+            }
+          },
+          "positive_violation_type_count": 1,
+          "obs_mu1_min": 0.05000383559311966,
+          "obs_mu2_min": 0.8628774061952806,
+          "n_samples": 48,
+          "n_valid": 45,
+          "mode_mismatch_samples": 0,
+          "max_fk_residual_mm": 4.322062729257126e-14,
+          "max_loop_residual_mm": 4.263256414560601e-14,
+          "max_step_deg": 5.9167431239509325,
+          "boundary_step_deg": 2.185804771203739
+        }
+      }
+    },
+    "json_reload": {
+      "design_match": true,
+      "baseline_present": true,
+      "improvement_present": true,
+      "baseline_objective": 300.0,
+      "improvement": 20.844370993709617,
+      "baseline_key_value": {
+        "design": [
+          120.0,
+          90.0,
+          60.0
+        ],
+        "objective": 300.0
+      }
+    },
+    "min_locations": {
+      "mu1": {
+        "index": 10,
+        "progress": 0.2127659574468085,
+        "target_mm": [
+          64.0,
+          -124.0
+        ],
+        "foot_mm": [
+          64.00000000000004,
+          -124.0
+        ],
+        "q_deg": [
+          -64.74523915380024,
+          -77.91625386169257
+        ],
+        "knee_e_mm": [
+          17.06792795760915,
+          -36.1813928192395
+        ],
+        "knee_f_mm": [
+          116.05659959165764,
+          -39.11868525809276
+        ],
+        "mu1": 0.05000383559311966,
+        "mu2": 0.8628774061952806,
+        "left_chain_sine": 0.05000383559311966,
+        "right_chain_sine": 0.6896699816469481,
+        "mu1_limiting_chain": "left A-E-P",
+        "mu1_collinearity_deviation_deg": 2.866204021137969,
+        "distal_line_angle_deviation_deg": 59.64120946029624,
+        "det_A": -0.8628774061952806
+      },
+      "mu2": {
+        "index": 10,
+        "progress": 0.2127659574468085,
+        "target_mm": [
+          64.0,
+          -124.0
+        ],
+        "foot_mm": [
+          64.00000000000004,
+          -124.0
+        ],
+        "q_deg": [
+          -64.74523915380024,
+          -77.91625386169257
+        ],
+        "knee_e_mm": [
+          17.06792795760915,
+          -36.1813928192395
+        ],
+        "knee_f_mm": [
+          116.05659959165764,
+          -39.11868525809276
+        ],
+        "mu1": 0.05000383559311966,
+        "mu2": 0.8628774061952806,
+        "left_chain_sine": 0.05000383559311966,
+        "right_chain_sine": 0.6896699816469481,
+        "mu1_limiting_chain": "left A-E-P",
+        "mu1_collinearity_deviation_deg": 2.866204021137969,
+        "distal_line_angle_deviation_deg": 59.64120946029624,
+        "det_A": -0.8628774061952806
+      },
+      "same_sample": true
+    },
+    "comparison_rows": [
+      {
+        "label": "Starting design",
+        "d": 120.0,
+        "a": 90.0,
+        "b": 60.0,
+        "L": 300.0,
+        "min_mu1": 0.668509387441488,
+        "min_mu2": 0.6848455094546653,
+        "common_feasible": true,
+        "success": "N/A",
+        "found_feasible": "N/A",
+        "verified_feasible": "N/A"
+      },
+      {
+        "label": "Optimized design",
+        "d": 107.68188677362458,
+        "a": 40.00509156477774,
+        "b": 99.57272293836746,
+        "L": 279.1556290062904,
+        "min_mu1": 0.05000383559311966,
+        "min_mu2": 0.8628774061952806,
+        "common_feasible": false,
+        "success": false,
+        "found_feasible": true,
+        "verified_feasible": false
+      }
+    ]
+  },
+  "task2": {
+    "settings": {
+      "seeds": [
+        0,
+        1
+      ],
+      "max_iterations": 30,
+      "population_size": 12,
+      "tolerance": 1e-06,
+      "ground_guard_enabled": false,
+      "ground_clearance_mm": 0.0,
+      "allow_slide_b": false,
+      "symmetric": true,
+      "check_tolerance": true,
+      "tol_mm": 0.5
+    },
+    "trajectory": {
+      "preset_id": "flat_walk_cheetah_bezier",
+      "title": "Flat Walk \u2014 Cheetah Cubic Bezier",
+      "classification": "source_adapted",
+      "source_title": "MIT Cheetah-Software FootSwingTrajectory::computeSwingTrajectoryBezier",
+      "source_url": "https://github.com/mit-biomimetics/Cheetah-Software",
+      "source_location": "common/src/Controllers/FootSwingTrajectory.cpp & common/include/Math/Interpolation.h",
+      "original_robot": "MIT Mini Cheetah",
+      "original_hip_height_mm": 300.0,
+      "scale_mode": "relative",
+      "reference_H_mm": 300.0,
+      "H_mm": 120.0,
+      "units": {
+        "position": "mm",
+        "velocity": "mm/s",
+        "acceleration": "mm/s^2",
+        "time": "s"
+      },
+      "closed": true,
+      "n_samples": 100,
+      "x_center_mm": 60.0,
+      "dimensions_mm": {
+        "S_mm": 48.0,
+        "lift_mm": 24.0
+      },
+      "timing": {
+        "period_s": 0.8,
+        "duty_factor": 0.75,
+        "stance_duration_s": 0.6000000000000001,
+        "swing_duration_s": 0.2
+      },
+      "contact_schedule_metadata": {
+        "gait_name": "lateral_sequence_walk",
+        "leg_order": [
+          "FL",
+          "FR",
+          "RL",
+          "RR"
+        ],
+        "phase_offsets": [
+          0.0,
+          0.5,
+          0.75,
+          0.25
+        ],
+        "has_flight_phase": false
+      },
+      "phase_definitions": {
+        "early_stance": "Stance fraction sigma < 1/3.",
+        "mid_stance": "Stance fraction 1/3 <= sigma < 2/3.",
+        "late_stance": "Stance fraction sigma >= 2/3.",
+        "swing_lift": "First half of swing, tau < 0.5.",
+        "swing_descent": "Second half of swing, tau >= 0.5."
+      },
+      "stair_point_clearance_mm": null,
+      "assumptions_and_discontinuities": [
+        "Explicit horizontal velocity step delta_vx = +/- S/T_st at liftoff and touchdown (preserved from cubicBezier, not silently smoothed)."
+      ]
+    },
+    "box": {
+      "width_mm": 250.0,
+      "height_mm": 250.0,
+      "wall_clearance_mm": 5.0,
+      "safe_bounds": [
+        5.0,
+        245.0,
+        5.0,
+        245.0
+      ]
+    },
+    "mount": {
+      "motor_a": [
+        65.0,
+        210.0
+      ],
+      "motor_b": [
+        185.0,
+        210.0
+      ],
+      "distance": 120.0
+    },
+    "starting_design": [
+      120.0,
+      90.0,
+      60.0,
+      90.0,
+      60.0
+    ],
+    "comparison_rows": [
+      {
+        "label": "Starting design",
+        "design_x": [
+          120.0,
+          90.0,
+          60.0,
+          90.0,
+          60.0
+        ],
+        "L": 300.0,
+        "delta_L": 0.0,
+        "min_mu1": 0.4289392601393457,
+        "min_mu2": 0.20270335688338448,
+        "nominal_feasible": true,
+        "details": {
+          "violations_text": "None",
+          "objective": "N/A (no search)",
+          "runtime_s": "N/A",
+          "n_evaluations": "N/A",
+          "success": "N/A",
+          "found_feasible": "N/A",
+          "verified_feasible": "N/A"
+        },
+        "common_report": {
+          "feasible": true,
+          "length_mm": 300.0,
+          "objective": 300.0,
+          "penalty": 0.0,
+          "rejection_reasons": [],
+          "violations": {
+            "bounds": 0.0,
+            "continuity": 0.0,
+            "degenerate": 0.0,
+            "limits": 0.0,
+            "margin": 0.0,
+            "mode": 0.0,
+            "reach": 0.0,
+            "residual": 0.0,
+            "envelope": 0.0,
+            "ground": 0.0
+          },
+          "positive_violation_type_count": 0,
+          "obs_mu1_min": 0.4289392601393457,
+          "obs_mu2_min": 0.20270335688338448,
+          "worst_margin": 0.20270335688338448,
+          "n_samples": 119,
+          "n_valid": 119,
+          "max_fk_residual_mm": 2.636678475948809e-13,
+          "max_loop_residual_mm": 3.552713678800501e-14,
+          "max_step_deg": 1.2809291874954982,
+          "boundary_step_deg": 0.550472594324071,
+          "envelope_violation_mm": 0.0,
+          "ground_violation_mm": 0.0,
+          "ground_guard_enabled": false,
+          "ground_clearance_mm": 0.0
+        }
+      },
+      {
+        "label": "Minimize Size",
+        "design_x": [
+          120.0,
+          40.08828751003169,
+          106.42712500097181,
+          40.08828751003169,
+          106.42712500097181
+        ],
+        "L": 293.030825022007,
+        "delta_L": -6.9691749779930205,
+        "min_mu1": 0.05021775827161279,
+        "min_mu2": 0.9402980471176439,
+        "nominal_feasible": true,
+        "details": {
+          "violations_text": "None",
+          "objective": "293.030825022",
+          "runtime_s": "1.185256",
+          "n_evaluations": "1488",
+          "success": "True",
+          "found_feasible": "True",
+          "verified_feasible": "True"
+        },
+        "common_report": {
+          "feasible": true,
+          "length_mm": 293.030825022007,
+          "objective": 293.030825022007,
+          "penalty": 0.0,
+          "rejection_reasons": [],
+          "violations": {
+            "bounds": 0.0,
+            "continuity": 0.0,
+            "degenerate": 0.0,
+            "limits": 0.0,
+            "margin": 0.0,
+            "mode": 0.0,
+            "reach": 0.0,
+            "residual": 0.0,
+            "envelope": 0.0,
+            "ground": 0.0
+          },
+          "positive_violation_type_count": 0,
+          "obs_mu1_min": 0.05021775827161279,
+          "obs_mu2_min": 0.9402980471176439,
+          "worst_margin": 0.05021775827161279,
+          "n_samples": 119,
+          "n_valid": 119,
+          "max_fk_residual_mm": 9.532931148469529e-14,
+          "max_loop_residual_mm": 4.263256414560601e-14,
+          "max_step_deg": 8.950362885352709,
+          "boundary_step_deg": 5.197017325277178,
+          "envelope_violation_mm": 0.0,
+          "ground_violation_mm": 0.0,
+          "ground_guard_enabled": false,
+          "ground_clearance_mm": 0.0
+        }
+      },
+      {
+        "label": "Balanced",
+        "design_x": [
+          120.0,
+          41.61061887737047,
+          119.99996832352558,
+          41.61061887737047,
+          119.99996832352558
+        ],
+        "L": 323.2211744017921,
+        "delta_L": 23.221174401792098,
+        "min_mu1": 0.8460057716507637,
+        "min_mu2": 0.9680536298405608,
+        "nominal_feasible": true,
+        "details": {
+          "violations_text": "None",
+          "objective": "346.320308654",
+          "runtime_s": "1.071213",
+          "n_evaluations": "1488",
+          "success": "True",
+          "found_feasible": "True",
+          "verified_feasible": "True"
+        },
+        "common_report": {
+          "feasible": true,
+          "length_mm": 323.2211744017921,
+          "objective": 323.2211744017921,
+          "penalty": 0.0,
+          "rejection_reasons": [],
+          "violations": {
+            "bounds": 0.0,
+            "continuity": 0.0,
+            "degenerate": 0.0,
+            "limits": 0.0,
+            "margin": 0.0,
+            "mode": 0.0,
+            "reach": 0.0,
+            "residual": 0.0,
+            "envelope": 0.0,
+            "ground": 0.0
+          },
+          "positive_violation_type_count": 0,
+          "obs_mu1_min": 0.8460057716507637,
+          "obs_mu2_min": 0.9680536298405608,
+          "worst_margin": 0.8460057716507637,
+          "n_samples": 119,
+          "n_valid": 119,
+          "max_fk_residual_mm": 7.105427357601002e-14,
+          "max_loop_residual_mm": 4.263256414560601e-14,
+          "max_step_deg": 1.4993303249145815,
+          "boundary_step_deg": 0.6247904106767277,
+          "envelope_violation_mm": 0.0,
+          "ground_violation_mm": 0.0,
+          "ground_guard_enabled": false,
+          "ground_clearance_mm": 0.0
+        }
+      },
+      {
+        "label": "Maximize Robustness",
+        "design_x": [
+          120.0,
+          49.650731842373816,
+          119.99622931434405,
+          49.650731842373816,
+          119.99622931434405
+        ],
+        "L": 339.2939223134357,
+        "delta_L": 39.2939223134357,
+        "min_mu1": 0.9227720397913807,
+        "min_mu2": 0.9227681552928513,
+        "nominal_feasible": true,
+        "details": {
+          "violations_text": "None",
+          "objective": "55.580618469",
+          "runtime_s": "1.132138",
+          "n_evaluations": "1488",
+          "success": "True",
+          "found_feasible": "True",
+          "verified_feasible": "True"
+        },
+        "common_report": {
+          "feasible": true,
+          "length_mm": 339.2939223134357,
+          "objective": 339.2939223134357,
+          "penalty": 0.0,
+          "rejection_reasons": [],
+          "violations": {
+            "bounds": 0.0,
+            "continuity": 0.0,
+            "degenerate": 0.0,
+            "limits": 0.0,
+            "margin": 0.0,
+            "mode": 0.0,
+            "reach": 0.0,
+            "residual": 0.0,
+            "envelope": 0.0,
+            "ground": 0.0
+          },
+          "positive_violation_type_count": 0,
+          "obs_mu1_min": 0.9227720397913807,
+          "obs_mu2_min": 0.9227681552928513,
+          "worst_margin": 0.9227681552928513,
+          "n_samples": 119,
+          "n_valid": 119,
+          "max_fk_residual_mm": 9.532931148469529e-14,
+          "max_loop_residual_mm": 5.684341886080802e-14,
+          "max_step_deg": 1.1945443101250535,
+          "boundary_step_deg": 0.4652970812278684,
+          "envelope_violation_mm": 0.0,
+          "ground_violation_mm": 0.0,
+          "ground_guard_enabled": false,
+          "ground_clearance_mm": 0.0
+        }
+      }
+    ],
+    "common_sample_counts": {
+      "Starting design": 119,
+      "Minimize Size": 119,
+      "Balanced": 119,
+      "Maximize Robustness": 119
+    },
+    "duplicate_goal_designs": [],
+    "balanced_robust_same_design": false,
+    "length_order": "Minimize Size < Starting design < Balanced < Maximize Robustness",
+    "goal_json_reload_verified": {
+      "size": true,
+      "balanced": true,
+      "robust": true
+    }
+  },
+  "task3a": {
+    "rows": [
+      {
+        "spacing_mm": 5.0,
+        "min_mu1": 0.05000383559311966,
+        "min_mu2": 0.8628774061952806,
+        "feasible": true,
+        "length_mm": 279.1556290062904,
+        "objective": 279.1556290062904,
+        "penalty": 0.0,
+        "rejection_reasons": [],
+        "violations": {
+          "bounds": 0.0,
+          "continuity": 0.0,
+          "degenerate": 0.0,
+          "limits": 0.0,
+          "margin": 0.0,
+          "mode": 0.0,
+          "reach": 0.0,
+          "residual": 0.0
+        },
+        "violation_details": {
+          "bounds": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "N/A"
+          },
+          "continuity": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "left sample of each adjacent pair exceeding max_step; closed boundary counted separately in report"
+          },
+          "degenerate": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "invalid samples; aggregate type comes from report.violations"
+          },
+          "limits": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "N/A"
+          },
+          "margin": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "valid samples below either margin threshold or with undefined margin"
+          },
+          "mode": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "invalid samples; aggregate type comes from report.violations"
+          },
+          "reach": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": null,
+            "locations": [],
+            "location_basis": "invalid samples are candidate reach locations; per-chain reach count is not stored"
+          },
+          "residual": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "valid samples whose FK residual exceeds tolerance; loop-residual count not stored"
+          }
+        },
+        "positive_violation_type_count": 0,
+        "obs_mu1_min": 0.05000383559311966,
+        "obs_mu2_min": 0.8628774061952806,
+        "n_samples": 10,
+        "n_valid": 10,
+        "mode_mismatch_samples": 0,
+        "max_fk_residual_mm": 4.263256414560601e-14,
+        "max_loop_residual_mm": 4.263256414560601e-14,
+        "max_step_deg": 16.160553803875374,
+        "boundary_step_deg": 6.0384669560383735
+      },
+      {
+        "spacing_mm": 1.0,
+        "min_mu1": 0.05000383559311966,
+        "min_mu2": 0.8628774061952806,
+        "feasible": false,
+        "length_mm": 279.1556290062904,
+        "objective": 2972.238417678223,
+        "penalty": 2972.238417678223,
+        "rejection_reasons": [
+          "reach"
+        ],
+        "violations": {
+          "bounds": 0.0,
+          "continuity": 0.0,
+          "degenerate": 0.0,
+          "limits": 0.0,
+          "margin": 0.0,
+          "mode": 0.0,
+          "reach": 1.32944686138816,
+          "residual": 0.0
+        },
+        "violation_details": {
+          "bounds": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "N/A"
+          },
+          "continuity": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "left sample of each adjacent pair exceeding max_step; closed boundary counted separately in report"
+          },
+          "degenerate": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "invalid samples; aggregate type comes from report.violations"
+          },
+          "limits": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "N/A"
+          },
+          "margin": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "valid samples below either margin threshold or with undefined margin"
+          },
+          "mode": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "invalid samples; aggregate type comes from report.violations"
+          },
+          "reach": {
+            "aggregate_value": 1.32944686138816,
+            "sample_or_entry_count": null,
+            "locations": [
+              {
+                "index": 11,
+                "progress": 0.23404255319148937,
+                "target_mm": [
+                  65.0,
+                  -124.0
+                ]
+              },
+              {
+                "index": 12,
+                "progress": 0.2553191489361702,
+                "target_mm": [
+                  66.0,
+                  -124.0
+                ]
+              },
+              {
+                "index": 13,
+                "progress": 0.2765957446808511,
+                "target_mm": [
+                  66.0,
+                  -123.0
+                ]
+              }
+            ],
+            "location_basis": "invalid samples are candidate reach locations; per-chain reach count is not stored"
+          },
+          "residual": {
+            "aggregate_value": 0.0,
+            "sample_or_entry_count": 0,
+            "locations": [],
+            "location_basis": "valid samples whose FK residual exceeds tolerance; loop-residual count not stored"
+          }
+        },
+        "positive_violation_type_count": 1,
+        "obs_mu1_min": 0.05000383559311966,
+        "obs_mu2_min": 0.8628774061952806,
+        "n_samples": 48,
+        "n_valid": 45,
+        "mode_mismatch_samples": 0,
+        "max_fk_residual_mm": 4.322062729257126e-14,
+        "max_loop_residual_mm": 4.263256414560601e-14,
+        "max_step_deg": 5.9167431239509325,
+        "boundary_step_deg": 2.185804771203739
+      }
+    ],
+    "verdicts_differ": true,
+    "observation_text": "The coarse and dense verdicts differ; the exact dense violation types and locations are recorded below.",
+    "dense_location_text": "{\"bounds\": {\"aggregate_value\": 0.0, \"sample_or_entry_count\": 0, \"locations\": [], \"location_basis\": \"N/A\"}, \"continuity\": {\"aggregate_value\": 0.0, \"sample_or_entry_count\": 0, \"locations\": [], \"location_basis\": \"left sample of each adjacent pair exceeding max_step; closed boundary counted separately in report\"}, \"degenerate\": {\"aggregate_value\": 0.0, \"sample_or_entry_count\": 0, \"locations\": [], \"location_basis\": \"invalid samples; aggregate type comes from report.violations\"}, \"limits\": {\"aggregate_value\": 0.0, \"sample_or_entry_count\": 0, \"locations\": [], \"location_basis\": \"N/A\"}, \"margin\": {\"aggregate_value\": 0.0, \"sample_or_entry_count\": 0, \"locations\": [], \"location_basis\": \"valid samples below either margin threshold or with undefined margin\"}, \"mode\": {\"aggregate_value\": 0.0, \"sample_or_entry_count\": 0, \"locations\": [], \"location_basis\": \"invalid samples; aggregate type comes from report.violations\"}, \"reach\": {\"aggregate_value\": 1.32944686138816, \"sample_or_entry_count\": null, \"locations\": [{\"index\": 11, \"progress\": 0.23404255319148937, \"target_mm\": [65.0, -124.0]}, {\"index\": 12, \"progress\": 0.2553191489361702, \"target_mm\": [66.0, -124.0]}, {\"index\": 13, \"progress\": 0.2765957446808511, \"target_mm\": [66.0, -123.0]}], \"location_basis\": \"invalid samples are candidate reach locations; per-chain reach count is not stored\"}, \"residual\": {\"aggregate_value\": 0.0, \"sample_or_entry_count\": 0, \"locations\": [], \"location_basis\": \"valid samples whose FK residual exceeds tolerance; loop-residual count not stored\"}}",
+    "dense_violation_details": {
+      "bounds": {
+        "aggregate_value": 0.0,
+        "sample_or_entry_count": 0,
+        "locations": [],
+        "location_basis": "N/A"
+      },
+      "continuity": {
+        "aggregate_value": 0.0,
+        "sample_or_entry_count": 0,
+        "locations": [],
+        "location_basis": "left sample of each adjacent pair exceeding max_step; closed boundary counted separately in report"
+      },
+      "degenerate": {
+        "aggregate_value": 0.0,
+        "sample_or_entry_count": 0,
+        "locations": [],
+        "location_basis": "invalid samples; aggregate type comes from report.violations"
+      },
+      "limits": {
+        "aggregate_value": 0.0,
+        "sample_or_entry_count": 0,
+        "locations": [],
+        "location_basis": "N/A"
+      },
+      "margin": {
+        "aggregate_value": 0.0,
+        "sample_or_entry_count": 0,
+        "locations": [],
+        "location_basis": "valid samples below either margin threshold or with undefined margin"
+      },
+      "mode": {
+        "aggregate_value": 0.0,
+        "sample_or_entry_count": 0,
+        "locations": [],
+        "location_basis": "invalid samples; aggregate type comes from report.violations"
+      },
+      "reach": {
+        "aggregate_value": 1.32944686138816,
+        "sample_or_entry_count": null,
+        "locations": [
+          {
+            "index": 11,
+            "progress": 0.23404255319148937,
+            "target_mm": [
+              65.0,
+              -124.0
+            ]
+          },
+          {
+            "index": 12,
+            "progress": 0.2553191489361702,
+            "target_mm": [
+              66.0,
+              -124.0
+            ]
+          },
+          {
+            "index": 13,
+            "progress": 0.2765957446808511,
+            "target_mm": [
+              66.0,
+              -123.0
+            ]
+          }
+        ],
+        "location_basis": "invalid samples are candidate reach locations; per-chain reach count is not stored"
+      },
+      "residual": {
+        "aggregate_value": 0.0,
+        "sample_or_entry_count": 0,
+        "locations": [],
+        "location_basis": "valid samples whose FK residual exceeds tolerance; loop-residual count not stored"
+      }
+    },
+    "extended_engine_note": "Candidates are scored at verification density; not a coarse search followed only by dense winner verification."
+  },
+  "task3b": {
+    "rows": [
+      {
+        "label": "Task 1 optimized",
+        "tol_mm": 0.5,
+        "tol_pass_count": 1,
+        "tol_total_count": 4,
+        "tol_pass_ratio": 0.25,
+        "tol_worst_margin": 0.0,
+        "is_robust": false,
+        "corners": [
+          [
+            -0.5,
+            -0.5,
+            -0.5,
+            -0.5
+          ],
+          [
+            -0.5,
+            0.5,
+            -0.5,
+            0.5
+          ],
+          [
+            0.5,
+            -0.5,
+            0.5,
+            -0.5
+          ],
+          [
+            0.5,
+            0.5,
+            0.5,
+            0.5
+          ]
+        ],
+        "failing_corners": [
+          [
+            -0.5,
+            -0.5,
+            -0.5,
+            -0.5
+          ],
+          [
+            -0.5,
+            0.5,
+            -0.5,
+            0.5
+          ],
+          [
+            0.5,
+            -0.5,
+            0.5,
+            -0.5
+          ]
+        ],
+        "corner_model": "4 coupled symmetric corners"
+      },
+      {
+        "label": "Minimize Size",
+        "tol_mm": 0.5,
+        "tol_pass_count": 2,
+        "tol_total_count": 4,
+        "tol_pass_ratio": 0.5,
+        "tol_worst_margin": 0.0,
+        "is_robust": false,
+        "corners": [
+          [
+            -0.5,
+            -0.5,
+            -0.5,
+            -0.5
+          ],
+          [
+            -0.5,
+            0.5,
+            -0.5,
+            0.5
+          ],
+          [
+            0.5,
+            -0.5,
+            0.5,
+            -0.5
+          ],
+          [
+            0.5,
+            0.5,
+            0.5,
+            0.5
+          ]
+        ],
+        "failing_corners": [
+          [
+            -0.5,
+            -0.5,
+            -0.5,
+            -0.5
+          ],
+          [
+            -0.5,
+            0.5,
+            -0.5,
+            0.5
+          ]
+        ],
+        "corner_model": "4 coupled symmetric corners"
+      },
+      {
+        "label": "Balanced",
+        "tol_mm": 0.5,
+        "tol_pass_count": 2,
+        "tol_total_count": 4,
+        "tol_pass_ratio": 0.5,
+        "tol_worst_margin": 0.0,
+        "is_robust": false,
+        "corners": [
+          [
+            -0.5,
+            -0.5,
+            -0.5,
+            -0.5
+          ],
+          [
+            -0.5,
+            0.5,
+            -0.5,
+            0.5
+          ],
+          [
+            0.5,
+            -0.5,
+            0.5,
+            -0.5
+          ],
+          [
+            0.5,
+            0.5,
+            0.5,
+            0.5
+          ]
+        ],
+        "failing_corners": [
+          [
+            -0.5,
+            0.5,
+            -0.5,
+            0.5
+          ],
+          [
+            0.5,
+            0.5,
+            0.5,
+            0.5
+          ]
+        ],
+        "corner_model": "4 coupled symmetric corners"
+      },
+      {
+        "label": "Maximize Robustness",
+        "tol_mm": 0.5,
+        "tol_pass_count": 2,
+        "tol_total_count": 4,
+        "tol_pass_ratio": 0.5,
+        "tol_worst_margin": 0.0,
+        "is_robust": false,
+        "corners": [
+          [
+            -0.5,
+            -0.5,
+            -0.5,
+            -0.5
+          ],
+          [
+            -0.5,
+            0.5,
+            -0.5,
+            0.5
+          ],
+          [
+            0.5,
+            -0.5,
+            0.5,
+            -0.5
+          ],
+          [
+            0.5,
+            0.5,
+            0.5,
+            0.5
+          ]
+        ],
+        "failing_corners": [
+          [
+            -0.5,
+            0.5,
+            -0.5,
+            0.5
+          ],
+          [
+            0.5,
+            0.5,
+            0.5,
+            0.5
+          ]
+        ],
+        "corner_model": "4 coupled symmetric corners"
+      }
+    ],
+    "task1": {
+      "tol_mm": 0.5,
+      "tol_pass_count": 1,
+      "tol_total_count": 4,
+      "tol_pass_ratio": 0.25,
+      "tol_worst_margin": 0.0,
+      "is_robust": false,
+      "corners": [
+        [
+          -0.5,
+          -0.5,
+          -0.5,
+          -0.5
+        ],
+        [
+          -0.5,
+          0.5,
+          -0.5,
+          0.5
+        ],
+        [
+          0.5,
+          -0.5,
+          0.5,
+          -0.5
+        ],
+        [
+          0.5,
+          0.5,
+          0.5,
+          0.5
+        ]
+      ],
+      "failing_corners": [
+        [
+          -0.5,
+          -0.5,
+          -0.5,
+          -0.5
+        ],
+        [
+          -0.5,
+          0.5,
+          -0.5,
+          0.5
+        ],
+        [
+          0.5,
+          -0.5,
+          0.5,
+          -0.5
+        ]
+      ],
+      "corner_model": "4 coupled symmetric corners"
+    },
+    "actual_tolerance_attributes": [
+      "tol_mm",
+      "tol_pass_count",
+      "tol_total_count",
+      "tol_pass_ratio",
+      "tol_worst_margin",
+      "corners",
+      "failing_corners"
+    ],
+    "has_tol_pass_ratio": true,
+    "has_tol_worst_margin": true,
+    "task2_json_key_paths": {
+      "size": "extended.tolerance.{tol_mm,pass_count,total_count,pass_ratio,worst_margin}",
+      "balanced": "extended.tolerance.{tol_mm,pass_count,total_count,pass_ratio,worst_margin}",
+      "robust": "extended.tolerance.{tol_mm,pass_count,total_count,pass_ratio,worst_margin}"
+    }
+  },
+  "task3c": {
+    "setup": "Task 1 core square-path setup; independent single-seed runs",
+    "rows": [
+      {
+        "seed": 0,
+        "L_mm": 279.1556290062904,
+        "found_feasible": true,
+        "verified_feasible": false,
+        "runtime_s": 1.8224956000003658,
+        "n_evaluations": 3825,
+        "d_mm": 107.68188677362458,
+        "a_mm": 40.00509156477774,
+        "b_mm": 99.57272293836746
+      },
+      {
+        "seed": 1,
+        "L_mm": 279.1270962666305,
+        "found_feasible": true,
+        "verified_feasible": false,
+        "runtime_s": 2.1613709000002927,
+        "n_evaluations": 4500,
+        "d_mm": 113.18805446729664,
+        "a_mm": 119.55878148051599,
+        "b_mm": 20.004766652799262
+      },
+      {
+        "seed": 2,
+        "L_mm": 279.1556296230555,
+        "found_feasible": true,
+        "verified_feasible": false,
+        "runtime_s": 1.7725318000002517,
+        "n_evaluations": 3645,
+        "d_mm": 101.46760901410893,
+        "a_mm": 40.00968346864887,
+        "b_mm": 99.56813134287889
+      },
+      {
+        "seed": 3,
+        "L_mm": 279.12708253380094,
+        "found_feasible": true,
+        "verified_feasible": false,
+        "runtime_s": 2.2174370000002455,
+        "n_evaluations": 4455,
+        "d_mm": 71.89061722085812,
+        "a_mm": 119.56332847101554,
+        "b_mm": 20.00021279588492
+      },
+      {
+        "seed": 4,
+        "L_mm": 279.1271271844523,
+        "found_feasible": true,
+        "verified_feasible": false,
+        "runtime_s": 2.235705300000518,
+        "n_evaluations": 4545,
+        "d_mm": 116.60234103583622,
+        "a_mm": 119.53890061442641,
+        "b_mm": 20.024662977799743
+      }
+    ],
+    "verified_count": 0,
+    "verified_L_range": {
+      "min_mm": null,
+      "max_mm": null
+    },
+    "verified_L_range_text": "N/A (no verified-feasible runs)"
+  },
+  "task4": {
+    "command_display": "QT_QPA_PLATFORM=offscreen python -m pytest tests/ -v",
+    "actual_executable": "C:\\Users\\CHM\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "returncode": 0,
+    "wall_time_s": 114.43123430000014,
+    "raw_output": "results/pytest_output.txt",
+    "collected_tests": 430,
+    "test_file_count": 20,
+    "summary_counts": {
+      "passed": 430,
+      "failed": 0,
+      "skipped": 0,
+      "xfailed": null,
+      "xpassed": null,
+      "error": 0
+    },
+    "verbose_node_outcome_counts": "Not recorded: the effective quiet pytest configuration emitted no per-test node outcome lines",
+    "raw_output_tail": [
+      "tests\\test_leg_lab.py ...............                                    [ 87%]",
+      "tests\\test_optimizer.py ....................                             [ 92%]",
+      "tests\\test_packaging.py .........................                        [ 98%]",
+      "tests\\test_presentation_assets.py ........                               [100%]",
+      "",
+      "============================== warnings summary ===============================",
+      "tests/test_app_v3.py: 96 warnings",
+      "  C:\\Users\\CHM\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\matplotlib\\backends\\backend_qt.py:726: DeprecationWarning: Enum value 'Qt::ApplicationAttribute.AA_UseHighDpiPixmaps' is marked as deprecated, please check the documentation for more information.",
+      "    use_high_dpi_pixmaps = app.testAttribute(QtCore.Qt.AA_UseHighDpiPixmaps)",
+      "",
+      "-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html",
+      "================ 430 passed, 96 warnings in 106.84s (0:01:46) ================="
+    ]
+  },
+  "repository_audit": {
+    "test_files": [
+      "test_actuators.py",
+      "test_app.py",
+      "test_app_canvas.py",
+      "test_app_leg_lab.py",
+      "test_app_motor_catalog.py",
+      "test_app_v3.py",
+      "test_catalog.py",
+      "test_clearance.py",
+      "test_comparator.py",
+      "test_diagnostics.py",
+      "test_evaluator.py",
+      "test_extended.py",
+      "test_gait.py",
+      "test_gait_presets.py",
+      "test_io.py",
+      "test_kinematics.py",
+      "test_leg_lab.py",
+      "test_optimizer.py",
+      "test_packaging.py",
+      "test_presentation_assets.py"
+    ],
+    "circle_solver_test_names": [
+      "test_circle_intersections_returns_two_roots",
+      "test_circle_intersections_external_tangent_returns_one_root",
+      "test_circle_intersections_internal_tangent_returns_one_root",
+      "test_circle_intersections_empty_when_disjoint",
+      "test_circle_intersections_empty_when_concentric_unequal",
+      "test_circle_intersections_raises_on_coincident"
+    ],
+    "circle_solver_test_count": 6,
+    "penalty_ordering_test_names": [
+      "test_penalty_exceeds_l_max",
+      "test_penalty_dominates_every_feasible_length"
+    ],
+    "ci_candidates_checked": [
+      ".github/workflows",
+      ".gitlab-ci.yml",
+      "azure-pipelines.yml",
+      "Jenkinsfile",
+      ".circleci/config.yml",
+      ".travis.yml",
+      "bitbucket-pipelines.yml"
+    ],
+    "existing_ci_configs": [],
+    "ci_gates_every_change_supported": false,
+    "claim_426_tests_matches": false,
+    "claim_20_files_matches": true
+  },
+  "artifact_audit": {
+    "results\\PRESENTATION_RESULTS.md": true,
+    "results\\pytest_output.txt": true,
+    "results\\task1_core_result.json": true,
+    "results\\task1_core_motion.csv": true,
+    "results\\task2_size.json": true,
+    "results\\task2_balanced.json": true,
+    "results\\task2_robust.json": true,
+    "results\\task3_seed_sensitivity.csv": true,
+    "results\\figures\\task1_mechanism.png": true,
+    "results\\figures\\task1_margins.png": true,
+    "results\\figures\\task2_packaging_comparison.png": true
+  },
+  "file_layout_audit": {
+    "new_root_files": [],
+    "new_src_files": [],
+    "new_tests_files": [],
+    "new_scripts_files": []
+  }
+}

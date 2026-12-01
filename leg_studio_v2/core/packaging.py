@@ -82,6 +82,56 @@ class BoundingBox:
 
 
 @dataclass(frozen=True, slots=True)
+class PackagingMetrics:
+    """Signed clearance diagnostics for every finite joint sample."""
+
+    violation_count: int
+    max_overshoot_mm: float
+    total_overshoot_mm: float
+    min_clearance_mm: float
+
+
+def measure_packaging(points: np.ndarray, box: BoundingBox) -> PackagingMetrics:
+    """Measure left/top/right and zero-bottom-margin violations in millimetres.
+
+    The rectangular clearance region is convex, so containing every joint also
+    contains the straight link segments between those joints. Non-finite joint
+    coordinates are left to the kinematic reach/mode diagnostics.
+    """
+    values = np.asarray(points, dtype=float)
+    if values.shape[-1] != 2:
+        raise ValueError("joint points must have a final coordinate dimension of 2")
+    finite = np.all(np.isfinite(values), axis=-1)
+    if not np.any(finite):
+        return PackagingMetrics(0, 0.0, 0.0, float("nan"))
+    selected = values[finite]
+    x_low, x_high, y_low, y_high = box.clearance_bounds
+    overshoot = np.maximum.reduce(
+        (
+            x_low - selected[:, 0],
+            selected[:, 0] - x_high,
+            y_low - selected[:, 1],
+            selected[:, 1] - y_high,
+            np.zeros(len(selected), dtype=float),
+        )
+    )
+    clearance = np.minimum.reduce(
+        (
+            selected[:, 0] - x_low,
+            x_high - selected[:, 0],
+            selected[:, 1] - y_low,
+            y_high - selected[:, 1],
+        )
+    )
+    return PackagingMetrics(
+        int(np.count_nonzero(overshoot > 0.0)),
+        float(np.max(overshoot)),
+        float(np.sum(overshoot)),
+        float(np.min(clearance)),
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class BoxWarning:
     code: str
     motor: str

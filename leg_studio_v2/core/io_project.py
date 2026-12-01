@@ -113,6 +113,7 @@ def result_to_dict(result: OptimizationResult) -> dict[str, Any]:
         "runtime_s": result.runtime_s,
         "lock_a": result.lock_a,
         "lock_b": result.lock_b,
+        "tolerance": _tolerance_to_dict(result.tolerance),
         "params": {
             "d_mm": result.params.d,
             "a_mm": result.params.a,
@@ -160,6 +161,8 @@ def project_to_dict(project: ProjectState) -> dict[str, Any]:
             "mu2_min": project.eval_config.mu2_min,
             "max_step_deg": project.eval_config.max_step_deg,
             "verify_density_factor": project.eval_config.verify_density_factor,
+            "fabrication_tolerance_mm": project.eval_config.fabrication_tolerance_mm,
+            "packaging_box": asdict(project.eval_config.packaging_box),
         },
         "optimization_results": project.optimization_results,
     }
@@ -186,6 +189,8 @@ def project_from_dict(payload: dict[str, Any]) -> ProjectState:
     for key in ("a_bounds", "b_bounds"):
         if key in config_data:
             config_data[key] = tuple(config_data[key])
+    if "packaging_box" in config_data:
+        config_data["packaging_box"] = BoundingBox(**config_data["packaging_box"])
     return ProjectState(
         paths=paths,
         box=BoundingBox(**box_data),
@@ -229,6 +234,28 @@ def _reject_nonfinite(value: Any) -> None:
     elif isinstance(value, (list, tuple)):
         for child in value:
             _reject_nonfinite(child)
+
+
+def _tolerance_to_dict(report: Any) -> dict[str, Any] | None:
+    if report is None:
+        return None
+    return {
+        "delta_mm": report.delta_mm,
+        "corners_passed": report.corners_passed,
+        "pass_rate_pct": report.pass_rate_pct,
+        "verdict": report.verdict,
+        "worst_corner_margin": report.worst_corner_margin,
+        "corners": [
+            {
+                "a_mm": corner.a_mm,
+                "b_mm": corner.b_mm,
+                "feasible": corner.feasible,
+                "worst_margin": corner.worst_margin,
+                "rejection_reasons": list(corner.rejection_reasons),
+            }
+            for corner in report.corners
+        ],
+    }
 
 
 def _optional_number(value: float) -> float | None:

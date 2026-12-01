@@ -10,7 +10,7 @@ from inspect import signature
 import numpy as np
 from scipy.optimize import differential_evolution
 
-from .evaluator import evaluate_paths, verify_paths
+from .evaluator import check_fabrication_tolerance, evaluate_paths, verify_paths
 from .types import GOALS, EvalConfig, MechanismParams, MultiPathReport, OptimizationResult, TaskPath
 
 
@@ -38,6 +38,8 @@ def optimize_design(
     seeds: Sequence[int] = (0,),
     max_iterations: int = 30,
     population_size: int = 8,
+    check_tolerance: bool = True,
+    tolerance_delta_mm: float | None = None,
 ) -> OptimizationResult:
     """Optimize only unlocked links. Two locks bypass differential evolution."""
     if goal not in GOALS:
@@ -91,6 +93,11 @@ def optimize_design(
     runtime = time.perf_counter() - start
     found = bool(report.feasible)
     dense = bool(verified.feasible)
+    tolerance = (
+        check_fabrication_tolerance(params, paths, config, delta_mm=tolerance_delta_mm)
+        if check_tolerance
+        else None
+    )
     return OptimizationResult(
         goal,
         found and dense,
@@ -104,6 +111,7 @@ def optimize_design(
         runtime,
         bool(lock_a),
         bool(lock_b),
+        tolerance,
     )
 
 

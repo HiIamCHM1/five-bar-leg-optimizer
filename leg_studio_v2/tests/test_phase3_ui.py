@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from leg_studio_v2.core.io_project import load_project, project_to_dict
 from leg_studio_v2.core.optimizer import optimize_three_goals
+from leg_studio_v2.core.paths import flat_walk
 from leg_studio_v2.core.types import TaskPath
 from leg_studio_v2.ui.app import LegStudioWindow
 
@@ -31,7 +32,18 @@ def window(qapp):
     qapp.processEvents()
 
 
+def add_flat_path(window: LegStudioWindow, *, roomy_box: bool = False) -> None:
+    window.paths.append(flat_walk())
+    if roomy_box:
+        window.box_width.setValue(300.0)
+        window.box_height.setValue(300.0)
+    window._refresh_path_list()
+    window.refresh_design()
+
+
 def direct_results(window: LegStudioWindow):
+    if not window.paths:
+        add_flat_path(window, roomy_box=True)
     project = window.current_project()
     return optimize_three_goals(
         project.paths,
@@ -45,7 +57,9 @@ def direct_results(window: LegStudioWindow):
 def test_offscreen_launch_has_three_levels_and_four_workspace_tabs(window: LegStudioWindow) -> None:
     assert window.levels.count() == 3
     assert window.tabs.count() == 4
-    assert window.design_canvas.frame_count > 0
+    assert window.paths == []
+    assert window.design_canvas.frame_count == 0
+    assert not window.show_default_design.isChecked()
     assert "Basic" in window.levels.itemText(0)
     assert "Hardware" in window.levels.itemText(1)
     assert "Manufacturability" in window.levels.itemText(2)
@@ -55,6 +69,7 @@ def test_offscreen_launch_has_three_levels_and_four_workspace_tabs(window: LegSt
 
 
 def test_progressive_inputs_propagate_to_project(window: LegStudioWindow) -> None:
+    add_flat_path(window)
     window.preset_combo.setCurrentText("Stair Up")
     window.add_preset_path()
     window.box_width.setValue(280.0)
@@ -112,6 +127,7 @@ def test_static_dimensions_and_clean_animation_mode(window: LegStudioWindow) -> 
 
 
 def test_ground_snap_in_ui_keeps_motors_fixed(window: LegStudioWindow) -> None:
+    add_flat_path(window)
     window.preset_combo.setCurrentText("Stair Up")
     window.add_preset_path()
     window.paths[1] = TaskPath(window.paths[1].points + np.array([0.0, 30.0]), "Raised Stair")
@@ -127,6 +143,7 @@ def test_ground_snap_in_ui_keeps_motors_fixed(window: LegStudioWindow) -> None:
 
 
 def test_canvas_drawing_creates_another_closed_path(window: LegStudioWindow) -> None:
+    add_flat_path(window)
     points = np.array([[70.0, 50.0], [90.0, 50.0], [100.0, 70.0], [80.0, 80.0], [65.0, 65.0]])
     window.design_canvas._drawn_points = points
     window._drawing_finished()
