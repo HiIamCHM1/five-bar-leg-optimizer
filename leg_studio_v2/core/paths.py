@@ -8,6 +8,7 @@ from typing import Iterable
 
 import numpy as np
 
+from .packaging import snap_path_to_ground
 from .types import TaskPath
 
 
@@ -47,7 +48,7 @@ def flat_walk() -> TaskPath:
         np.array([65.0, 45.0]),
         45,
     )
-    return TaskPath(np.vstack((stance, swing)), "Flat Walk")
+    return snap_path_to_ground(TaskPath(np.vstack((stance, swing)), "Flat Walk"))
 
 
 def stair_up() -> TaskPath:
@@ -64,7 +65,7 @@ def stair_up() -> TaskPath:
         ],
         dtype=float,
     )
-    return TaskPath(chaikin_smooth(polygon, 2), "Stair Up")
+    return snap_path_to_ground(TaskPath(chaikin_smooth(polygon, 2), "Stair Up"))
 
 
 def get_preset(name: str) -> TaskPath:
@@ -104,7 +105,7 @@ def import_path_csv(source: str | Path, name: str | None = None) -> TaskPath:
         if not np.all(np.isfinite(point)):
             raise ValueError(f"path CSV row {index} contains NaN or Infinity")
         points.append(point)
-    return TaskPath(np.asarray(points, dtype=float), name or target.stem)
+    return snap_path_to_ground(TaskPath(np.asarray(points, dtype=float), name or target.stem))
 
 
 def _numeric(value: str) -> bool:

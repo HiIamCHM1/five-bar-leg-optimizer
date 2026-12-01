@@ -1,4 +1,4 @@
-"""Persistent Matplotlib artists for static dimensions and clean animation."""
+"""V1-grade interactive canvas with persistent preview and diagnostic artists."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from matplotlib.ticker import MultipleLocator
 from PySide6.QtCore import Signal
 
 from leg_studio_v2.core.packaging import BoundingBox, MotorMount
-from leg_studio_v2.core.paths import chaikin_smooth
+from leg_studio_v2.core.paths import chaikin_smooth, snap_path_to_ground
 from leg_studio_v2.core.types import (
     FabricationToleranceReport,
     MechanismParams,
@@ -27,41 +27,72 @@ GOAL_COLORS = {
     "balanced": "#7c3aed",
     "maximize_robustness": "#059669",
 }
+PATH_COLORS = ("#111827", "#0f766e", "#7c3aed", "#b45309")
+EDITOR_MODES = ("view", "freehand", "waypoints", "move", "motor_pair", "motors")
 
 
 class LegCanvas(FigureCanvasQTAgg):
     pose_changed = Signal(int)
     paths_changed = Signal()
     motors_changed = Signal()
+    path_preview_changed = Signal(int, object)
+    path_move_finished = Signal(int, object)
+    clear_path_requested = Signal(int)
+    motor_dragged = Signal(str, object)
+    motor_pair_placed = Signal(object, object)
+    status_message = Signal(str)
 
     def __init__(self, parent=None) -> None:
-        self.figure = Figure(figsize=(7, 6), tight_layout=True)
+        self.figure = Figure(figsize=(8, 6))
         super().__init__(self.figure)
         self.ax = self.figure.add_subplot(111)
+        # Reserve a dedicated right-hand column for the enlarged legend and
+        # robustness card; neither artist overlaps the plotting axes.
+        self.figure.subplots_adjust(left=0.09, right=0.54, bottom=0.12, top=0.96)
         self.ax.set_aspect("equal", adjustable="box")
         self.ax.set_xlabel("x (mm)")
         self.ax.set_ylabel("y (mm)")
         self.ax.xaxis.set_major_locator(MultipleLocator(20.0))
         self.ax.yaxis.set_major_locator(MultipleLocator(20.0))
         self.ax.grid(True, alpha=0.25)
+
         self.paths: tuple[TaskPath, ...] = ()
         self.reports: tuple[PathEvalReport, ...] = ()
         self.params: MechanismParams | None = None
         self.box: BoundingBox | None = None
         self.mount: MotorMount | None = None
         self.tolerance: FabricationToleranceReport | None = None
-        self.mode = "view"
+        self.mode = "view"  # Static dimensioned view versus animation view.
+        self.editor_mode = "view"
         self.current_frame = 0
+        self.selected_path_index = 0  # Path edited by the left-sidebar tools.
+        self.active_path_index = 0  # Path evaluated and walked in the viewport.
         self.draw_enabled = False
         self.smoothing_iterations = 2
-        self.motor_placement: str | None = None
+        self.motor_placement: str | None = None  # Compatibility with Prompt 5.
+        self.toolbar = None
+
         self._stroke: list[tuple[float, float]] = []
+        self._stroke_active = False
+        self._drawn_points: np.ndarray | None = None
+        self._pending_motor_point: tuple[float, float] | None = None
+        self._pending_motor_a: np.ndarray | None = None
+        self._drag_target: str | None = None
+        self._drag_offset = np.zeros(2)
+        self._move_active = False
+        self._move_origin = np.zeros(2)
+        self._move_snapshot = np.zeros((0, 2))
+        self._pan_origin: np.ndarray | None = None
+        self._pan_limits: tuple[tuple[float, float], tuple[float, float]] | None = None
+
         self._path_artists = []
         self._overlay_artists: dict[str, list] = {}
         self._overlay_results = {}
         self._visible_goals: set[str] = set()
         self._linkage_visible = False
+        self._pose_assembled = False
 
+        self._ground_artist = self.ax.plot([], [], color="#57534e", lw=1.6, label="Ground (y = 0 mm)")[0]
         self._chassis_artist = self.ax.plot([], [], lw=3.0, ls="-", color="#4a4a4a")[0]
         bar_styles = (
             ("#2563eb", "-"),
@@ -74,8 +105,20 @@ class LegCanvas(FigureCanvasQTAgg):
             for color, linestyle in bar_styles
         ]
         self._joint_artist = self.ax.plot([], [], "o", ms=5, color="#202832")[0]
+        self._foot_artist = self.ax.plot([], [], "D", ms=7, color="#be123c", label="Foot/Toe")[0]
         self._motor_artist = self.ax.plot(
-            [], [], linestyle="none", marker="s", ms=8, color="#4a4a4a"
+            [], [], linestyle="none", marker="s", ms=8, color="#4a4a4a", label="Motors A/B"
+        )[0]
+        self._preview_line = self.ax.plot([], [], color="#7c3aed", lw=1.8, zorder=7)[0]
+        self._preview_points = self.ax.plot(
+            [], [], "o", ms=4, color="#7c3aed", linestyle="none", zorder=8
+        )[0]
+        self._pending_motor_marker = self.ax.plot(
+            [], [], "o", ms=10, mfc="none", mec="#2563eb", mew=2.0, linestyle="none", zorder=9
+        )[0]
+        self._motor_rubber_band = self.ax.plot([], [], "--", color="#2563eb", lw=1.5, zorder=9)[0]
+        self._violation_markers = self.ax.plot(
+            [], [], "x", color="red", ms=9, mew=2.0, linestyle="none", zorder=10
         )[0]
         self._bar_labels = {
             name: self.ax.text(
@@ -88,14 +131,15 @@ class LegCanvas(FigureCanvasQTAgg):
             )
             for name in ("d", "a_left", "a_right", "b_left", "b_right")
         }
-        self._summary = self.ax.text(
-            0.98,
+        # Stationary figure-space card: outside the axes and below the legend.
+        self._summary = self.figure.text(
+            0.985,
             0.02,
             "",
-            transform=self.ax.transAxes,
             ha="right",
             va="bottom",
-            bbox={"facecolor": "white", "alpha": 0.92, "edgecolor": "#aab2bd"},
+            fontsize=9,
+            bbox={"facecolor": "white", "alpha": 0.95, "edgecolor": "#aab2bd"},
         )
         self._status = self.ax.text(
             0.02,
@@ -106,20 +150,30 @@ class LegCanvas(FigureCanvasQTAgg):
             color="#9f1239",
             bbox={"facecolor": "white", "alpha": 0.9, "edgecolor": "none"},
         )
-        self._margin_artists = [Rectangle((0, 0), 1, 1, facecolor="#ef4444", alpha=0.20, edgecolor="none") for _ in range(3)]
+        self._margin_artists = [
+            Rectangle((0, 0), 1, 1, facecolor="#ef4444", alpha=0.20, edgecolor="none")
+            for _ in range(3)
+        ]
         self._box_artist = Rectangle((0, 0), 1, 1, fill=False, lw=1.8, edgecolor="#000000")
-        self._clearance_artist = Rectangle((0, 0), 1, 1, fill=False, ls="--", lw=1.0, edgecolor="#c23b3b")
+        self._clearance_artist = Rectangle(
+            (0, 0), 1, 1, fill=False, ls="--", lw=1.0, edgecolor="#c23b3b"
+        )
         for artist in (*self._margin_artists, self._box_artist, self._clearance_artist):
             self.ax.add_patch(artist)
             artist.set_visible(False)
         self._chassis_artist.set_visible(False)
         self._motor_artist.set_visible(False)
+        self._ground_artist.set_visible(False)
         self._clear_main_linkage()
         self.ax.set_xlim(-15.0, 255.0)
         self.ax.set_ylim(-15.0, 255.0)
+        self._anchored_limits = (self.ax.get_xlim(), self.ax.get_ylim())
+
         self.mpl_connect("button_press_event", self._mouse_press)
         self.mpl_connect("motion_notify_event", self._mouse_move)
         self.mpl_connect("button_release_event", self._mouse_release)
+        self.mpl_connect("scroll_event", self._mouse_scroll)
+        self.mpl_connect("key_press_event", self._key_press)
 
     @property
     def bar_labels(self):
@@ -128,6 +182,17 @@ class LegCanvas(FigureCanvasQTAgg):
     @property
     def linkage_visible(self) -> bool:
         return self._linkage_visible
+
+    @property
+    def violation_markers(self):
+        return self._violation_markers
+
+    @property
+    def preview_line(self):
+        return self._preview_line
+
+    def set_toolbar(self, toolbar) -> None:
+        self.toolbar = toolbar
 
     def set_design(
         self,
@@ -140,78 +205,105 @@ class LegCanvas(FigureCanvasQTAgg):
         *,
         show_linkage: bool = True,
         status_message: str = "",
+        feasibility_verdict: bool | None = None,
     ) -> None:
         self.paths = tuple(paths)
+        self.selected_path_index = int(np.clip(self.selected_path_index, 0, max(0, len(self.paths) - 1)))
+        self.active_path_index = int(np.clip(self.active_path_index, 0, max(0, len(self.paths) - 1)))
         self.box = box
         self.mount = mount
         self.params = params
         resolved = report.verified_report if hasattr(report, "verified_report") else report
+        self.reports = tuple(resolved.reports) if resolved is not None else ()
         self._linkage_visible = bool(params is not None and resolved is not None and show_linkage)
-        self.reports = tuple(resolved.reports) if self._linkage_visible and resolved is not None else ()
+        # Red crosses and the IK-assembling physical pose are both diagnostic;
+        # hard-constraint failure never hides an otherwise valid linkage.
         self.tolerance = tolerance
-        self._status.set_text(status_message)
+        if status_message:
+            self._status.set_text(status_message)
+        elif resolved is not None and not resolved.strictly_feasible:
+            self._status.set_text("INFEASIBLE: " + ", ".join(resolved.rejection_reasons))
+        else:
+            self._status.set_text("")
 
         for artist in self._path_artists:
             artist.remove()
         self._path_artists = []
-        colors = ("#111827", "#0f766e", "#7c3aed", "#b45309")
         for index, path in enumerate(self.paths):
             points = np.vstack((path.points, path.points[0]))
+            active = index == self.active_path_index
             artist = self.ax.plot(
-                points[:, 0], points[:, 1], lw=1.4, color=colors[index % len(colors)], label=path.name
+                points[:, 0],
+                points[:, 1],
+                lw=2.8 if active else 1.0,
+                ls="-" if active else "--",
+                alpha=1.0 if active else 0.28,
+                color=PATH_COLORS[index % len(PATH_COLORS)],
+                label=path.name if len(path.name) <= 24 else path.name[:21] + "...",
+                zorder=5 if active else 2,
             )[0]
             self._path_artists.append(artist)
 
         scene_visible = bool(self.paths)
-        self._box_artist.set_bounds(box.x_min, box.y_min, box.width_mm, box.height_mm)
+        self._box_artist.set_bounds(0.0, 0.0, box.width_mm, box.height_mm)
         self._clearance_artist.set_bounds(
-            box.x_min + box.wall_margin_mm,
-            box.y_min,
+            box.wall_margin_mm,
+            0.0,
             box.width_mm - 2.0 * box.wall_margin_mm,
             box.height_mm - box.wall_margin_mm,
         )
         margin = box.wall_margin_mm
-        self._margin_artists[0].set_bounds(box.x_min, box.y_min, margin, box.height_mm)
+        self._margin_artists[0].set_bounds(0.0, 0.0, margin, box.height_mm)
         self._margin_artists[1].set_bounds(
-            box.x_min + margin,
-            box.y_max - margin,
-            box.width_mm - 2.0 * margin,
-            margin,
+            margin, box.height_mm - margin, box.width_mm - 2.0 * margin, margin
         )
-        self._margin_artists[2].set_bounds(
-            box.x_max - margin, box.y_min, margin, box.height_mm
-        )
+        self._margin_artists[2].set_bounds(box.width_mm - margin, 0.0, margin, box.height_mm)
         for artist in (*self._margin_artists, self._box_artist, self._clearance_artist):
             artist.set_visible(scene_visible)
         self._motor_artist.set_visible(scene_visible)
         self._chassis_artist.set_visible(scene_visible)
-        self._motor_artist.set_data(
-            [mount.motor_a[0], mount.motor_b[0]], [mount.motor_a[1], mount.motor_b[1]]
-        )
-        self._chassis_artist.set_data(
-            [mount.motor_a[0], mount.motor_b[0]], [mount.motor_a[1], mount.motor_b[1]]
-        )
+        self._ground_artist.set_visible(scene_visible)
+        self._ground_artist.set_data([0.0, box.width_mm], [0.0, 0.0])
+        self._update_motor_artists()
         if not scene_visible:
             self._motor_artist.set_data([], [])
             self._chassis_artist.set_data([], [])
 
-        self._update_summary(resolved)
-        self.ax.set_xlim(box.x_min - 15.0, box.x_max + 15.0)
-        self.ax.set_ylim(box.y_min - 15.0, box.y_max + 15.0)
+        self._update_summary(resolved, feasibility_verdict)
+        self._sync_legend()
+        # Re-anchor only while the viewport is at its previous automatic view.
+        # Scroll, drag-pan, and navigation-toolbar changes are left untouched.
+        current_limits = (self.ax.get_xlim(), self.ax.get_ylim())
+        manually_positioned = not all(
+            np.allclose(current, anchored, rtol=0.0, atol=1e-9)
+            for current, anchored in zip(current_limits, self._anchored_limits)
+        )
+        if not manually_positioned:
+            self.ax.set_xlim(-15.0, box.width_mm + 15.0)
+            self.ax.set_ylim(-15.0, box.height_mm + 15.0)
+            self._anchored_limits = (self.ax.get_xlim(), self.ax.get_ylim())
         self.current_frame = min(self.current_frame, max(0, self.frame_count - 1))
         self._clear_main_linkage()
         self._update_label_visibility()
+        self._update_violation_markers()
         if self._linkage_visible:
             self.show_pose(self.current_frame)
         else:
             self._update_overlay_poses()
         self.draw_idle()
 
-    def _update_summary(self, report: MultiPathReport | None) -> None:
-        if self.params is None or report is None or not self._linkage_visible:
+    def _update_summary(
+        self,
+        report: MultiPathReport | None,
+        feasibility_verdict: bool | None = None,
+    ) -> None:
+        if self.params is None or report is None:
             self._summary.set_text("")
             return
+        feasible = report.strictly_feasible if feasibility_verdict is None else feasibility_verdict
         lines = [
+            "Robustness & Objective",
+            f"Feasibility = {'FEASIBLE' if feasible else 'INFEASIBLE'}",
             f"Moving length L = {self.params.total_length:.1f} mm",
             f"Worst margin = {report.worst_margin:.4f}",
         ]
@@ -222,9 +314,60 @@ class LegCanvas(FigureCanvasQTAgg):
             )
         self._summary.set_text("\n".join(lines))
 
+    def _sync_legend(self) -> None:
+        params = self.params
+        d = f"{params.d:.1f}" if params is not None else "—"
+        a = f"{params.a:.1f}" if params is not None else "—"
+        b = f"{params.b:.1f}" if params is not None else "—"
+        self._chassis_artist.set_label(f"Ground chassis d = {d} mm")
+        self._bar_artists[0].set_label(f"Left proximal a = {a} mm")
+        self._bar_artists[2].set_label(f"Left distal b = {b} mm")
+        self._bar_artists[1].set_label(f"Right proximal a = {a} mm")
+        self._bar_artists[3].set_label(f"Right distal b = {b} mm")
+        if self._visible_goals:
+            handles = [self._ground_artist, self._motor_artist]
+            for goal in GOAL_COLORS:
+                artists = self._overlay_artists.get(goal)
+                if goal in self._visible_goals and artists:
+                    artists[0].set_label(goal.replace("_", " ").title())
+                    handles.append(artists[0])
+        else:
+            handles = [self._ground_artist, self._motor_artist]
+            if self._linkage_visible:
+                handles[1:1] = [
+                    self._chassis_artist,
+                    self._bar_artists[0],
+                    self._bar_artists[2],
+                    self._bar_artists[1],
+                    self._bar_artists[3],
+                    self._foot_artist,
+                ]
+        handles.extend(self._path_artists)
+        self.ax.legend(
+            handles=handles,
+            loc="upper left",
+            bbox_to_anchor=(1.03, 1.0),
+            fontsize=10.5,
+            handlelength=2.4,
+            markerscale=1.25,
+            labelspacing=0.6,
+            framealpha=0.95,
+            borderaxespad=0.4,
+        )
+
     @property
     def frame_count(self) -> int:
         return sum(report.n_samples for report in self.reports)
+
+    def pose_sample(self, frame: int | None = None) -> tuple[PathEvalReport, int] | None:
+        if not self.reports or not self.frame_count:
+            return None
+        offset = self.current_frame if frame is None else int(np.clip(frame, 0, self.frame_count - 1))
+        for report in self.reports:
+            if offset < report.n_samples:
+                return report, offset
+            offset -= report.n_samples
+        return None
 
     def set_mode(self, mode: str) -> None:
         if mode not in ("view", "animation"):
@@ -237,34 +380,42 @@ class LegCanvas(FigureCanvasQTAgg):
         self.show_pose(frame)
 
     def show_pose(self, frame: int) -> None:
-        if not self._linkage_visible or self.params is None or not self.reports or self.frame_count == 0:
+        if self.frame_count == 0:
+            self._pose_assembled = False
             self._clear_main_linkage()
             self._update_overlay_poses()
             return
+        # The active path report owns the shared pose clock. Multi-goal mode
+        # deliberately has no main linkage, but its overlays must still tick.
         self.current_frame = int(np.clip(frame, 0, self.frame_count - 1))
-        pose = _pose_at_frame(self.reports, self.params, self.current_frame)
-        if pose is None:
-            self._clear_main_linkage()
+        if self._linkage_visible and self.params is not None and self.reports:
+            pose = _pose_at_frame(self.reports, self.params, self.current_frame)
+            if pose is None:
+                self._pose_assembled = False
+                self._clear_main_linkage()
+            else:
+                self._pose_assembled = True
+                left, right, foot, segments = pose
+                _set_segments(self._bar_artists, segments)
+                self._joint_artist.set_data([left[0], right[0]], [left[1], right[1]])
+                self._foot_artist.set_data([foot[0]], [foot[1]])
+                first = np.asarray(self.params.base_left)
+                second = np.asarray(self.params.base_right)
+                self._place_label("d", first, second, f"d = {self.params.d:.1f} mm", 10.0)
+                self._place_label("a_left", first, left, f"a = {self.params.a:.1f} mm", 9.0)
+                self._place_label("a_right", second, right, f"a = {self.params.a:.1f} mm", -9.0)
+                self._place_label("b_left", left, foot, f"b = {self.params.b:.1f} mm", -9.0)
+                self._place_label("b_right", right, foot, f"b = {self.params.b:.1f} mm", 9.0)
         else:
-            left, right, foot, segments = pose
-            _set_segments(self._bar_artists, segments)
-            self._joint_artist.set_data(
-                [left[0], right[0], foot[0]], [left[1], right[1], foot[1]]
-            )
-            first = np.asarray(self.params.base_left)
-            second = np.asarray(self.params.base_right)
-            self._place_label("d", first, second, f"d = {self.params.d:.1f} mm", 10.0)
-            self._place_label("a_left", first, left, f"a = {self.params.a:.1f} mm", 9.0)
-            self._place_label("a_right", second, right, f"a = {self.params.a:.1f} mm", -9.0)
-            self._place_label("b_left", left, foot, f"b = {self.params.b:.1f} mm", -9.0)
-            self._place_label("b_right", right, foot, f"b = {self.params.b:.1f} mm", 9.0)
+            self._pose_assembled = False
+            self._clear_main_linkage()
         self._update_label_visibility()
         self._update_overlay_poses()
         self.pose_changed.emit(self.current_frame)
         self.draw_idle()
 
     def _clear_main_linkage(self) -> None:
-        for artist in (*self._bar_artists, self._joint_artist):
+        for artist in (*self._bar_artists, self._joint_artist, self._foot_artist):
             artist.set_data([], [])
 
     def _place_label(self, name: str, start: np.ndarray, end: np.ndarray, text: str, offset: float) -> None:
@@ -277,7 +428,7 @@ class LegCanvas(FigureCanvasQTAgg):
         artist.set_text(text)
 
     def _update_label_visibility(self) -> None:
-        visible = self.mode == "view" and self._linkage_visible
+        visible = self.mode == "view" and self._linkage_visible and self._pose_assembled
         for artist in self._bar_labels.values():
             artist.set_visible(visible)
 
@@ -294,12 +445,11 @@ class LegCanvas(FigureCanvasQTAgg):
                 continue
             color = GOAL_COLORS[goal]
             self._overlay_artists[goal] = [
-                self.ax.plot(
-                    [], [], lw=1.8, color=color, ls="-" if index < 2 else "--", alpha=0.85
-                )[0]
+                self.ax.plot([], [], lw=1.8, color=color, ls="-" if index < 2 else "--", alpha=0.85)[0]
                 for index in range(4)
             ]
         self._update_overlay_poses()
+        self._sync_legend()
         self.draw_idle()
 
     def _update_overlay_poses(self) -> None:
@@ -314,42 +464,343 @@ class LegCanvas(FigureCanvasQTAgg):
             else:
                 _set_segments(artists, pose[3])
 
-    def set_drawing(self, enabled: bool) -> None:
-        self.draw_enabled = bool(enabled)
+    def _update_violation_markers(self) -> None:
+        if self.box is None:
+            self._violation_markers.set_data([], [])
+            return
+        points = _collect_violation_points(self.reports, self.box, self.mount)
+        if points.size:
+            self._violation_markers.set_data(points[:, 0], points[:, 1])
+        else:
+            self._violation_markers.set_data([], [])
+
+    # -- Canvas editor -----------------------------------------------------
+
+    def set_editor_mode(self, mode: str) -> None:
+        if mode not in EDITOR_MODES:
+            raise ValueError(f"unknown canvas editor mode: {mode}")
+        self.editor_mode = mode
+        self.draw_enabled = mode == "freehand"
+        self._stroke_active = False
+        self._move_active = False
+        self._drag_target = None
         self._stroke.clear()
+        self._clear_previews()
+        if mode != "motor_pair":
+            self.cancel_motor_pair()
+        if self.toolbar is not None and mode != "view":
+            for action in self.toolbar.actions():
+                if action.text() in ("Pan", "Zoom") and action.isChecked():
+                    action.setChecked(False)
+            self.toolbar.mode = ""
+        self.status_message.emit("Click two points to finish a waypoint loop." if mode == "waypoints" else "")
+        self.draw_idle()
+
+    def set_selected_path(self, index: int) -> None:
+        self.selected_path_index = int(np.clip(index, 0, max(0, len(self.paths) - 1)))
+
+    def set_active_path(self, index: int) -> None:
+        """Emphasize the walk/preview path without changing the edit target."""
+        self.active_path_index = int(np.clip(index, 0, max(0, len(self.paths) - 1)))
+        for path_index, artist in enumerate(self._path_artists):
+            active = path_index == self.active_path_index
+            artist.set_linewidth(2.8 if active else 1.0)
+            artist.set_linestyle("-" if active else "--")
+            artist.set_alpha(1.0 if active else 0.28)
+            artist.set_zorder(5 if active else 2)
+        self.draw_idle()
+
+    def set_drawing(self, enabled: bool) -> None:
+        # Backward-compatible entry point for the Prompt 5 draw button.
+        self.set_editor_mode("freehand" if enabled else "view")
+
+    def _event_point(self, event) -> np.ndarray | None:
+        if event.xdata is None or event.ydata is None:
+            return None
+        return np.array([float(event.xdata), float(event.ydata)], dtype=float)
+
+    def _event_display_point(self, event) -> np.ndarray | None:
+        """Return stable screen pixels for feedback-free drag navigation."""
+        x, y = getattr(event, "x", None), getattr(event, "y", None)
+        if x is not None and y is not None:
+            return np.array([float(x), float(y)], dtype=float)
+        point = self._event_point(event)
+        if point is None:
+            return None
+        return np.asarray(self.ax.transData.transform(point), dtype=float)
+
+    @staticmethod
+    def _left(event) -> bool:
+        try:
+            return int(event.button) == 1
+        except (TypeError, ValueError):
+            return str(event.button).lower() == "left"
 
     def _mouse_press(self, event) -> None:
-        if event.xdata is None or event.ydata is None or event.button != 1:
+        if event.xdata is None or event.ydata is None:
             return
+        if int(getattr(event, "button", 0)) in (2, 3):
+            self._begin_pan(event)
+            return
+        if not self._left(event):
+            return
+        point = self._event_point(event)
         if self.motor_placement is not None:
             self.motor_placement = None
+            self._pending_motor_point = (float(point[0]), float(point[1]))
             self.motors_changed.emit()
-            self._pending_motor_point = (float(event.xdata), float(event.ydata))
             return
-        if self.draw_enabled:
-            self._stroke = [(float(event.xdata), float(event.ydata))]
+        if self.editor_mode == "motor_pair":
+            self._place_motor_pair_point(point)
+            return
+        if self.editor_mode == "motors":
+            self._drag_target = self._pick_motor(event)
+            if self._drag_target is not None and self.mount is not None:
+                origin = self.mount.motor_a if self._drag_target == "A" else self.mount.motor_b
+                self._drag_offset = point - np.asarray(origin)
+                self._drag_motor(point)
+            return
+        if self.editor_mode == "freehand":
+            self._stroke_active = True
+            self._stroke = [(float(point[0]), float(point[1]))]
+            self._update_stroke_preview()
+            return
+        if self.editor_mode == "waypoints":
+            if bool(getattr(event, "dblclick", False)) and len(self._stroke) >= 3:
+                self._finish_waypoints()
+                return
+            self._stroke.append((float(point[0]), float(point[1])))
+            self._update_stroke_preview()
+            return
+        if self.editor_mode == "move" and self.paths:
+            self._move_active = True
+            self._move_origin = point
+            self._move_snapshot = np.array(self.paths[self.selected_path_index].points, copy=True)
+            return
+        self._begin_pan(event)
 
     def _mouse_move(self, event) -> None:
-        if not self.draw_enabled or not self._stroke or event.xdata is None or event.ydata is None:
+        if self._pan_origin is not None and self._pan_limits is not None:
+            display = self._event_display_point(event)
+            if display is None:
+                return
+            (x_min, x_max), (y_min, y_max) = self._pan_limits
+            delta = display - self._pan_origin
+            # Data coordinates change whenever the limits move. Using them as
+            # the drag origin creates feedback and the familiar elastic/sticky
+            # pan. Screen pixels remain fixed for the duration of the drag.
+            dx = delta[0] * (x_max - x_min) / max(float(self.ax.bbox.width), 1.0)
+            dy = delta[1] * (y_max - y_min) / max(float(self.ax.bbox.height), 1.0)
+            self.ax.set_xlim(x_min - dx, x_max - dx)
+            self.ax.set_ylim(y_min - dy, y_max - dy)
+            self.ax.set_autoscale_on(False)
+            self.draw_idle()
             return
-        point = (float(event.xdata), float(event.ydata))
-        if np.linalg.norm(np.asarray(point) - np.asarray(self._stroke[-1])) >= 1.5:
-            self._stroke.append(point)
+        point = self._event_point(event)
+        if point is None:
+            return
+        if self.editor_mode == "motor_pair" and self._pending_motor_a is not None:
+            first = self._pending_motor_a
+            self._motor_rubber_band.set_data([first[0], point[0]], [first[1], point[1]])
+            self.draw_idle()
+            return
+        if self._drag_target is not None:
+            self._drag_motor(point)
+            return
+        if self._move_active:
+            moved = self._move_snapshot + (point - self._move_origin)
+            self._preview_moved_path(moved)
+            return
+        if self._stroke_active:
+            candidate = (float(point[0]), float(point[1]))
+            if np.linalg.norm(point - np.asarray(self._stroke[-1])) >= 1.0:
+                self._stroke.append(candidate)
+                self._update_stroke_preview()
+            return
 
     def _mouse_release(self, event) -> None:
-        if self.draw_enabled and len(self._stroke) >= 3:
-            points = chaikin_smooth(np.asarray(self._stroke), self.smoothing_iterations)
-            self._drawn_points = points
+        if self._stroke_active:
+            self._stroke_active = False
+            if len(self._stroke) >= 3:
+                points = chaikin_smooth(np.asarray(self._stroke), self.smoothing_iterations)
+                self._drawn_points = snap_path_to_ground(TaskPath(points, "Drawn Path")).points
+                self.paths_changed.emit()
             self._stroke.clear()
-            self.paths_changed.emit()
+            self._clear_previews()
+            self.draw_idle()
+        if self._move_active:
+            self._move_active = False
+            moved = snap_path_to_ground(
+                TaskPath(self._move_snapshot, self.paths[self.selected_path_index].name)
+            ).points
+            # The last preview is authoritative: preserve its horizontal drag,
+            # then only translate vertically onto y=0.
+            if self.paths:
+                current = self.paths[self.selected_path_index].points
+                moved = snap_path_to_ground(TaskPath(current, self.paths[self.selected_path_index].name)).points
+            self._preview_moved_path(moved)
+            self.path_move_finished.emit(self.selected_path_index, np.array(moved, copy=True))
+            self._move_snapshot = np.zeros((0, 2))
+        if self._drag_target is not None:
+            self._drag_target = None
+            self.motors_changed.emit()
+        self._pan_origin = None
+        self._pan_limits = None
+
+    def _mouse_scroll(self, event) -> None:
+        if event.xdata is None or event.ydata is None:
+            return
+        step = float(getattr(event, "step", 0.0) or 0.0)
+        if step == 0.0:
+            return
+        factor = 0.85 if step > 0 else 1.0 / 0.85
+        x, y = float(event.xdata), float(event.ydata)
+        x_min, x_max = self.ax.get_xlim()
+        y_min, y_max = self.ax.get_ylim()
+        self.ax.set_xlim(x + factor * (x_min - x), x + factor * (x_max - x))
+        self.ax.set_ylim(y + factor * (y_min - y), y + factor * (y_max - y))
+        self.ax.set_autoscale_on(False)
+        self.draw_idle()
+
+    def _begin_pan(self, event) -> None:
+        self._pan_origin = self._event_display_point(event)
+        self._pan_limits = (self.ax.get_xlim(), self.ax.get_ylim())
+        self.ax.set_autoscale_on(False)
+
+    def _update_stroke_preview(self) -> None:
+        if not self._stroke:
+            self._preview_line.set_data([], [])
+            self._preview_points.set_data([], [])
+            self.draw_idle()
+            return
+        points = np.asarray(self._stroke)
+        if self.editor_mode == "waypoints" and len(points) >= 3:
+            points = np.vstack((points, points[0]))
+        self._preview_line.set_data(points[:, 0], points[:, 1])
+        raw = np.asarray(self._stroke)
+        self._preview_points.set_data(raw[:, 0], raw[:, 1])
+        self.draw_idle()
+
+    def _finish_waypoints(self) -> None:
+        points = chaikin_smooth(np.asarray(self._stroke), self.smoothing_iterations)
+        self._drawn_points = snap_path_to_ground(TaskPath(points, "Drawn Path")).points
+        self._stroke.clear()
+        self._clear_previews()
+        self.paths_changed.emit()
+        self.draw_idle()
+
+    def _preview_moved_path(self, points: np.ndarray) -> None:
+        index = self.selected_path_index
+        path = self.paths[index]
+        moved = TaskPath(points, path.name)
+        mutable = list(self.paths)
+        mutable[index] = moved
+        self.paths = tuple(mutable)
+        closed = np.vstack((points, points[0]))
+        self._path_artists[index].set_data(closed[:, 0], closed[:, 1])
+        self.path_preview_changed.emit(index, np.array(points, copy=True))
+        self.draw_idle()
+
+    def _pick_motor(self, event) -> str | None:
+        if self.mount is None:
+            return None
+        candidates = {"A": np.asarray(self.mount.motor_a), "B": np.asarray(self.mount.motor_b)}
+        if getattr(event, "x", None) is not None and getattr(event, "y", None) is not None:
+            distances = {
+                name: float(np.hypot(*(np.asarray(self.ax.transData.transform(point)) - np.array([event.x, event.y]))))
+                for name, point in candidates.items()
+            }
+            name = min(distances, key=distances.get)
+            return name if distances[name] <= 14.0 else None
+        point = self._event_point(event)
+        distances = {name: float(np.linalg.norm(point - origin)) for name, origin in candidates.items()}
+        name = min(distances, key=distances.get)
+        return name if distances[name] <= 12.0 else None
+
+    def _drag_motor(self, point: np.ndarray) -> None:
+        if self.mount is None or self._drag_target is None:
+            return
+        moved = point - self._drag_offset
+        first, second = self.mount.motor_a, self.mount.motor_b
+        if self._drag_target == "A":
+            first = (float(moved[0]), float(moved[1]))
+        else:
+            second = (float(moved[0]), float(moved[1]))
+        self.mount = MotorMount(first, second)
+        self._update_motor_artists()
+        self._update_violation_markers()
+        if self.box is not None:
+            x_low, x_high, y_low, y_high = self.box.clearance_bounds
+            if not (x_low <= moved[0] <= x_high and y_low <= moved[1] <= y_high):
+                self._status.set_text(f"box_wall: Motor {self._drag_target} is outside the fixed clearance region")
+        self.motor_dragged.emit(self._drag_target, moved)
+        self.draw_idle()
+
+    def _update_motor_artists(self) -> None:
+        if self.mount is None:
+            return
+        self._motor_artist.set_data(
+            [self.mount.motor_a[0], self.mount.motor_b[0]], [self.mount.motor_a[1], self.mount.motor_b[1]]
+        )
+        self._chassis_artist.set_data(
+            [self.mount.motor_a[0], self.mount.motor_b[0]], [self.mount.motor_a[1], self.mount.motor_b[1]]
+        )
+
+    def _place_motor_pair_point(self, point: np.ndarray) -> None:
+        if self._pending_motor_a is None:
+            self._pending_motor_a = np.array(point, copy=True)
+            self._pending_motor_marker.set_data([point[0]], [point[1]])
+            self.status_message.emit("Motor A placed — click to place Motor B")
+            self.draw_idle()
+            return
+        first = self._pending_motor_a.copy()
+        if np.linalg.norm(point - first) < 10.0:
+            self.status_message.emit("Motors A and B must be at least 10 mm apart")
+            self.draw_idle()
+            return
+        self.cancel_motor_pair()
+        self.motor_pair_placed.emit(first, np.array(point, copy=True))
+
+    def cancel_motor_pair(self) -> bool:
+        pending = self._pending_motor_a is not None
+        self._pending_motor_a = None
+        self._pending_motor_marker.set_data([], [])
+        self._motor_rubber_band.set_data([], [])
+        return pending
+
+    def undo_point(self) -> None:
+        if self._stroke:
+            self._stroke.pop()
+            self._update_stroke_preview()
+
+    def clear_path(self) -> None:
+        if self._stroke:
+            self._stroke.clear()
+            self._clear_previews()
+            self.draw_idle()
+        elif self.paths:
+            self.clear_path_requested.emit(self.selected_path_index)
+
+    def _clear_previews(self) -> None:
+        self._preview_line.set_data([], [])
+        self._preview_points.set_data([], [])
+
+    def _key_press(self, event) -> None:
+        if str(getattr(event, "key", "")).lower() in ("escape", "esc"):
+            self._stroke.clear()
+            self._stroke_active = False
+            self._move_active = False
+            self._clear_previews()
+            self.cancel_motor_pair()
+            self.draw_idle()
 
     def consume_drawn_points(self) -> np.ndarray | None:
-        points = getattr(self, "_drawn_points", None)
+        points = self._drawn_points
         self._drawn_points = None
         return points
 
     def consume_motor_point(self) -> tuple[float, float] | None:
-        point = getattr(self, "_pending_motor_point", None)
+        point = self._pending_motor_point
         self._pending_motor_point = None
         return point
 
@@ -368,11 +819,13 @@ def _pose_at_frame(
             break
         offset -= candidate.n_samples
     index = min(offset, selected.n_samples - 1)
-    if not selected.valid[index]:
-        return None
     left = selected.knee_left[index]
     right = selected.knee_right[index]
     foot = selected.p_target[index]
+    # Margin, knee-height, wall, continuity, and even FK diagnostic failures
+    # still have a useful closed-form pose. Only non-assembling IK is skipped.
+    if not np.all(np.isfinite(np.concatenate((left, right, foot)))):
+        return None
     first = np.asarray(params.base_left)
     second = np.asarray(params.base_right)
     segments = ((first, left), (second, right), (left, foot), (right, foot))
@@ -386,3 +839,46 @@ def _set_segments(artists: Sequence, segments: Sequence) -> None:
     if not segments:
         for artist in artists:
             artist.set_data([], [])
+
+
+def _collect_violation_points(
+    reports: Sequence[PathEvalReport], box: BoundingBox, mount: MotorMount | None
+) -> np.ndarray:
+    """Locate invalid targets and offending joints for non-blocking red crosses."""
+    offending: list[np.ndarray] = []
+    x_low, x_high, y_low, y_high = box.clearance_bounds
+    if mount is not None:
+        for point in (np.asarray(mount.motor_a), np.asarray(mount.motor_b)):
+            if not (x_low <= point[0] <= x_high and y_low <= point[1] <= y_high):
+                offending.append(point.reshape(1, 2))
+    for report in reports:
+        targets = np.asarray(report.p_target)
+        if not len(targets):
+            continue
+        invalid = ~np.asarray(report.valid, dtype=bool)
+        if np.any(invalid):
+            offending.append(targets[invalid])
+        left = np.asarray(report.knee_left)
+        right = np.asarray(report.knee_right)
+        for knees in (left, right):
+            finite = np.all(np.isfinite(knees), axis=1)
+            low = finite & (knees[:, 1] <= targets[:, 1] + 1e-6)
+            if np.any(low):
+                offending.append(knees[low])
+        for values, threshold in ((report.mu1, 0.05), (report.mu2, 0.05)):
+            bad = np.isfinite(values) & (values < threshold)
+            if np.any(bad):
+                offending.append(targets[bad])
+        for array in (targets, left, right):
+            finite = np.all(np.isfinite(array), axis=1)
+            outside = finite & (
+                (array[:, 0] < x_low)
+                | (array[:, 0] > x_high)
+                | (array[:, 1] < y_low)
+                | (array[:, 1] > y_high)
+            )
+            if np.any(outside):
+                offending.append(array[outside])
+    if not offending:
+        return np.zeros((0, 2))
+    return np.vstack(offending)

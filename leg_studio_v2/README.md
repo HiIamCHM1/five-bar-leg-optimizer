@@ -12,19 +12,21 @@ python -m leg_studio_v2
 
 Required packages are listed in `requirements.txt`. The UI has three cumulative input levels:
 
-1. **Basic:** manage one or more closed paths, set the ground-aligned box, and place Motors A and B.
+1. **Basic:** manage closed paths, check 1–3 of them for simultaneous optimization, set the fixed-origin box, and place Motors A and B.
 2. **Hardware:** set and independently lock `a` and `b`, then select a catalog motor or enter a custom motor. The motor card shows kV and physical dimensions.
 3. **Manufacturability and load:** choose a single load or range, auto-size or set link thickness, and select a material.
 
-**Run 3-Goal Optimize** evaluates `minimize_size`, `balanced`, and `maximize_robustness`. Each result keeps separate coarse and 5x dense feasibility verdicts. Static View displays dimension callouts. Animation View runs at 20 FPS without per-bar labels.
+**Run 3-Goal Optimize** evaluates `minimize_size`, `balanced`, and `maximize_robustness` against every checked path. Each result keeps separate coarse and 5x dense feasibility verdicts. Static View displays dimension callouts. Animation View provides Play/Pause, 0.25x–2.0x speed control, a pose scrubber, and 20 FPS playback without per-bar labels.
 
-The workspace also contains singularity and violation plots, measurements, multi-speed torque-speed loops, structural capacity, the assembly BOM, and export actions.
+The **Canvas editor** supports live freehand strokes, click waypoints with a close-loop preview, whole-path dragging, two-click motor placement, and direct motor dragging. The right-side **Compare Optimized Goals** checkboxes exclusively control optimized linkage visibility and active detail. **Walk / Preview Path** evaluates any stored path—even one not used for optimization—without running the optimizer again. The bottom-left **Summary Output** shows dimensions, feasibility, margins, and hip angles for that preview. Separate full-height **Margins** and **Violations** tabs provide navigation toolbars and path/goal selectors. Invalid samples and joints receive red crosses without modal dialogs.
+
+The workspace also contains measurements, multi-speed torque-speed loops, structural capacity, the assembly BOM, and export actions.
 
 ## Paths and ground alignment
 
 Built-in presets are Flat Walk and Stair Up. Paths can be drawn on the canvas, smoothed with Chaikin iterations, and imported or exported as two-column `x_mm,y_mm` CSV files. Open paths are rejected.
 
-The box bottom has zero margin and snaps to the lowest y coordinate across all active paths. Only the box moves. Motor world coordinates remain fixed. The UI reports top-wall and horizontal-clearance warnings without blocking edits.
+The box is permanently fixed at `[0, W] × [0, H]`, with clearance `x ∈ [m, W-m]`, `y ∈ [0, H-m]`, and zero bottom margin. Moving motors or paths never re-centers it. Loading, importing, drawing, and dropping a dragged path vertically snaps only that path so its lowest point is `y=0`; horizontal drag displacement is preserved. Motor world coordinates remain fixed during every path edit. The UI reports `box_wall` warnings and red crosses without blocking edits.
 
 ## Edit the data libraries
 

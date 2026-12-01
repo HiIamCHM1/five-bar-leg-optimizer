@@ -54,9 +54,9 @@ def direct_results(window: LegStudioWindow):
     )
 
 
-def test_offscreen_launch_has_three_levels_and_four_workspace_tabs(window: LegStudioWindow) -> None:
+def test_offscreen_launch_has_three_levels_and_five_workspace_tabs(window: LegStudioWindow) -> None:
     assert window.levels.count() == 3
-    assert window.tabs.count() == 4
+    assert window.tabs.count() == 5
     assert window.paths == []
     assert window.design_canvas.frame_count == 0
     assert not window.show_default_design.isChecked()
@@ -122,8 +122,9 @@ def test_static_dimensions_and_clean_animation_mode(window: LegStudioWindow) -> 
     window.set_view_mode("view")
     assert not window.animation_timer.isActive()
     assert all(label.get_visible() for label in window.design_canvas.bar_labels.values())
-    window.goal_checkboxes["balanced"].setChecked(True)
-    assert "balanced" in window.design_canvas._overlay_artists
+    assert window.goal_checkboxes["balanced"].isChecked()
+    window.goal_checkboxes["minimize_size"].setChecked(True)
+    assert set(window.design_canvas._overlay_artists) == {"balanced", "minimize_size"}
 
 
 def test_ground_snap_in_ui_keeps_motors_fixed(window: LegStudioWindow) -> None:
@@ -133,8 +134,7 @@ def test_ground_snap_in_ui_keeps_motors_fixed(window: LegStudioWindow) -> None:
     window.paths[1] = TaskPath(window.paths[1].points + np.array([0.0, 30.0]), "Raised Stair")
     mount_before = window.current_project().mount
     project = window.current_project()
-    expected = min(np.min(path.points[:, 1]) for path in project.paths)
-    assert project.box.y_min == expected
+    assert project.box.y_min == 0.0
     assert project.box.bottom_margin_mm == 0.0
     assert project.mount == mount_before
     window.box_height.setValue(100.0)
@@ -149,7 +149,9 @@ def test_canvas_drawing_creates_another_closed_path(window: LegStudioWindow) -> 
     window._drawing_finished()
     assert len(window.paths) == 2
     assert window.paths[-1].closed
-    np.testing.assert_allclose(window.paths[-1].points, points)
+    expected = points.copy()
+    expected[:, 1] -= np.min(expected[:, 1])
+    np.testing.assert_allclose(window.paths[-1].points, expected)
 
 
 def test_export_triggers_write_real_files_and_project_reloads(window: LegStudioWindow, tmp_path: Path) -> None:

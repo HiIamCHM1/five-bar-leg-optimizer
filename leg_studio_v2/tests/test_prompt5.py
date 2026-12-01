@@ -20,7 +20,7 @@ from leg_studio_v2.ui.app import LegStudioWindow
 
 def reference() -> MechanismParams:
     mount = MotorMount()
-    return MechanismParams(mount.distance, 90.0, 90.0, mount.motor_a, mount.motor_b)
+    return MechanismParams(mount.distance, 70.0, 160.0, mount.motor_a, mount.motor_b)
 
 
 @pytest.fixture(scope="session")
@@ -45,7 +45,7 @@ def window(qapp):
     "box",
     [
         BoundingBox(),
-        BoundingBox(x_center_mm=90.0),
+        BoundingBox(width_mm=200.0),
         BoundingBox(height_mm=100.0),
     ],
     ids=["left-knee", "right-knee", "top-wall"],
@@ -77,7 +77,7 @@ def test_tolerance_corner_order_count_verdict_and_v1_worst_margin(monkeypatch) -
 
     def two_passing_corners(params, paths, config, goal="balanced", *, dense=False):
         calls.append((params.a, params.b, tuple(paths), config, dense))
-        feasible = params.a >= 90.0
+        feasible = params.a >= 70.0
         return SimpleNamespace(
             feasible=feasible,
             worst_margin=(params.a + params.b) / 1000.0 if feasible else 0.0,
@@ -91,10 +91,10 @@ def test_tolerance_corner_order_count_verdict_and_v1_worst_margin(monkeypatch) -
         reference(), [path], config, delta_mm=0.5, dense=True
     )
     assert [(call[0], call[1]) for call in calls] == [
-        (90.5, 90.5),
-        (90.5, 89.5),
-        (89.5, 90.5),
-        (89.5, 89.5),
+        (70.5, 160.5),
+        (70.5, 159.5),
+        (69.5, 160.5),
+        (69.5, 159.5),
     ]
     assert all(call[2] == (path,) for call in calls)
     assert all(call[3] is config and call[4] for call in calls)
@@ -123,7 +123,7 @@ def test_actual_tolerance_robust_and_infeasible_verdicts() -> None:
     assert infeasible.worst_corner_margin == 0.0
 
 
-def test_empty_startup_path_only_and_failed_default_hides_linkage(window: LegStudioWindow) -> None:
+def test_empty_startup_path_only_and_failed_default_still_renders_linkage(window: LegStudioWindow) -> None:
     canvas = window.design_canvas
     assert window.paths == []
     assert not window.show_default_design.isChecked()
@@ -147,9 +147,10 @@ def test_empty_startup_path_only_and_failed_default_hides_linkage(window: LegStu
     assert window.default_report is not None
     assert not window.default_report.feasible
     assert "box_wall" in window.default_report.rejection_reasons
-    assert not canvas.linkage_visible
-    assert all(len(artist.get_xdata()) == 0 for artist in canvas._bar_artists)
+    assert canvas.linkage_visible
+    assert all(len(artist.get_xdata()) == 2 for artist in canvas._bar_artists)
     assert "Default design cannot walk this path" in canvas._status.get_text()
+    assert "showing current candidate" in canvas._status.get_text()
 
 
 def test_v1_styles_badge_overlays_and_optimization_hides_default(window: LegStudioWindow) -> None:
@@ -184,8 +185,11 @@ def test_v1_styles_badge_overlays_and_optimization_hides_default(window: LegStud
     )
     window.present_results()
     assert not window.show_default_design.isChecked()
-    window.goal_checkboxes["balanced"].setChecked(True)
+    assert window.goal_checkboxes["balanced"].isChecked()
+    assert not canvas._overlay_artists  # One checked goal uses the full V1 main linkage.
+    window.goal_checkboxes["minimize_size"].setChecked(True)
     overlay = canvas._overlay_artists["balanced"]
+    assert set(canvas._overlay_artists) == {"balanced", "minimize_size"}
     assert len(overlay) == 4
     assert [artist.get_linestyle() for artist in overlay] == ["-", "-", "--", "--"]
     assert all(artist.get_color() == "#7c3aed" for artist in overlay)
@@ -197,4 +201,6 @@ def test_v1_styles_badge_overlays_and_optimization_hides_default(window: LegStud
     assert all(not label.get_visible() for label in canvas.bar_labels.values())
     assert canvas._summary.get_visible()
     window.set_view_mode("view")
+    assert all(not label.get_visible() for label in canvas.bar_labels.values())  # Multi-goal overlay only.
+    window.goal_checkboxes["minimize_size"].setChecked(False)
     assert all(label.get_visible() for label in canvas.bar_labels.values())

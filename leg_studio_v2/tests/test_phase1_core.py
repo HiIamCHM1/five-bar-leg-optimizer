@@ -19,14 +19,14 @@ from leg_studio_v2.core.io_project import (
     save_project,
 )
 from leg_studio_v2.core.optimizer import optimize_design, optimize_three_goals
-from leg_studio_v2.core.packaging import BoundingBox, MotorMount, ground_y, snap_box_to_ground
+from leg_studio_v2.core.packaging import BoundingBox, MotorMount, snap_box_to_ground
 from leg_studio_v2.core.paths import chaikin_smooth, export_path_csv, flat_walk, import_path_csv, stair_up
 from leg_studio_v2.core.types import EvalConfig, MechanismParams, TaskPath
 
 
 def reference() -> MechanismParams:
     mount = MotorMount()
-    return MechanismParams(mount.distance, 90.0, 90.0, mount.motor_a, mount.motor_b)
+    return MechanismParams(mount.distance, 70.0, 160.0, mount.motor_a, mount.motor_b)
 
 
 def custom_path() -> TaskPath:
@@ -63,7 +63,7 @@ def test_multi_path_engine_uses_one_symmetrical_linkage(path_count: int) -> None
     report = evaluate_paths(reference(), paths, EvalConfig())
     assert report.feasible
     assert len(report.reports) == path_count
-    assert report.params.a == 90.0 and report.params.b == 90.0
+    assert report.params.a == 70.0 and report.params.b == 160.0
     for path_report in report.reports:
         assert np.all(path_report.knee_left[:, 1] > path_report.p_target[:, 1])
         assert np.all(path_report.knee_right[:, 1] > path_report.p_target[:, 1])
@@ -73,7 +73,7 @@ def test_multi_path_engine_uses_one_symmetrical_linkage(path_count: int) -> None
 
 def test_knee_above_foot_is_a_hard_violation() -> None:
     mount = MotorMount()
-    params = MechanismParams(mount.distance, 110.0, 90.0, mount.motor_a, mount.motor_b)
+    params = MechanismParams(mount.distance, 150.0, 70.0, mount.motor_a, mount.motor_b)
     report = evaluate_design(params, flat_walk(), EvalConfig())
     assert not report.feasible
     assert "knee_above_foot" in report.rejection_reasons
@@ -88,14 +88,14 @@ def test_singularity_thresholds_are_enforced() -> None:
     assert EvalConfig().mu1_min == EvalConfig().mu2_min == 0.05
 
 
-def test_ground_snap_moves_only_box_across_all_paths() -> None:
+def test_ground_snap_keeps_box_at_zero_without_moving_motors() -> None:
     first = flat_walk()
     shifted = TaskPath(stair_up().points + np.array([0.0, 37.0]), "High Stair")
     mount = MotorMount((60.0, 230.0), (180.0, 230.0))
-    original = BoundingBox(height_mm=300.0, y_min_mm=0.0)
+    original = BoundingBox(height_mm=300.0, y_min_mm=45.0)
     result = snap_box_to_ground(original, [first, shifted, custom_path()], mount)
-    assert result.box.y_min == pytest.approx(ground_y([first, shifted, custom_path()]))
-    assert result.box.y_max == pytest.approx(result.box.y_min + original.height_mm)
+    assert result.box.y_min == 0.0
+    assert result.box.y_max == pytest.approx(original.height_mm)
     assert result.box.bottom_margin_mm == 0.0
     assert result.mount.motor_a == mount.motor_a
     assert result.mount.motor_b == mount.motor_b
@@ -117,7 +117,7 @@ def test_both_locked_skips_search_and_runs_dense_verification() -> None:
         [flat_walk(), stair_up()], EvalConfig(), reference(), lock_a=True, lock_b=True
     )
     assert result.n_evaluations == 1
-    assert result.params.a == result.params.b == 90.0
+    assert result.params.a == 70.0 and result.params.b == 160.0
     assert result.found_feasible and result.verified_feasible and result.success
     assert all(
         dense.n_samples >= 4 * coarse.n_samples
@@ -141,9 +141,9 @@ def test_independent_link_locks(lock_a: bool, lock_b: bool) -> None:
     )
     assert result.n_evaluations > 1
     if lock_a:
-        assert result.params.a == 90.0
+        assert result.params.a == 70.0
     if lock_b:
-        assert result.params.b == 90.0
+        assert result.params.b == 160.0
     assert all(
         dense.n_samples >= 4 * coarse.n_samples
         for coarse, dense in zip(result.report.reports, result.verified_report.reports)
@@ -156,7 +156,7 @@ def test_three_goals_keep_dual_verdict_contract() -> None:
     )
     assert set(results) == {"minimize_size", "balanced", "maximize_robustness"}
     assert all(result.found_feasible and result.verified_feasible for result in results.values())
-    assert results["minimize_size"].objective == pytest.approx(360.0)
+    assert results["minimize_size"].objective == pytest.approx(460.0)
     assert results["maximize_robustness"].objective != results["minimize_size"].objective
 
 

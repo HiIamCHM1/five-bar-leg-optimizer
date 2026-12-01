@@ -36,7 +36,7 @@ from leg_studio_v2.engineering.structural import analyze_structure, quasi_static
 
 def reference() -> MechanismParams:
     mount = MotorMount()
-    return MechanismParams(mount.distance, 90.0, 90.0, mount.motor_a, mount.motor_b)
+    return MechanismParams(mount.distance, 70.0, 160.0, mount.motor_a, mount.motor_b)
 
 
 def pla() -> dict[str, float]:
@@ -63,7 +63,7 @@ def test_quasi_static_jacobian_forces_and_pla_auto_thickness() -> None:
     sample = quasi_static_path(params, path_report, 80.0)
     assert sample.torque_nm.shape == sample.axial_n.shape == (path_report.n_samples, 2)
     assert np.all(np.isfinite(sample.torque_nm))
-    assert np.max(np.abs(sample.axial_n)) > 80.0
+    assert np.max(np.abs(sample.axial_n)) > 40.0
 
     report = analyze_structure(
         params,

@@ -12,8 +12,8 @@ from .types import TaskPath
 
 @dataclass(frozen=True, slots=True)
 class MotorMount:
-    motor_a: tuple[float, float] = (60.0, 180.0)
-    motor_b: tuple[float, float] = (180.0, 180.0)
+    motor_a: tuple[float, float] = (80.0, 180.0)
+    motor_b: tuple[float, float] = (200.0, 180.0)
 
     def __post_init__(self) -> None:
         for name in ("motor_a", "motor_b"):
@@ -46,6 +46,11 @@ class BoundingBox:
             if not np.isfinite(value):
                 raise ValueError(f"{name} must be finite")
             object.__setattr__(self, name, value)
+        # Both ground and the left wall are fixed world-space datums.  Keep the
+        # legacy serialized fields, but never let motor coordinates re-center
+        # or translate the packaging boundary.
+        object.__setattr__(self, "x_center_mm", self.width_mm / 2.0)
+        object.__setattr__(self, "y_min_mm", 0.0)
         if self.wall_margin_mm < 0.0 or 2.0 * self.wall_margin_mm >= self.width_mm:
             raise ValueError("wall margin must be non-negative and less than half the width")
         if self.wall_margin_mm >= self.height_mm:
@@ -91,14 +96,22 @@ class PackagingMetrics:
     min_clearance_mm: float
 
 
-def measure_packaging(points: np.ndarray, box: BoundingBox) -> PackagingMetrics:
-    """Measure left/top/right and zero-bottom-margin violations in millimetres.
+def measure_packaging(
+    points: np.ndarray,
+    box: BoundingBox,
+    *,
+    safety_epsilon_mm: float = 0.0,
+) -> PackagingMetrics:
+    """Measure hard three-side wall violations in millimetres.
 
-    The rectangular clearance region is convex, so containing every joint also
-    contains the straight link segments between those joints. Non-finite joint
-    coordinates are left to the kinematic reach/mode diagnostics.
+    ``safety_epsilon_mm`` is used only by optimization scoring to keep a
+    candidate slightly inside the displayed red dashed boundary. All public
+    reports default to the exact box clearance bounds.
     """
-    values = np.asarray(points, dtype=float)
+    values = np.asarray(points, dtype=np.float64)
+    epsilon = float(safety_epsilon_mm)
+    if not np.isfinite(epsilon) or epsilon < 0.0:
+        raise ValueError("safety_epsilon_mm must be finite and non-negative")
     if values.shape[-1] != 2:
         raise ValueError("joint points must have a final coordinate dimension of 2")
     finite = np.all(np.isfinite(values), axis=-1)
@@ -106,6 +119,11 @@ def measure_packaging(points: np.ndarray, box: BoundingBox) -> PackagingMetrics:
         return PackagingMetrics(0, 0.0, 0.0, float("nan"))
     selected = values[finite]
     x_low, x_high, y_low, y_high = box.clearance_bounds
+    x_low += epsilon
+    x_high -= epsilon
+    # Ground contact at y = 0 is intentional; the numerical inset applies to
+    # the pink left/right/top bands, not to the zero bottom margin.
+    y_high -= epsilon
     overshoot = np.maximum.reduce(
         (
             x_low - selected[:, 0],
@@ -149,7 +167,15 @@ class GroundSnapResult:
         return bool(self.warnings)
 
 
+def snap_path_to_ground(path: TaskPath) -> TaskPath:
+    """Return a same-name path translated vertically so its lowest y is zero."""
+    points = np.array(path.points, dtype=float, copy=True)
+    points[:, 1] -= float(np.min(points[:, 1]))
+    return TaskPath(points, path.name, path.closed)
+
+
 def ground_y(paths: Iterable[TaskPath]) -> float:
+    """Return the legacy path minimum; new ground alignment always uses zero."""
     active = tuple(paths)
     if not active:
         raise ValueError("at least one active path is required")
@@ -157,10 +183,9 @@ def ground_y(paths: Iterable[TaskPath]) -> float:
 
 
 def snap_box_to_ground(box: BoundingBox, paths: Iterable[TaskPath], mount: MotorMount) -> GroundSnapResult:
-    """Move only the box bottom to the lowest target point across all paths."""
-    active = tuple(paths)
-    snapped = replace(box, y_min_mm=ground_y(active))
-    x_low, x_high, _y_low, y_high = snapped.clearance_bounds
+    """Keep the box on fixed ground and leave both motor coordinates untouched."""
+    snapped = replace(box, x_center_mm=box.width_mm / 2.0, y_min_mm=0.0)
+    x_low, x_high, y_low, y_high = snapped.clearance_bounds
     warnings: list[BoxWarning] = []
     for label, point in (("A", mount.motor_a), ("B", mount.motor_b)):
         if point[1] > y_high:
@@ -168,7 +193,15 @@ def snap_box_to_ground(box: BoundingBox, paths: Iterable[TaskPath], mount: Motor
                 BoxWarning(
                     "motor_above_top_clearance",
                     label,
-                    f"Motor {label} is above the top-wall clearance. Increase box height or lower the motor.",
+                    f"box_wall: Motor {label} is above the top-wall clearance. Increase box height or lower the motor.",
+                )
+            )
+        if point[1] < y_low:
+            warnings.append(
+                BoxWarning(
+                    "motor_below_ground_clearance",
+                    label,
+                    f"box_wall: Motor {label} is below ground. Raise it to y >= 0 mm.",
                 )
             )
         if not x_low <= point[0] <= x_high:
@@ -176,7 +209,7 @@ def snap_box_to_ground(box: BoundingBox, paths: Iterable[TaskPath], mount: Motor
                 BoxWarning(
                     "motor_outside_horizontal_clearance",
                     label,
-                    f"Motor {label} is outside the left/right wall clearance. Adjust its x coordinate or box width.",
+                    f"box_wall: Motor {label} is outside the left/right wall clearance. Adjust its x coordinate or box width.",
                 )
             )
     return GroundSnapResult(snapped, mount, tuple(warnings))

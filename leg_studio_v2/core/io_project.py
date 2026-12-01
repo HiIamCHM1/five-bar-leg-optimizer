@@ -79,8 +79,8 @@ class ProjectState:
     paths: tuple[TaskPath, ...]
     box: BoundingBox = field(default_factory=BoundingBox)
     mount: MotorMount = field(default_factory=MotorMount)
-    a_mm: float = 90.0
-    b_mm: float = 90.0
+    a_mm: float = 70.0
+    b_mm: float = 160.0
     lock_a: bool = False
     lock_b: bool = False
     motor: MotorSelection = field(default_factory=MotorSelection)
@@ -161,6 +161,11 @@ def project_to_dict(project: ProjectState) -> dict[str, Any]:
             "mu2_min": project.eval_config.mu2_min,
             "max_step_deg": project.eval_config.max_step_deg,
             "verify_density_factor": project.eval_config.verify_density_factor,
+            "joint_limits_rad": (
+                list(project.eval_config.joint_limits_rad)
+                if project.eval_config.joint_limits_rad is not None
+                else None
+            ),
             "fabrication_tolerance_mm": project.eval_config.fabrication_tolerance_mm,
             "packaging_box": asdict(project.eval_config.packaging_box),
         },
@@ -186,8 +191,8 @@ def project_from_dict(payload: dict[str, Any]) -> ProjectState:
                 data[key] = tuple(value)
     links = payload["links"]
     config_data = dict(payload.get("eval_config", {}))
-    for key in ("a_bounds", "b_bounds"):
-        if key in config_data:
+    for key in ("a_bounds", "b_bounds", "joint_limits_rad"):
+        if key in config_data and config_data[key] is not None:
             config_data[key] = tuple(config_data[key])
     if "packaging_box" in config_data:
         config_data["packaging_box"] = BoundingBox(**config_data["packaging_box"])

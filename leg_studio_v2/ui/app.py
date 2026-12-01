@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+import time
 
-from PySide6.QtCore import QTimer, Qt
+import numpy as np
+from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,8 +20,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -29,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from leg_studio_v2.core.evaluator import check_fabrication_tolerance, evaluate_paths
+from leg_studio_v2.core.evaluator import check_fabrication_tolerance, evaluate_paths, verify_paths
 from leg_studio_v2.core.io_project import (
     LoadSpec,
     ManufacturingSpec,
@@ -39,27 +42,72 @@ from leg_studio_v2.core.io_project import (
     result_to_dict,
     save_project,
 )
-from leg_studio_v2.core.optimizer import optimize_three_goals
+from leg_studio_v2.core.optimizer import GOAL_LABELS, optimize_three_goals
 from leg_studio_v2.core.packaging import BoundingBox, MotorMount, snap_box_to_ground
-from leg_studio_v2.core.paths import export_path_csv, get_preset, import_path_csv
-from leg_studio_v2.core.types import EvalConfig, TaskPath
+from leg_studio_v2.core.paths import export_path_csv, get_preset, import_path_csv, snap_path_to_ground
+from leg_studio_v2.core.types import GOALS, EvalConfig, MultiPathReport, TaskPath
 from leg_studio_v2.engineering.libraries import load_hardware_library, load_material_library, load_motor_catalog
 from leg_studio_v2.engineering.motor_control import export_motor_control, generate_multi_speed
 from leg_studio_v2.engineering.stl_export import export_link_stls
 from leg_studio_v2.engineering.structural import analyze_structure
 
 from .canvas import LegCanvas
-from .panels import DiagnosticsPanel, ExportPanel, MeasurementsPanel
+from .panels import ExportPanel, MarginsPanel, MeasurementsPanel, ViolationsPanel
+
+
+class OptimizeWorker(QObject):
+    """Own no widgets; run the captured three-goal search off the GUI thread."""
+
+    progress = Signal(str)
+    finished = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, paths, config, initial, **kwargs) -> None:
+        super().__init__()
+        self.paths = tuple(paths)
+        self.config = config
+        self.initial = initial
+        self.kwargs = dict(kwargs)
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            results = optimize_three_goals(
+                self.paths,
+                self.config,
+                self.initial,
+                progress_callback=self.progress.emit,
+                **self.kwargs,
+            )
+        except Exception as error:  # The GUI must survive worker failures.
+            self.failed.emit(f"{type(error).__name__}: {error}")
+        else:
+            self.finished.emit(results)
 
 
 class LegStudioWindow(QMainWindow):
-    """Main window with cumulative inputs and four analysis tabs."""
+    """Main window with cumulative inputs and five analysis workspaces."""
 
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Five-Bar Leg Studio V2.0")
         self.resize(1440, 900)
+        self._optimization_thread: QThread | None = None
+        self._optimization_worker: OptimizeWorker | None = None
+        self._optimization_checked_paths: tuple[TaskPath, ...] = ()
+        self._optimization_checked_indices: tuple[int, ...] = ()
+        self._optimization_started = 0.0
         self.paths: list[TaskPath] = []
+        self._listed_paths: list[TaskPath] = []
+        self._optimization_path_indices: set[int] = set()
+        self.optimized_path_indices: set[int] = set()
+        self.walk_path_index = 0
+        self._walk_report_cache: dict[tuple[str, int], MultiPathReport] = {}
+        self.active_display_report = None
+        self.active_display_params = None
+        self._syncing_goals = False
+        self.animation_speed = 1.0
+        self._animation_phase = 0.0
         self.results = {}
         self.default_report = None
         self.default_tolerance = None
@@ -89,6 +137,12 @@ class LegStudioWindow(QMainWindow):
         self.design_canvas.paths_changed.connect(self._drawing_finished)
         self.design_canvas.motors_changed.connect(self._motor_canvas_finished)
         self.design_canvas.pose_changed.connect(self._pose_from_canvas)
+        self.design_canvas.path_preview_changed.connect(self._path_preview_changed)
+        self.design_canvas.path_move_finished.connect(self._path_move_finished)
+        self.design_canvas.clear_path_requested.connect(self._clear_canvas_path)
+        self.design_canvas.motor_dragged.connect(self._motor_dragged)
+        self.design_canvas.motor_pair_placed.connect(self._motor_pair_placed)
+        self.design_canvas.status_message.connect(self.statusBar().showMessage)
         self.refresh_design()
 
     def _build_sidebar(self) -> None:
@@ -99,22 +153,61 @@ class LegStudioWindow(QMainWindow):
         self._build_level1()
         self._build_level2()
         self._build_level3()
+        self._build_summary_output()
+        layout.addWidget(self.summary_output_group)
+        self.optimization_status_label = QLabel("Optimization status: Ready")
+        self.optimization_status_label.setWordWrap(True)
+        self.optimization_status_label.setStyleSheet(
+            "background-color: #eff6ff; color: #1e3a8a; border: 1px solid #93c5fd; "
+            "border-radius: 4px; padding: 7px; font-weight: 700;"
+        )
         self.run_button = QPushButton("Run 3-Goal Optimize")
         self.save_button = QPushButton("Save Project (.json)")
         self.load_button = QPushButton("Load Project (.json)")
         self.run_button.clicked.connect(self.run_optimization)
         self.save_button.clicked.connect(self.save_project_dialog)
         self.load_button.clicked.connect(self.load_project_dialog)
+        layout.addWidget(self.optimization_status_label)
         layout.addWidget(self.run_button)
         layout.addWidget(self.save_button)
         layout.addWidget(self.load_button)
+
+    def _build_summary_output(self) -> None:
+        self.summary_output_group = QGroupBox("Summary Output")
+        self.summary_output_group.setStyleSheet(
+            "QGroupBox { background-color: #f8fafc; border: 2px solid #0f172a; "
+            "border-radius: 6px; margin-top: 8px; padding-top: 8px; } "
+            "QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; "
+            "color: #0f172a; font-weight: bold; }"
+        )
+        layout = QVBoxLayout(self.summary_output_group)
+        self.summary_link_lengths_label = QLabel("Link lengths: —")
+        self.summary_feasibility_label = QLabel("Feasibility verdict: NOT ANALYZED")
+        self.summary_margins_label = QLabel("Singularity margins: mu1 = —, mu2 = —")
+        self.summary_angles_label = QLabel("Hip angles: q1 = —, q2 = —")
+        self.summary_links_label = self.summary_link_lengths_label
+        for label in (
+            self.summary_link_lengths_label,
+            self.summary_feasibility_label,
+            self.summary_margins_label,
+            self.summary_angles_label,
+        ):
+            label.setWordWrap(True)
+            label.setStyleSheet("font-weight: 600;")
+            layout.addWidget(label)
 
     def _build_level1(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
         self.path_list = QListWidget()
+        self.path_selection_hint = QLabel("Check 1–3 paths for simultaneous optimization.")
+        self.path_selection_hint.setWordWrap(True)
         self._refresh_path_list()
+        self.path_list.currentRowChanged.connect(self._selected_path_changed)
+        self.path_list.itemChanged.connect(self._path_check_changed)
+        layout.addWidget(QLabel("Target paths — optimization selection (max 3)"))
         layout.addWidget(self.path_list)
+        layout.addWidget(self.path_selection_hint)
         self.preset_combo = QComboBox()
         self.preset_combo.addItems(("Flat Walk", "Stair Up"))
         add_path = QPushButton("Add Preset Path")
@@ -124,16 +217,38 @@ class LegStudioWindow(QMainWindow):
         layout.addWidget(self.preset_combo)
         layout.addWidget(add_path)
         layout.addWidget(remove_path)
-        self.draw_button = QPushButton("Draw Closed Path")
-        self.draw_button.setCheckable(True)
-        self.draw_button.toggled.connect(self.design_draw_toggled)
+        self.canvas_group = QGroupBox("Canvas editor")
+        canvas_layout = QVBoxLayout(self.canvas_group)
+        self.canvas_mode_combo = QComboBox()
+        for label, mode in (
+            ("View / Pan-Zoom", "view"),
+            ("Draw: Freehand Drag", "freehand"),
+            ("Draw: Click Waypoints", "waypoints"),
+            ("Move Path (Drag Curve)", "move"),
+            ("Click 2 Points (Place A -> B)", "motor_pair"),
+            ("Move Motors (Drag A / B)", "motors"),
+        ):
+            self.canvas_mode_combo.addItem(label, mode)
+        self.canvas_mode_combo.currentIndexChanged.connect(self._canvas_editor_changed)
+        canvas_layout.addWidget(self.canvas_mode_combo)
+        undo_row = QHBoxLayout()
+        self.undo_point_button = QPushButton("Undo Point")
+        self.clear_path_button = QPushButton("Clear Path")
+        self.undo_point_button.clicked.connect(self._undo_canvas_point)
+        self.clear_path_button.clicked.connect(self._clear_canvas_path)
+        undo_row.addWidget(self.undo_point_button)
+        undo_row.addWidget(self.clear_path_button)
+        canvas_layout.addLayout(undo_row)
         self.smoothing_slider = QSlider(Qt.Horizontal)
         self.smoothing_slider.setRange(0, 6)
         self.smoothing_slider.setValue(2)
         self.smoothing_slider.valueChanged.connect(self._smoothing_changed)
-        layout.addWidget(self.draw_button)
-        layout.addWidget(QLabel("Chaikin smoothing"))
-        layout.addWidget(self.smoothing_slider)
+        canvas_layout.addWidget(QLabel("Chaikin smoothing"))
+        canvas_layout.addWidget(self.smoothing_slider)
+        self.path_info_label = QLabel("Freehand: release to close. Waypoints: double-click to finish.")
+        self.path_info_label.setWordWrap(True)
+        canvas_layout.addWidget(self.path_info_label)
+        layout.addWidget(self.canvas_group)
         import_button = QPushButton("Import Path CSV")
         export_button = QPushButton("Export Selected Path CSV")
         import_button.clicked.connect(self.import_path_dialog)
@@ -157,19 +272,17 @@ class LegStudioWindow(QMainWindow):
 
         motor_group = QGroupBox("Fixed motor coordinates")
         motor_form = QFormLayout(motor_group)
-        self.motor_a_x = _double(60.0, -1000.0, 1000.0)
+        self.motor_a_x = _double(80.0, -1000.0, 1000.0)
         self.motor_a_y = _double(180.0, -1000.0, 1000.0)
-        self.motor_b_x = _double(180.0, -1000.0, 1000.0)
+        self.motor_b_x = _double(200.0, -1000.0, 1000.0)
         self.motor_b_y = _double(180.0, -1000.0, 1000.0)
         motor_form.addRow("Motor A x", self.motor_a_x)
         motor_form.addRow("Motor A y", self.motor_a_y)
         motor_form.addRow("Motor B x", self.motor_b_x)
         motor_form.addRow("Motor B y", self.motor_b_y)
-        place_a = QPushButton("Click to Place Motor A")
-        place_b = QPushButton("Click to Place Motor B")
-        place_a.clicked.connect(lambda: self._place_motor("A"))
-        place_b.clicked.connect(lambda: self._place_motor("B"))
-        motor_form.addRow(place_a, place_b)
+        motor_hint = QLabel("Use Canvas editor to place A → B or drag either motor.")
+        motor_hint.setWordWrap(True)
+        motor_form.addRow(motor_hint)
         layout.addWidget(motor_group)
         layout.addStretch(1)
         self.levels.addItem(page, "Level 1: Basic (required)")
@@ -182,13 +295,13 @@ class LegStudioWindow(QMainWindow):
             self.motor_b_x,
             self.motor_b_y,
         ):
-            widget.valueChanged.connect(self.refresh_design)
+            widget.valueChanged.connect(self._project_inputs_changed)
 
     def _build_level2(self) -> None:
         page = QWidget()
         form = QFormLayout(page)
-        self.a_spin = _double(90.0, 20.0, 300.0, " mm")
-        self.b_spin = _double(90.0, 20.0, 300.0, " mm")
+        self.a_spin = _double(70.0, 20.0, 300.0, " mm")
+        self.b_spin = _double(160.0, 20.0, 300.0, " mm")
         self.lock_a = QCheckBox("Lock a")
         self.lock_b = QCheckBox("Lock b")
         form.addRow("Link a", self.a_spin)
@@ -213,8 +326,8 @@ class LegStudioWindow(QMainWindow):
         form.addRow("Custom name", self.custom_motor_name)
         form.addRow("Custom kV", self.custom_motor_kv)
         form.addRow("Custom dimensions", self.custom_motor_size)
-        self.a_spin.valueChanged.connect(self.refresh_design)
-        self.b_spin.valueChanged.connect(self.refresh_design)
+        self.a_spin.valueChanged.connect(self._project_inputs_changed)
+        self.b_spin.valueChanged.connect(self._project_inputs_changed)
         self._motor_selected()
         self.levels.addItem(page, "Level 2: Hardware selection (defaults provided)")
 
@@ -242,7 +355,7 @@ class LegStudioWindow(QMainWindow):
         self.material_combo.setCurrentText("PLA")
         form.addRow("Material", self.material_combo)
         self.fabrication_tolerance = _double(0.5, 0.0, 20.0, " mm")
-        self.fabrication_tolerance.valueChanged.connect(self.refresh_design)
+        self.fabrication_tolerance.valueChanged.connect(self._project_inputs_changed)
         form.addRow("Fabrication tolerance ±", self.fabrication_tolerance)
         self.levels.addItem(page, "Level 3: Manufacturability and load")
 
@@ -257,32 +370,49 @@ class LegStudioWindow(QMainWindow):
         self.show_default_design = QCheckBox("Show Default Design")
         self.show_default_design.setChecked(False)
         self.show_default_design.toggled.connect(self.refresh_design)
-        self.goal_selector = QComboBox()
-        self.goal_selector.currentTextChanged.connect(self._goal_changed)
+        self.play_pause_button = QPushButton("Play")
+        self.play_pause_button.setCheckable(True)
+        self.play_pause_button.toggled.connect(self._playback_toggled)
+        self.speed_combo = QComboBox()
+        for label, speed in (("0.25x", 0.25), ("0.5x", 0.5), ("1.0x", 1.0), ("1.5x", 1.5), ("2.0x", 2.0)):
+            self.speed_combo.addItem(label, speed)
+        self.speed_combo.setCurrentText("1.0x")
+        self.speed_combo.currentIndexChanged.connect(self._speed_changed)
         self.pose_slider = QSlider(Qt.Horizontal)
         self.pose_slider.valueChanged.connect(self.design_pose_changed)
         controls.addWidget(self.mode_button)
         controls.addWidget(self.show_default_design)
-        controls.addWidget(QLabel("Goal"))
-        controls.addWidget(self.goal_selector)
+        controls.addWidget(self.play_pause_button)
+        controls.addWidget(QLabel("Speed"))
+        controls.addWidget(self.speed_combo)
         controls.addWidget(QLabel("Pose"))
         controls.addWidget(self.pose_slider, 1)
         design_layout.addLayout(controls)
-        overlays = QHBoxLayout()
-        overlays.addWidget(QLabel("3-goal path overlays"))
-        self.goal_checkboxes = {}
-        for goal in ("minimize_size", "balanced", "maximize_robustness"):
-            checkbox = QCheckBox(goal.replace("_", " "))
-            checkbox.toggled.connect(self._update_overlays)
-            self.goal_checkboxes[goal] = checkbox
-            overlays.addWidget(checkbox)
-        overlays.addStretch(1)
-        design_layout.addLayout(overlays)
         self.design_canvas = LegCanvas()
-        design_layout.addWidget(self.design_canvas)
+        self.design_toolbar = NavigationToolbar2QT(self.design_canvas, design_page)
+        self.design_canvas.set_toolbar(self.design_toolbar)
+        design_layout.addWidget(self.design_toolbar)
+        body = QHBoxLayout()
+        body.addWidget(self.design_canvas, 1)
+        right_panel = QWidget()
+        right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.addWidget(self._build_goal_comparison_panel())
+        self.walk_path_group = QGroupBox("Walk / Preview Path")
+        walk_layout = QVBoxLayout(self.walk_path_group)
+        self.walk_path_selector = QComboBox()
+        self.walk_path_selector.currentIndexChanged.connect(self._walk_path_changed)
+        walk_layout.addWidget(self.walk_path_selector)
+        right_layout.addWidget(self.walk_path_group)
+        right_layout.addStretch(1)
+        body.addWidget(right_panel, 0)
+        design_layout.addLayout(body, 1)
         self.tabs.addTab(design_page, "Design & Motion")
-        self.diagnostics_panel = DiagnosticsPanel()
-        self.tabs.addTab(self.diagnostics_panel, "Margins & Violations")
+        self.margins_panel = MarginsPanel()
+        self.violations_panel = ViolationsPanel()
+        self.diagnostics_panel = self.margins_panel  # Prompt 5 compatibility alias.
+        self.tabs.addTab(self.margins_panel, "Margins")
+        self.tabs.addTab(self.violations_panel, "Violations")
         self.measurements_panel = MeasurementsPanel()
         self.tabs.addTab(self.measurements_panel, "Measurements & Multi-Speed")
         self.export_panel = ExportPanel()
@@ -291,26 +421,156 @@ class LegStudioWindow(QMainWindow):
         self.export_panel.project_export_requested.connect(self.save_project_dialog)
         self.tabs.addTab(self.export_panel, "Load Capacity, Assembly BOM & Exports")
 
+    def _build_goal_comparison_panel(self) -> QGroupBox:
+        group = QGroupBox("Compare Optimized Goals")
+        group.setMinimumWidth(220)
+        group.setMaximumWidth(280)
+        layout = QVBoxLayout(group)
+        self.goal_checkboxes = {}
+        for goal, label in GOAL_LABELS.items():
+            checkbox = QCheckBox(f"{label}\n  not run yet")
+            checkbox.setEnabled(False)
+            checkbox.toggled.connect(self._goal_visibility_changed)
+            self.goal_checkboxes[goal] = checkbox
+            layout.addWidget(checkbox)
+        layout.addWidget(QLabel("Active detail"))
+        self.goal_selector = QComboBox()
+        self.goal_selector.currentTextChanged.connect(self._goal_changed)
+        layout.addWidget(self.goal_selector)
+        layout.addStretch(1)
+        self.goal_comparison_group = group
+        return group
+
     def _refresh_path_list(self) -> None:
+        """Rebuild checkable rows while preserving selection by path identity."""
+        row = max(0, self.path_list.currentRow())
+        checked: set[int] = set()
+        used_old: set[int] = set()
+        for new_index, path in enumerate(self.paths):
+            old_index = next(
+                (index for index, old in enumerate(self._listed_paths) if old is path and index not in used_old),
+                None,
+            )
+            if old_index is None:
+                if len(checked) < 3:
+                    checked.add(new_index)
+            else:
+                used_old.add(old_index)
+                if old_index in self._optimization_path_indices:
+                    checked.add(new_index)
+        self._optimization_path_indices = checked
+        self.path_list.blockSignals(True)
         self.path_list.clear()
-        self.path_list.addItems(path.name for path in self.paths)
+        for index, path in enumerate(self.paths):
+            item = QListWidgetItem(path.name)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            item.setCheckState(Qt.Checked if index in checked else Qt.Unchecked)
+            self.path_list.addItem(item)
+        if self.paths:
+            self.path_list.setCurrentRow(min(row, len(self.paths) - 1))
+        self.path_list.blockSignals(False)
+        self._listed_paths = list(self.paths)
+        if hasattr(self, "design_canvas"):
+            self.design_canvas.set_selected_path(self.path_list.currentRow())
+        if hasattr(self, "walk_path_selector"):
+            self._refresh_walk_path_selector()
+
+    def _path_check_changed(self, item: QListWidgetItem) -> None:
+        row = self.path_list.row(item)
+        if row < 0:
+            return
+        if item.checkState() == Qt.Checked and row not in self._optimization_path_indices:
+            if len(self._optimization_path_indices) >= 3:
+                self.path_list.blockSignals(True)
+                item.setCheckState(Qt.Unchecked)
+                self.path_list.blockSignals(False)
+                message = "Up to 3 paths can be selected for simultaneous optimization."
+                self.path_selection_hint.setText(message)
+                self.path_selection_hint.setStyleSheet("color: #b45309; font-weight: 600;")
+                self.statusBar().showMessage(message, 4000)
+                return
+            self._optimization_path_indices.add(row)
+        elif item.checkState() == Qt.Unchecked:
+            self._optimization_path_indices.discard(row)
+        self.path_selection_hint.setText("Check 1–3 paths for simultaneous optimization.")
+        self.path_selection_hint.setStyleSheet("")
+        self._invalidate_optimization_results()
+        self.refresh_design()
+
+    def checked_path_indices(self) -> tuple[int, ...]:
+        return tuple(sorted(self._optimization_path_indices))
+
+    def checked_paths(self) -> tuple[TaskPath, ...]:
+        return tuple(self.paths[index] for index in self.checked_path_indices() if index < len(self.paths))
+
+    def _refresh_walk_path_selector(self) -> None:
+        previous_path = (
+            self.paths[self.walk_path_index] if 0 <= self.walk_path_index < len(self.paths) else None
+        )
+        if previous_path is not None:
+            new_index = next((i for i, path in enumerate(self.paths) if path is previous_path), self.walk_path_index)
+        else:
+            new_index = self.walk_path_index
+        self.walk_path_index = int(np.clip(new_index, 0, max(0, len(self.paths) - 1)))
+        self.walk_path_selector.blockSignals(True)
+        self.walk_path_selector.clear()
+        for path in self.paths:
+            self.walk_path_selector.addItem(path.name)
+        if self.paths:
+            self.walk_path_selector.setCurrentIndex(self.walk_path_index)
+        self.walk_path_selector.blockSignals(False)
+        if hasattr(self, "design_canvas"):
+            self.design_canvas.set_active_path(self.walk_path_index)
+
+    def _walk_path_changed(self, index: int) -> None:
+        if not 0 <= index < len(self.paths):
+            return
+        self.walk_path_index = index
+        self.design_canvas.set_active_path(index)
+        self.design_canvas.current_frame = 0
+        self._animation_phase = 0.0
+        self.refresh_design()
+
+    def _selected_path_changed(self, row: int) -> None:
+        self.design_canvas.set_selected_path(row)
 
     def add_preset_path(self) -> None:
-        self.paths.append(get_preset(self.preset_combo.currentText()))
+        self._invalidate_optimization_results()
+        self.paths.append(snap_path_to_ground(get_preset(self.preset_combo.currentText())))
         self._refresh_path_list()
+        self.path_list.setCurrentRow(len(self.paths) - 1)
         self.refresh_design()
 
     def remove_selected_path(self) -> None:
-        if len(self.paths) <= 1:
-            return
         row = self.path_list.currentRow()
         if row >= 0:
+            self._invalidate_optimization_results()
             del self.paths[row]
             self._refresh_path_list()
             self.refresh_design()
 
+    def _canvas_editor_changed(self, *_args) -> None:
+        if hasattr(self, "design_canvas"):
+            self.placing_motor = None
+            self.design_canvas.set_editor_mode(self.canvas_mode_combo.currentData())
+
     def design_draw_toggled(self, enabled: bool) -> None:
-        self.design_canvas.set_drawing(enabled)
+        self.canvas_mode_combo.setCurrentIndex(1 if enabled else 0)
+
+    def _undo_canvas_point(self) -> None:
+        self.design_canvas.undo_point()
+
+    def _clear_canvas_path(self, index: int | None = None) -> None:
+        if index is None or isinstance(index, bool):
+            if self.design_canvas._stroke:
+                self.design_canvas.clear_path()
+                return
+            index = self.path_list.currentRow()
+        if 0 <= int(index) < len(self.paths):
+            self._invalidate_optimization_results()
+            del self.paths[int(index)]
+            self._refresh_path_list()
+            self.refresh_design()
 
     def _smoothing_changed(self, value: int) -> None:
         self.design_canvas.smoothing_iterations = value
@@ -318,24 +578,60 @@ class LegStudioWindow(QMainWindow):
     def _drawing_finished(self) -> None:
         points = self.design_canvas.consume_drawn_points()
         if points is not None:
-            self.paths.append(TaskPath(points, f"Custom Path {len(self.paths) + 1}"))
+            self._invalidate_optimization_results()
+            self.paths.append(snap_path_to_ground(TaskPath(points, f"Custom Path {len(self.paths) + 1}")))
+            self._refresh_path_list()
+            self.path_list.setCurrentRow(len(self.paths) - 1)
+            self.refresh_design()
+
+    def _path_preview_changed(self, index: int, points: np.ndarray) -> None:
+        if 0 <= index < len(self.paths):
+            self._invalidate_optimization_results()
+            self.paths[index] = TaskPath(points, self.paths[index].name)
+            self.statusBar().showMessage("Moving path — motors unchanged; ground snap on release", 1500)
+
+    def _path_move_finished(self, index: int, points: np.ndarray) -> None:
+        if 0 <= index < len(self.paths):
+            self.paths[index] = snap_path_to_ground(TaskPath(points, self.paths[index].name))
             self._refresh_path_list()
             self.refresh_design()
+            self.statusBar().showMessage("Path grounded at y = 0 mm; motors unchanged", 3000)
 
     def _place_motor(self, which: str) -> None:
         self.placing_motor = which
         self.design_canvas.motor_placement = which
-        self.draw_button.setChecked(False)
+        self.canvas_mode_combo.setCurrentIndex(0)
+
+    def _motor_dragged(self, which: str, point: np.ndarray) -> None:
+        self._invalidate_optimization_results()
+        widgets = (
+            (self.motor_a_x, self.motor_a_y) if which == "A" else (self.motor_b_x, self.motor_b_y)
+        )
+        for widget, value in zip(widgets, point):
+            widget.blockSignals(True)
+            widget.setValue(float(value))
+            widget.blockSignals(False)
+
+    def _motor_pair_placed(self, first: np.ndarray, second: np.ndarray) -> None:
+        self._invalidate_optimization_results()
+        widgets = (self.motor_a_x, self.motor_a_y, self.motor_b_x, self.motor_b_y)
+        for widget in widgets:
+            widget.blockSignals(True)
+        for widget, value in zip(widgets, (*first, *second)):
+            widget.setValue(float(value))
+        for widget in widgets:
+            widget.blockSignals(False)
+        self.refresh_design()
+        self.statusBar().showMessage("Motors A and B placed", 3000)
 
     def _motor_canvas_finished(self) -> None:
         point = self.design_canvas.consume_motor_point()
-        if point is None or self.placing_motor is None:
-            return
-        x_widget = self.motor_a_x if self.placing_motor == "A" else self.motor_b_x
-        y_widget = self.motor_a_y if self.placing_motor == "A" else self.motor_b_y
-        x_widget.setValue(point[0])
-        y_widget.setValue(point[1])
-        self.placing_motor = None
+        if point is not None and self.placing_motor is not None:
+            x_widget = self.motor_a_x if self.placing_motor == "A" else self.motor_b_x
+            y_widget = self.motor_a_y if self.placing_motor == "A" else self.motor_b_y
+            x_widget.setValue(point[0])
+            y_widget.setValue(point[1])
+            self.placing_motor = None
         self.refresh_design()
 
     def _motor_selected(self) -> None:
@@ -361,12 +657,39 @@ class LegStudioWindow(QMainWindow):
             return MotorSelection()
         return next(motor for motor in self.motors if motor.name == text)
 
+    def _project_inputs_changed(self, *_args) -> None:
+        self._invalidate_optimization_results()
+        self.refresh_design()
+
+    def _invalidate_optimization_results(self) -> None:
+        self._walk_report_cache.clear()
+        self.active_display_report = None
+        self.active_display_params = None
+        if not self.results and not self.loaded_optimization_results and self.structural_report is None:
+            return
+        self.results = {}
+        self.optimized_path_indices = set()
+        self.loaded_optimization_results = {}
+        self.structural_report = None
+        self.motor_profiles = []
+        if hasattr(self, "goal_selector"):
+            self.goal_selector.blockSignals(True)
+            self.goal_selector.clear()
+            self.goal_selector.blockSignals(False)
+            self._update_goal_panel_stats()
+            for checkbox in self.goal_checkboxes.values():
+                checkbox.blockSignals(True)
+                checkbox.setChecked(False)
+                checkbox.blockSignals(False)
+        if hasattr(self, "design_canvas"):
+            self.design_canvas.set_goal_overlays({}, set())
+
     def current_project(self) -> ProjectState:
         mount = MotorMount(
             (self.motor_a_x.value(), self.motor_a_y.value()),
             (self.motor_b_x.value(), self.motor_b_y.value()),
         )
-        box = BoundingBox(self.box_width.value(), self.box_height.value(), self.wall_margin_mm_value(), x_center_mm=(mount.motor_a[0] + mount.motor_b[0]) / 2.0)
+        box = BoundingBox(self.box_width.value(), self.box_height.value(), self.wall_margin_mm_value())
         snapped = snap_box_to_ground(box, self.paths, mount).box
         load = LoadSpec(
             "single" if self.load_mode.currentIndex() == 0 else "range",
@@ -384,12 +707,20 @@ class LegStudioWindow(QMainWindow):
             if self.results
             else dict(self.loaded_optimization_results)
         )
+        optimized = self.results.get(self.goal_selector.currentText())
+        use_exact_optimized = bool(
+            optimized is not None
+            and self._checked_goals()
+            and not self.show_default_design.isChecked()
+        )
+        a_value = optimized.params.a if use_exact_optimized else self.a_spin.value()
+        b_value = optimized.params.b if use_exact_optimized else self.b_spin.value()
         return ProjectState(
             tuple(self.paths),
             snapped,
             mount,
-            self.a_spin.value(),
-            self.b_spin.value(),
+            a_value,
+            b_value,
             self.lock_a.isChecked(),
             self.lock_b.isChecked(),
             self.selected_motor(),
@@ -410,58 +741,80 @@ class LegStudioWindow(QMainWindow):
         if not hasattr(self, "design_canvas"):
             return
         try:
+            self.active_display_report = None
+            self.active_display_params = None
+            self.default_report = None
+            self.default_tolerance = None
             if not self.paths:
                 mount = MotorMount(
                     (self.motor_a_x.value(), self.motor_a_y.value()),
                     (self.motor_b_x.value(), self.motor_b_y.value()),
                 )
-                box = BoundingBox(
-                    self.box_width.value(),
-                    self.box_height.value(),
-                    self.wall_margin_mm_value(),
-                    x_center_mm=(mount.motor_a[0] + mount.motor_b[0]) / 2.0,
-                )
-                self.default_report = None
-                self.default_tolerance = None
+                box = BoundingBox(self.box_width.value(), self.box_height.value(), self.wall_margin_mm_value())
+                snapped = snap_box_to_ground(box, (), mount)
+                wall_status = "; ".join(warning.message for warning in snapped.warnings)
+                ready = "Ready — draw or add a closed target path."
                 self.design_canvas.set_design(
-                    (), box, mount, None, None, status_message="Ready — draw or add a closed target path."
+                    (), snapped.box, mount, None, None,
+                    status_message="; ".join(part for part in (ready, wall_status) if part),
                 )
-                self.warning_banner.setText("Add at least one closed path to evaluate a design.")
+                self.design_canvas.set_goal_overlays({}, set())
+                self.warning_banner.setText(wall_status or "Add at least one closed path to evaluate a design.")
             else:
                 project = self.current_project()
                 snapped = snap_box_to_ground(project.box, project.paths, project.mount)
-                self.warning_banner.setText("\n".join(warning.message for warning in snapped.warnings))
-                result = self.results.get(self.goal_selector.currentText())
+                wall_status = "; ".join(warning.message for warning in snapped.warnings)
+                self.warning_banner.setText(wall_status)
                 params = None
                 report = None
                 tolerance = None
-                status = ""
+                status = wall_status
                 show_linkage = False
-                self.default_report = None
-                self.default_tolerance = None
-                if result is not None:
+                verdict_feasible: bool | None = None
+                checked_goals = self._checked_goals()
+                active_goal = self.goal_selector.currentText()
+                result = self.results.get(active_goal)
+                if checked_goals and result is not None and not self.show_default_design.isChecked():
                     params = result.params
-                    report = result.verified_report
+                    report = self._walk_report(active_goal)
                     tolerance = result.tolerance or check_fabrication_tolerance(
-                        params, project.paths, project.eval_config
+                        params, (self.paths[self.walk_path_index],), project.eval_config
                     )
-                    show_linkage = True
+                    show_linkage = len(checked_goals) == 1
+                    verdict_feasible = self._combined_feasibility(report, result)
+                    if not verdict_feasible:
+                        failed_report = report if not report.strictly_feasible else result.verified_report
+                        detail = _infeasible_banner(
+                            failed_report,
+                            project.eval_config,
+                            candidate_label="best candidate",
+                        )
+                        status = "; ".join(part for part in (status, detail) if part)
                 elif self.show_default_design.isChecked():
                     candidate = project.mechanism()
-                    self.default_report = evaluate_paths(candidate, project.paths, project.eval_config)
-                    if self.default_report.feasible:
+                    selected_path = self.paths[self.walk_path_index]
+                    self.default_report = evaluate_paths(candidate, (selected_path,), project.eval_config)
+                    params = candidate
+                    report = self.default_report
+                    verdict_feasible = self.default_report.strictly_feasible
+                    show_linkage = True
+                    if self.default_report.strictly_feasible:
                         self.default_tolerance = check_fabrication_tolerance(
-                            candidate, project.paths, project.eval_config
+                            candidate, (selected_path,), project.eval_config
                         )
-                        params = candidate
-                        report = self.default_report
                         tolerance = self.default_tolerance
-                        show_linkage = True
                     else:
-                        status = (
-                            "Default design cannot walk this path — adjust links or click "
-                            "Run 3-Goal Optimize."
+                        detail = _infeasible_banner(
+                            self.default_report,
+                            project.eval_config,
+                            candidate_label="current candidate",
+                            prefix="Default design cannot walk this path — ",
                         )
+                        status = "; ".join(part for part in (status, detail) if part)
+                self.active_display_params = params
+                self.active_display_report = report
+                self.warning_banner.setText(status)
+                self.design_canvas.set_active_path(self.walk_path_index)
                 self.design_canvas.set_design(
                     project.paths,
                     snapped.box,
@@ -471,49 +824,199 @@ class LegStudioWindow(QMainWindow):
                     tolerance,
                     show_linkage=show_linkage,
                     status_message=status,
+                    feasibility_verdict=verdict_feasible,
                 )
+                self._update_overlays()
             self.pose_slider.blockSignals(True)
             self.pose_slider.setRange(0, max(0, self.design_canvas.frame_count - 1))
             self.pose_slider.setValue(self.design_canvas.current_frame)
             self.pose_slider.blockSignals(False)
+            self._animation_phase = float(self.design_canvas.current_frame)
+            self._update_summary_output()
         except ValueError as error:
             self.warning_banner.setText(str(error))
+            self.statusBar().showMessage(str(error), 5000)
+
+    def _checked_goals(self) -> tuple[str, ...]:
+        return tuple(goal for goal in GOALS if self.goal_checkboxes[goal].isChecked())
+
+    def _walk_report(self, goal: str) -> MultiPathReport:
+        """Evaluate a stored design on the preview path, never re-optimize it."""
+        key = (goal, self.walk_path_index)
+        if key not in self._walk_report_cache:
+            result = self.results[goal]
+            project = self.current_project()
+            self._walk_report_cache[key] = verify_paths(
+                result.params,
+                (project.paths[self.walk_path_index],),
+                project.eval_config,
+                goal=goal,
+            )
+        return self._walk_report_cache[key]
+
+    @staticmethod
+    def _combined_feasibility(report: MultiPathReport, result) -> bool:
+        """A red bar in any dense verification path forbids a green verdict."""
+        return bool(report.strictly_feasible and result.verified_report.strictly_feasible)
+
+    @property
+    def optimization_running(self) -> bool:
+        return self._optimization_thread is not None
 
     def run_optimization(self) -> None:
-        try:
-            project = self.current_project()
-            self.results = optimize_three_goals(
-                project.paths,
-                project.eval_config,
-                project.mechanism(),
-                lock_a=project.lock_a,
-                lock_b=project.lock_b,
-            )
-            self.loaded_optimization_results = {}
-            self.present_results()
-        except (ValueError, RuntimeError) as error:
-            QMessageBox.warning(self, "Optimization", str(error))
+        if self.optimization_running:
+            return
+        selected_paths = tuple(path for path in self.checked_paths() if path is not None)
+        if not selected_paths:
+            error = "Select at least 1 path (up to 3) before running optimization."
+            self.warning_banner.setText(error)
+            self._set_optimization_status(f"Optimization not run: {error}")
+            return
+
+        project = self.current_project()
+        self._optimization_checked_paths = selected_paths
+        self._optimization_checked_indices = self.checked_path_indices()
+        self._optimization_started = time.perf_counter()
+        worker = OptimizeWorker(
+            selected_paths,
+            project.eval_config,
+            project.mechanism(),
+            lock_a=project.lock_a,
+            lock_b=project.lock_b,
+        )
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(self._set_optimization_status)
+        worker.finished.connect(self._optimization_finished)
+        worker.failed.connect(self._optimization_failed)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(self._optimization_thread_finished)
+        thread.finished.connect(thread.deleteLater)
+        self._optimization_worker = worker
+        self._optimization_thread = thread
+        self.run_button.setEnabled(False)
+        self.run_button.setText("Optimizing...")
+        self._set_optimization_status("Starting optimization...")
+        thread.start()
+
+    @Slot(str)
+    def _set_optimization_status(self, message: str) -> None:
+        self.optimization_status_label.setText(message)
+        self.statusBar().showMessage(message)
+
+    def _reset_optimization_button(self) -> None:
+        self.run_button.setEnabled(True)
+        self.run_button.setText("Run 3-Goal Optimize")
+
+    @Slot(object)
+    def _optimization_finished(self, results: object) -> None:
+        self.results = dict(results)
+        self.optimized_path_indices = set(self._optimization_checked_indices)
+        self._walk_report_cache.clear()
+        self.loaded_optimization_results = {}
+        checked = self._optimization_checked_paths
+        current = self.paths[self.walk_path_index] if 0 <= self.walk_path_index < len(self.paths) else None
+        if checked and not any(current is path for path in checked):
+            first = next((index for index, path in enumerate(self.paths) if path is checked[0]), None)
+            if first is not None:
+                self.walk_path_selector.setCurrentIndex(first)
+        elapsed = time.perf_counter() - self._optimization_started
+        self._set_optimization_status(f"Done: 3 goals finished in {elapsed:.2f} s")
+        self._reset_optimization_button()
+        self.present_results()
+
+    @Slot(str)
+    def _optimization_failed(self, error: str) -> None:
+        self.warning_banner.setText(error)
+        self._set_optimization_status(f"Optimization failed: {error}")
+        self._reset_optimization_button()
+
+    @Slot()
+    def _optimization_thread_finished(self) -> None:
+        self._optimization_worker = None
+        self._optimization_thread = None
+        self._reset_optimization_button()
 
     def present_results(self) -> None:
         if not self.results:
             return
+        feasible = [goal for goal in GOALS if goal in self.results and self.results[goal].verified_report.feasible]
+        if "balanced" in feasible:
+            active_goal = "balanced"
+        elif feasible:
+            active_goal = feasible[0]
+        else:
+            active_goal = "balanced" if "balanced" in self.results else next(iter(self.results))
+        self._syncing_goals = True
         self.show_default_design.blockSignals(True)
         self.show_default_design.setChecked(False)
         self.show_default_design.blockSignals(False)
         self.goal_selector.blockSignals(True)
         self.goal_selector.clear()
         self.goal_selector.addItems(self.results)
-        self.goal_selector.setCurrentText("balanced" if "balanced" in self.results else next(iter(self.results)))
+        self.goal_selector.setCurrentText(active_goal)
         self.goal_selector.blockSignals(False)
-        self.diagnostics_panel.set_results(self.results, self.goal_selector.currentText())
+        for goal, checkbox in self.goal_checkboxes.items():
+            checkbox.blockSignals(True)
+            checkbox.setChecked(goal == active_goal)
+            checkbox.blockSignals(False)
+        self._syncing_goals = False
+        config = self.current_project().eval_config
+        self.margins_panel.set_results(self.results, active_goal, config)
+        self.violations_panel.set_results(self.results, active_goal, config)
+        self._update_goal_panel_stats()
         self._sync_link_controls()
         self.set_view_mode("view")
         self.refresh_design()
         self._compute_engineering()
-        self._update_overlays()
+
+    def _update_goal_panel_stats(self) -> None:
+        for goal, checkbox in self.goal_checkboxes.items():
+            result = self.results.get(goal)
+            checkbox.setEnabled(result is not None)
+            if result is None:
+                checkbox.setText(f"{GOAL_LABELS[goal]}\n  not run yet")
+                continue
+            checkbox.setText(
+                f"{GOAL_LABELS[goal]}\n  {result.params.total_length:.1f} mm | "
+                f"μ={result.verified_report.worst_margin:.2f}"
+            )
+
+    def _goal_visibility_changed(self, *_args) -> None:
+        if self._syncing_goals:
+            return
+        self._syncing_goals = True
+        checked = self._checked_goals()
+        active = self.goal_selector.currentText()
+        if checked and (len(checked) == 1 or active not in checked):
+            active = "balanced" if "balanced" in checked else checked[0]
+            self.goal_selector.setCurrentText(active)
+        self._syncing_goals = False
+        if self.results and active:
+            self.margins_panel.goal_combo.setCurrentText(active)
+            self.violations_panel.goal_combo.setCurrentText(active)
+            self._sync_link_controls()
+        self.refresh_design()
+        if checked:
+            self._compute_engineering()
+        else:
+            self.structural_report = None
+            self.motor_profiles = []
 
     def _goal_changed(self, *_args) -> None:
-        if self.results:
+        if self.results and not self._syncing_goals:
+            goal = self.goal_selector.currentText()
+            checkbox = self.goal_checkboxes.get(goal)
+            if checkbox is not None and not checkbox.isChecked():
+                self._syncing_goals = True
+                checkbox.setChecked(True)
+                self._syncing_goals = False
+            self.margins_panel.goal_combo.setCurrentText(goal)
+            self.violations_panel.goal_combo.setCurrentText(goal)
             self._sync_link_controls()
             self.refresh_design()
             self._compute_engineering()
@@ -529,13 +1032,24 @@ class LegStudioWindow(QMainWindow):
 
     def _compute_engineering(self) -> None:
         result = self.results.get(self.goal_selector.currentText())
-        if result is None:
+        if result is None or not self._checked_goals():
+            self.structural_report = None
+            self.motor_profiles = []
+            return
+        if not result.success:
+            self.structural_report = None
+            self.motor_profiles = []
+            self.statusBar().showMessage("Engineering outputs are diagnostic-only until dense feasibility passes.", 5000)
             return
         project = self.current_project()
         try:
+            engineering_paths = (
+                tuple(project.paths[index] for index in sorted(self.optimized_path_indices) if index < len(project.paths))
+                or project.paths
+            )
             self.structural_report = analyze_structure(
                 result.params,
-                project.paths,
+                engineering_paths,
                 project.eval_config,
                 project.manufacturing.material,
                 self.material_library["materials"][project.manufacturing.material],
@@ -547,7 +1061,7 @@ class LegStudioWindow(QMainWindow):
         except ValueError as error:
             self.structural_report = None
             self.warning_banner.setText(str(error))
-        selected_path = project.paths[0]
+        selected_path = project.paths[self.walk_path_index]
         motor = project.motor if project.motor.motor_id else None
         self.motor_profiles = generate_multi_speed(
             result.params,
@@ -568,26 +1082,102 @@ class LegStudioWindow(QMainWindow):
         self.mode_button.setChecked(mode == "animation")
         self.mode_button.setText("Switch to Static View" if mode == "animation" else "Switch to Animation View")
         self.mode_button.blockSignals(False)
-        if mode == "animation":
+        self.play_pause_button.blockSignals(True)
+        self.play_pause_button.setChecked(mode == "animation")
+        self.play_pause_button.setText("Pause" if mode == "animation" else "Play")
+        self.play_pause_button.blockSignals(False)
+        self._animation_phase = float(self.design_canvas.current_frame)
+        if mode == "animation" and self.design_canvas.frame_count:
             self.animation_timer.start()
         else:
             self.animation_timer.stop()
 
+    def _playback_toggled(self, playing: bool) -> None:
+        self.play_pause_button.setText("Pause" if playing else "Play")
+        if playing:
+            if self.design_canvas.mode != "animation":
+                self.set_view_mode("animation")
+            self._animation_phase = float(self.design_canvas.current_frame)
+            if self.design_canvas.frame_count:
+                self.animation_timer.start()
+        else:
+            self.animation_timer.stop()
+
+    def _speed_changed(self, *_args) -> None:
+        self.animation_speed = float(self.speed_combo.currentData())
+
     def _advance_animation(self) -> None:
-        if self.design_canvas.frame_count:
-            self.design_canvas.show_pose((self.design_canvas.current_frame + 1) % self.design_canvas.frame_count)
+        frame_count = self.design_canvas.frame_count
+        if frame_count and self.design_canvas.mode == "animation":
+            next_phase = (self._animation_phase + self.animation_speed) % frame_count
+            self.design_canvas.show_pose(int(next_phase))
+            # show_pose emits a synchronized integer slider value; retain the
+            # fractional phase so 0.25x/0.5x/1.5x remain exact over time.
+            self._animation_phase = next_phase
 
     def design_pose_changed(self, value: int) -> None:
+        self._animation_phase = float(value)
         self.design_canvas.set_pose(value)
 
     def _pose_from_canvas(self, value: int) -> None:
         self.pose_slider.blockSignals(True)
         self.pose_slider.setValue(value)
         self.pose_slider.blockSignals(False)
+        self._update_summary_output()
+
+    def _update_summary_output(self) -> None:
+        params = self.active_display_params
+        report = self.active_display_report
+        if params is None or report is None:
+            self.summary_link_lengths_label.setText("Link lengths: —")
+            self.summary_feasibility_label.setText("Feasibility verdict: NOT ANALYZED")
+            self.summary_feasibility_label.setStyleSheet("font-weight: 600; color: #475569;")
+            self.summary_margins_label.setText("Singularity margins: mu1 = —, mu2 = —")
+            self.summary_angles_label.setText("Hip angles: q1 = —, q2 = —")
+            return
+        self.summary_link_lengths_label.setText(
+            f"Link lengths: d = {params.d:.2f} mm | a = {params.a:.2f} mm | "
+            f"b = {params.b:.2f} mm | L = {params.total_length:.2f} mm"
+        )
+        optimized_result = self.results.get(self.goal_selector.currentText())
+        if optimized_result is not None and params is optimized_result.params:
+            feasible = self._combined_feasibility(report, optimized_result)
+            reasons_set = set(report.rejection_reasons) | set(optimized_result.verified_report.rejection_reasons)
+        else:
+            feasible = report.strictly_feasible
+            reasons_set = set(report.rejection_reasons)
+        # Derive from the raw bars as well as the stored flag: no nonzero hard
+        # violation can ever be accompanied by a green FEASIBLE summary.
+        if report.has_violations or (
+            optimized_result is not None
+            and params is optimized_result.params
+            and optimized_result.verified_report.has_violations
+        ):
+            feasible = False
+        verdict = "FEASIBLE" if feasible else "INFEASIBLE"
+        color = "#15803d" if feasible else "#b91c1c"
+        reasons = "" if feasible else ": " + ", ".join(sorted(reasons_set))
+        self.summary_feasibility_label.setText(f"Feasibility verdict: {verdict}{reasons}")
+        self.summary_feasibility_label.setStyleSheet(f"font-weight: 700; color: {color};")
+        sample = self.design_canvas.pose_sample()
+        if sample is None:
+            self.summary_margins_label.setText("Singularity margins: mu1 = —, mu2 = —")
+            self.summary_angles_label.setText("Hip angles: q1 = —, q2 = —")
+            return
+        path_report, index = sample
+        mu1 = path_report.mu1[index]
+        mu2 = path_report.mu2[index]
+        q = np.rad2deg(path_report.q_wrapped[index])
+        self.summary_margins_label.setText(f"Singularity margins: mu1 = {mu1:.4f}, mu2 = {mu2:.4f}")
+        self.summary_angles_label.setText(f"Hip angles: q1 = {q[0]:.2f}°, q2 = {q[1]:.2f}°")
 
     def _update_overlays(self) -> None:
-        visible = {goal for goal, checkbox in self.goal_checkboxes.items() if checkbox.isChecked()}
-        self.design_canvas.set_goal_overlays(self.results, visible)
+        visible = set(self._checked_goals())
+        if self.show_default_design.isChecked() or len(visible) < 2 or not self.paths:
+            self.design_canvas.set_goal_overlays({}, set())
+            return
+        display_results = {goal: self._walk_report(goal) for goal in visible}
+        self.design_canvas.set_goal_overlays(display_results, visible)
 
     def _compute_structural_for_export(self):
         if self.structural_report is not None:
@@ -608,14 +1198,23 @@ class LegStudioWindow(QMainWindow):
         self.export_panel.set_structural(self.structural_report)
         return self.structural_report
 
+    def _warn_if_infeasible_export(self) -> None:
+        result = self.results.get(self.goal_selector.currentText())
+        if result is not None and not result.success:
+            self.statusBar().showMessage(
+                "Export note: this design has not passed both feasibility checks; review the red crosses and Violations tab.",
+                7000,
+            )
+
     def export_motor_profiles(self, directory: str | Path):
+        self._warn_if_infeasible_export()
         project = self.current_project()
         result = self.results.get(self.goal_selector.currentText())
         params = result.params if result is not None else project.mechanism()
         motor = project.motor if project.motor.motor_id else None
         profiles = generate_multi_speed(
             params,
-            project.paths[0],
+            project.paths[self.walk_path_index],
             project.eval_config,
             foot_load_n=project.load.design_load_n,
             motor=motor,
@@ -623,6 +1222,7 @@ class LegStudioWindow(QMainWindow):
         return export_motor_control(profiles, directory, motor)
 
     def export_printable_links(self, directory: str | Path):
+        self._warn_if_infeasible_export()
         report = self._compute_structural_for_export()
         result = self.results.get(self.goal_selector.currentText())
         params = result.params if result is not None else self.current_project().mechanism()
@@ -636,6 +1236,7 @@ class LegStudioWindow(QMainWindow):
         )
 
     def export_project(self, destination: str | Path) -> Path:
+        self._warn_if_infeasible_export()
         return save_project(self.current_project(), destination)
 
     def export_motor_dialog(self) -> None:
@@ -660,7 +1261,7 @@ class LegStudioWindow(QMainWindow):
 
     def load_project_file(self, source: str | Path) -> None:
         project = load_project(source)
-        self.paths = list(project.paths)
+        self.paths = [snap_path_to_ground(path) for path in project.paths]
         self._refresh_path_list()
         self.box_width.setValue(project.box.width_mm)
         self.box_height.setValue(project.box.height_mm)
@@ -691,6 +1292,7 @@ class LegStudioWindow(QMainWindow):
             self.motor_combo.setCurrentText(project.motor.name)
         self.eval_config = project.eval_config
         self.fabrication_tolerance.setValue(project.eval_config.fabrication_tolerance_mm)
+        self._invalidate_optimization_results()
         self.results.clear()
         self.loaded_optimization_results = dict(project.optimization_results)
         self.structural_report = None
@@ -699,7 +1301,8 @@ class LegStudioWindow(QMainWindow):
     def import_path_dialog(self) -> None:
         source, _ = QFileDialog.getOpenFileName(self, "Import closed path CSV", "", "CSV (*.csv)")
         if source:
-            self.paths.append(import_path_csv(source))
+            self._invalidate_optimization_results()
+            self.paths.append(snap_path_to_ground(import_path_csv(source)))
             self._refresh_path_list()
             self.refresh_design()
 
@@ -708,6 +1311,71 @@ class LegStudioWindow(QMainWindow):
         target, _ = QFileDialog.getSaveFileName(self, "Export path CSV", "path.csv", "CSV (*.csv)")
         if target:
             export_path_csv(self.paths[row], target)
+
+
+def _infeasible_banner(
+    report: MultiPathReport,
+    config: EvalConfig,
+    *,
+    candidate_label: str,
+    prefix: str = "",
+) -> str:
+    """Explain hard failures with per-frame counts without hiding the pose."""
+    names = ", ".join(item.path_name for item in report.reports) or "selected path"
+    total = sum(item.n_samples for item in report.reports)
+    knee_frames = 0
+    margin_frames = 0
+    wall_frames = 0
+    invalid_frames = 0
+    x_low, x_high, y_low, y_high = config.packaging_box.clearance_bounds
+    for item in report.reports:
+        targets = np.asarray(item.p_target, dtype=np.float64)
+        left = np.asarray(item.knee_left, dtype=np.float64)
+        right = np.asarray(item.knee_right, dtype=np.float64)
+        finite_knees = np.all(np.isfinite(left), axis=1) & np.all(np.isfinite(right), axis=1)
+        below = finite_knees & (
+            (left[:, 1] <= targets[:, 1] + 1e-6)
+            | (right[:, 1] <= targets[:, 1] + 1e-6)
+        )
+        knee_frames += int(np.count_nonzero(below))
+        bad_mu1 = np.isfinite(item.mu1) & (item.mu1 < config.mu1_min)
+        bad_mu2 = np.isfinite(item.mu2) & (item.mu2 < config.mu2_min)
+        margin_frames += int(np.count_nonzero(bad_mu1 | bad_mu2))
+        invalid_frames += int(np.count_nonzero(~np.asarray(item.valid, dtype=bool)))
+        if item.n_samples:
+            motors_a = np.broadcast_to(report.params.base_left, targets.shape)
+            motors_b = np.broadcast_to(report.params.base_right, targets.shape)
+            joints = np.stack((motors_a, motors_b, left, right, targets), axis=1)
+            finite = np.all(np.isfinite(joints), axis=2)
+            outside = finite & (
+                (joints[:, :, 0] < x_low)
+                | (joints[:, :, 0] > x_high)
+                | (joints[:, :, 1] < y_low)
+                | (joints[:, :, 1] > y_high)
+            )
+            wall_frames += int(np.count_nonzero(np.any(outside, axis=1)))
+
+    details: list[str] = []
+    if report.violations.get("knee_above_foot", 0.0) > 0.0:
+        details.append(f"knee below foot ({knee_frames}/{total} frames)")
+    if report.violations.get("box_wall", 0.0) > 0.0:
+        details.append(f"box wall ({wall_frames}/{total} frames)")
+    if report.violations.get("margin", 0.0) > 0.0:
+        details.append(f"margin below threshold ({margin_frames}/{total} frames)")
+    if report.violations.get("reach", 0.0) > 0.0 or report.violations.get("mode", 0.0) > 0.0:
+        details.append(f"IK assembly failed ({invalid_frames}/{total} frames)")
+    counted = {"knee_above_foot", "box_wall", "margin", "reach", "mode"}
+    details.extend(
+        key.replace("_", " ")
+        for key, value in report.violations.items()
+        if value > 0.0 and key not in counted and key not in {"degenerate"}
+    )
+    if not details:
+        details.extend(report.rejection_reasons)
+    return (
+        f"{prefix}INFEASIBLE on {names}: {', '.join(details)} — "
+        f"showing {candidate_label}"
+    )
 
 
 def _double(value: float, minimum: float, maximum: float, suffix: str = "") -> QDoubleSpinBox:

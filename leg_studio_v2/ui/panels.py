@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
@@ -19,36 +19,37 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from leg_studio_v2.core.types import VIOLATION_KEYS
 from leg_studio_v2.engineering.motor_control import MotorControlProfile
 from leg_studio_v2.engineering.structural import StructuralReport
 
 
-class DiagnosticsPanel(QWidget):
-    selection_changed = Signal()
+class _ResultPlotPanel(QWidget):
+    """Shared compact Goal + Path selector for full-height diagnostic tabs."""
 
     def __init__(self) -> None:
         super().__init__()
         self.goal_combo = QComboBox()
         self.path_combo = QComboBox()
-        self.figure = Figure(figsize=(7, 5), tight_layout=True)
-        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.results = {}
+        self.mu1_min = 0.05
+        self.mu2_min = 0.05
         controls = QHBoxLayout()
+        controls.setContentsMargins(0, 0, 0, 0)
         controls.addWidget(QLabel("Goal"))
         controls.addWidget(self.goal_combo)
         controls.addWidget(QLabel("Path"))
         controls.addWidget(self.path_combo)
         controls.addStretch(1)
-        layout = QVBoxLayout(self)
-        layout.addLayout(controls)
-        self.packaging_summary = QLabel("Box-wall violations: not evaluated")
-        layout.addWidget(self.packaging_summary)
-        layout.addWidget(self.canvas)
-        self.results = {}
+        self.controls = controls
         self.goal_combo.currentTextChanged.connect(self.update_plot)
         self.path_combo.currentTextChanged.connect(self.update_plot)
 
-    def set_results(self, results: dict, selected_goal: str) -> None:
+    def set_results(self, results: dict, selected_goal: str, eval_config=None) -> None:
         self.results = results
+        if eval_config is not None:
+            self.mu1_min = eval_config.mu1_min
+            self.mu2_min = eval_config.mu2_min
         self.goal_combo.blockSignals(True)
         self.goal_combo.clear()
         self.goal_combo.addItems(results)
@@ -56,13 +57,10 @@ class DiagnosticsPanel(QWidget):
         self.goal_combo.blockSignals(False)
         self.update_plot()
 
-    def update_plot(self) -> None:
+    def _selected_report(self):
         result = self.results.get(self.goal_combo.currentText())
-        self.figure.clear()
         if result is None:
-            self.packaging_summary.setText("Box-wall violations: not evaluated")
-            self.canvas.draw_idle()
-            return
+            return None
         reports = result.verified_report.reports
         current_path = self.path_combo.currentText()
         self.path_combo.blockSignals(True)
@@ -70,26 +68,101 @@ class DiagnosticsPanel(QWidget):
         self.path_combo.addItems(report.path_name for report in reports)
         if current_path:
             self.path_combo.setCurrentText(current_path)
+        if self.path_combo.currentIndex() < 0 and reports:
+            self.path_combo.setCurrentIndex(0)
         self.path_combo.blockSignals(False)
-        report = reports[self.path_combo.currentIndex()]
+        return reports[self.path_combo.currentIndex()]
+
+    def update_plot(self) -> None:  # pragma: no cover - implemented by children
+        raise NotImplementedError
+
+
+class MarginsPanel(_ResultPlotPanel):
+    """Two large stacked singularity-margin plots with a navigation toolbar."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.figure = Figure(figsize=(8, 7), tight_layout=True)
+        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.toolbar = NavigationToolbar2QT(self.canvas, self)
+        self.mu1_ax = self.figure.add_subplot(211)
+        self.mu2_ax = self.figure.add_subplot(212)
+        self.packaging_summary = QLabel("Box-wall violations: not evaluated")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.addLayout(self.controls)
+        layout.addWidget(self.toolbar)
+        layout.addWidget(self.canvas, 1)
+        self.update_plot()
+
+    def update_plot(self) -> None:
+        for axis in (self.mu1_ax, self.mu2_ax):
+            axis.clear()
+            axis.set_ylim(0.0, 1.05)
+            axis.grid(True, alpha=0.25)
+        report = self._selected_report()
+        if report is None:
+            self.packaging_summary.setText("Box-wall violations: not evaluated")
+            self.canvas.draw_idle()
+            return
+        progress = np.linspace(0.0, 1.0, report.n_samples)
+        self.mu1_ax.plot(progress, report.mu1, color="#2563eb", label="mu1")
+        self.mu1_ax.axhline(self.mu1_min, color="red", ls="--", lw=1.2, label="mu1_min")
+        self.mu1_ax.set_ylabel("mu1")
+        self.mu1_ax.legend(loc="upper right")
+        self.mu2_ax.plot(progress, report.mu2, color="#7c3aed", label="mu2")
+        self.mu2_ax.axhline(self.mu2_min, color="red", ls="--", lw=1.2, label="mu2_min")
+        self.mu2_ax.set_ylabel("mu2")
+        self.mu2_ax.set_xlabel("Path progress")
+        self.mu2_ax.legend(loc="upper right")
         self.packaging_summary.setText(
             f"Box-wall violations: {report.box_wall_violation_count} joint-samples | "
-            f"Max overshoot: {report.max_box_wall_overshoot_mm:.3f} mm"
+            f"Max overshoot: {report.max_box_wall_overshoot_mm:.2f} mm"
         )
-        progress = np.linspace(0.0, 1.0, report.n_samples)
-        first = self.figure.add_subplot(211)
-        first.plot(progress, report.mu1, label="mu1")
-        first.plot(progress, report.mu2, label="mu2")
-        first.axhline(0.05, color="red", ls="--", lw=1.0)
-        first.set_ylabel("Singularity margin")
-        first.legend()
-        first.grid(True, alpha=0.25)
-        second = self.figure.add_subplot(212)
-        names = list(report.violations)
-        second.bar(names, [report.violations[name] for name in names])
-        second.set_ylabel("Violation")
-        second.tick_params(axis="x", rotation=30)
         self.canvas.draw_idle()
+
+
+class ViolationsPanel(_ResultPlotPanel):
+    """One full-height red-bar chart covering every hard violation term."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.figure = Figure(figsize=(9, 6), tight_layout=True)
+        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.toolbar = NavigationToolbar2QT(self.canvas, self)
+        self.axis = self.figure.add_subplot(111)
+        self.packaging_summary = QLabel("Box-wall violations: not evaluated")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.addLayout(self.controls)
+        layout.addWidget(self.packaging_summary)
+        layout.addWidget(self.toolbar)
+        layout.addWidget(self.canvas, 1)
+        self.update_plot()
+
+    def update_plot(self) -> None:
+        self.axis.clear()
+        report = self._selected_report()
+        if report is None:
+            self.packaging_summary.setText("Box-wall violations: not evaluated")
+            self.canvas.draw_idle()
+            return
+        values = [float(report.violations.get(name, 0.0)) for name in VIOLATION_KEYS]
+        self.axis.bar(VIOLATION_KEYS, values, color="#dc2626", edgecolor="#991b1b", linewidth=0.6)
+        self.axis.set_title("Violation terms")
+        self.axis.set_ylabel("Violation magnitude")
+        self.axis.tick_params(axis="x", rotation=35)
+        self.axis.grid(True, axis="y", alpha=0.25)
+        self.packaging_summary.setText(
+            f"Box-wall violations: {report.box_wall_violation_count} | "
+            f"Max overshoot: {report.max_box_wall_overshoot_mm:.2f} mm"
+        )
+        self.canvas.draw_idle()
+
+
+# Prompt 5 import compatibility; the application now places MarginsPanel and
+# ViolationsPanel on separate tabs.
+DiagnosticsPanel = MarginsPanel
 
 
 class MeasurementsPanel(QWidget):

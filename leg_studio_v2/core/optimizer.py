@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from inspect import signature
 
@@ -14,6 +14,17 @@ from .evaluator import check_fabrication_tolerance, evaluate_paths, verify_paths
 from .types import GOALS, EvalConfig, MechanismParams, MultiPathReport, OptimizationResult, TaskPath
 
 
+GOAL_LABELS = {
+    "minimize_size": "Minimize Size",
+    "balanced": "Balanced",
+    "maximize_robustness": "Maximize Robustness",
+}
+# Optimization-only inward offset. Display and verification always use the
+# unmodified hard wall, so a reported 0.00 mm clearance is never rounded into
+# a false feasible verdict.
+WALL_SAFETY_EPSILON_MM = 1e-3
+
+
 @dataclass(slots=True)
 class _Tracker:
     count: int = 0
@@ -22,7 +33,15 @@ class _Tracker:
 
     def observe(self, params: MechanismParams, report: MultiPathReport) -> None:
         self.count += 1
-        if self.best_report is None or report.objective < self.best_report.objective:
+        if self.best_report is None:
+            better = True
+        elif report.feasible != self.best_report.feasible:
+            # Never let an infeasible objective displace an observed feasible
+            # candidate, independently of goal-specific objective scaling.
+            better = report.feasible
+        else:
+            better = report.objective < self.best_report.objective
+        if better:
             self.best_params = params
             self.best_report = report
 
@@ -36,8 +55,9 @@ def optimize_design(
     lock_b: bool = False,
     goal: str = "balanced",
     seeds: Sequence[int] = (0,),
-    max_iterations: int = 30,
-    population_size: int = 8,
+    max_iterations: int = 100,
+    population_size: int = 15,
+    tolerance: float = 1e-6,
     check_tolerance: bool = True,
     tolerance_delta_mm: float | None = None,
 ) -> OptimizationResult:
@@ -52,6 +72,8 @@ def optimize_design(
         raise ValueError("locked b lies outside b_bounds")
     if max_iterations < 0 or population_size < 1:
         raise ValueError("invalid differential-evolution budget")
+    if not np.isfinite(tolerance) or tolerance < 0.0:
+        raise ValueError("tolerance must be finite and non-negative")
     seed_values = tuple(int(seed) for seed in seeds)
     if not seed_values:
         raise ValueError("at least one seed is required")
@@ -60,7 +82,13 @@ def optimize_design(
 
     def score(a: float, b: float) -> float:
         params = initial.with_links(float(a), float(b))
-        report = evaluate_paths(params, paths, config, goal)
+        report = evaluate_paths(
+            params,
+            paths,
+            config,
+            goal,
+            wall_safety_epsilon_mm=WALL_SAFETY_EPSILON_MM,
+        )
         tracker.observe(params, report)
         return report.objective
 
@@ -82,17 +110,19 @@ def optimize_design(
                 maxiter=int(max_iterations),
                 popsize=int(population_size),
                 polish=False,
-                tol=1e-7,
+                tol=float(tolerance),
                 **{seed_parameter: seed},
             )
     if tracker.best_params is None or tracker.best_report is None:
         raise RuntimeError("optimization evaluated no candidate")
     params = tracker.best_params
-    report = tracker.best_report
+    # The inward epsilon is private to scoring. Public coarse/dense reports and
+    # both verdicts always use the exact hard wall shown by the UI.
+    report = evaluate_paths(params, paths, config, goal)
     verified = verify_paths(params, paths, config, goal)
     runtime = time.perf_counter() - start
-    found = bool(report.feasible)
-    dense = bool(verified.feasible)
+    found = bool(report.strictly_feasible)
+    dense = bool(verified.strictly_feasible)
     tolerance = (
         check_fabrication_tolerance(params, paths, config, delta_mm=tolerance_delta_mm)
         if check_tolerance
@@ -119,7 +149,21 @@ def optimize_three_goals(
     paths: Sequence[TaskPath],
     config: EvalConfig,
     initial: MechanismParams,
+    *,
+    progress_callback: Callable[[str], None] | None = None,
     **kwargs: object,
 ) -> dict[str, OptimizationResult]:
-    """Run the three goals independently against the same active path set."""
-    return {goal: optimize_design(paths, config, initial, goal=goal, **kwargs) for goal in GOALS}
+    """Run three independent searches and report each user-visible stage."""
+    active = tuple(paths)
+    if not active:
+        raise ValueError("at least one active path is required")
+    started = time.perf_counter()
+    results: dict[str, OptimizationResult] = {}
+    for index, goal in enumerate(GOALS, start=1):
+        if progress_callback is not None:
+            progress_callback(f"Optimizing {index}/3: {GOAL_LABELS[goal]}...")
+        results[goal] = optimize_design(active, config, initial, goal=goal, **kwargs)
+    if progress_callback is not None:
+        elapsed = time.perf_counter() - started
+        progress_callback(f"Done: 3 goals finished in {elapsed:.2f} s")
+    return results

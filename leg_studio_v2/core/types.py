@@ -18,6 +18,7 @@ VIOLATION_KEYS = (
     "continuity",
     "degenerate",
     "knee_above_foot",
+    "limits",
     "margin",
     "mode",
     "reach",
@@ -25,7 +26,8 @@ VIOLATION_KEYS = (
 )
 DEFAULT_VIOLATION_WEIGHTS = {key: 1000.0 for key in VIOLATION_KEYS}
 DEFAULT_VIOLATION_WEIGHTS["continuity"] = 500.0
-DEFAULT_VIOLATION_WEIGHTS["mode"] = 100.0
+DEFAULT_VIOLATION_WEIGHTS["limits"] = 100.0
+DEFAULT_VIOLATION_WEIGHTS["mode"] = 10.0
 
 
 def _point(value: Any, name: str) -> tuple[float, float]:
@@ -98,8 +100,8 @@ class TaskPath:
             raise ValueError("a closed path needs at least three points")
         if not np.all(np.isfinite(points)):
             raise ValueError("path points must be finite")
-        if np.any(np.linalg.norm(np.roll(points, -1, axis=0) - points, axis=1) <= 1e-9):
-            raise ValueError("consecutive path points must be distinct")
+        # Consecutive duplicates are accepted here and removed by the V1-
+        # compatible arc-length resampler, which also handles collapsed loops.
         object.__setattr__(self, "points", np.array(points, dtype=float, copy=True))
         self.points.setflags(write=False)
 
@@ -128,6 +130,7 @@ class EvalConfig:
     mu2_min: float = 0.05
     fk_residual_tol_mm: float = 1e-6
     loop_residual_tol_mm: float = 1e-6
+    joint_limits_rad: tuple[float, float] | None = None
     max_step_deg: float = 60.0
     verify_density_factor: float = 5.0
     fabrication_tolerance_mm: float = 0.5
@@ -150,6 +153,10 @@ class EvalConfig:
             value = float(getattr(self, name))
             if not np.isfinite(value) or not 0.0 <= value <= 1.0:
                 raise ValueError(f"{name} must lie in [0, 1]")
+        if self.joint_limits_rad is not None:
+            low, high = self.joint_limits_rad
+            if not (np.isfinite(low) and np.isfinite(high) and low < high):
+                raise ValueError("joint_limits_rad must satisfy finite low < high")
         if not 0.0 < self.max_step_deg <= 180.0:
             raise ValueError("max_step_deg must lie in (0, 180]")
         if not np.isfinite(self.verify_density_factor) or self.verify_density_factor < 1.0:
@@ -199,6 +206,16 @@ class PathEvalReport:
     box_wall_violation_count: int = 0
     max_box_wall_overshoot_mm: float = 0.0
     min_box_clearance_mm: float = float("nan")
+    boundary_step_deg: float | None = None
+
+    @property
+    def has_violations(self) -> bool:
+        return any(float(self.violations.get(key, 0.0)) > 0.0 for key in VIOLATION_KEYS)
+
+    @property
+    def strictly_feasible(self) -> bool:
+        """Feasibility derived from the same hard terms shown in Violations."""
+        return bool(self.feasible) and not self.has_violations
 
     @property
     def n_samples(self) -> int:
@@ -229,6 +246,17 @@ class MultiPathReport:
     penalty: float
     rejection_reasons: tuple[str, ...]
     violations: dict[str, float]
+
+    @property
+    def has_violations(self) -> bool:
+        return any(float(self.violations.get(key, 0.0)) > 0.0 for key in VIOLATION_KEYS) or any(
+            report.has_violations for report in self.reports
+        )
+
+    @property
+    def strictly_feasible(self) -> bool:
+        """One verdict shared by Summary, the canvas badge, and Violations."""
+        return bool(self.feasible) and not self.has_violations
 
     @property
     def length(self) -> float:

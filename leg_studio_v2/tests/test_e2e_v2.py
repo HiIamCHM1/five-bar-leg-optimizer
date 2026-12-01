@@ -33,11 +33,11 @@ def test_two_path_end_to_end_unlocked_and_lock_a(tmp_path: Path) -> None:
     mount = MotorMount()
     original_motors = (mount.motor_a, mount.motor_b)
     snapped = snap_box_to_ground(BoundingBox(width_mm=400.0, height_mm=400.0, y_min_mm=0.0), paths, mount)
-    assert snapped.box.y_min == min(np.min(path.points[:, 1]) for path in paths)
+    assert snapped.box.y_min == 0.0
     assert (snapped.mount.motor_a, snapped.mount.motor_b) == original_motors
 
     config = EvalConfig(sample_spacing_mm=4.0, packaging_box=snapped.box)
-    initial = MechanismParams(mount.distance, 90.0, 90.0, mount.motor_a, mount.motor_b)
+    initial = MechanismParams(mount.distance, 70.0, 160.0, mount.motor_a, mount.motor_b)
     unlocked = optimize_three_goals(paths, config, initial, max_iterations=10, population_size=6)
     locked_a = optimize_three_goals(
         paths, config, initial, lock_a=True, max_iterations=10, population_size=6
@@ -48,7 +48,7 @@ def test_two_path_end_to_end_unlocked_and_lock_a(tmp_path: Path) -> None:
         assert result.found_feasible and result.verified_feasible
     for result in locked_a.values():
         assert result.lock_a and not result.lock_b
-        assert result.params.a == 90.0
+        assert result.params.a == 70.0
         assert result.found_feasible and result.verified_feasible
 
     selected = unlocked["balanced"]
