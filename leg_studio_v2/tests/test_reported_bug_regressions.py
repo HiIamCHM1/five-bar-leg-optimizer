@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 import os
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ from leg_studio_v2.core.packaging import BoundingBox, MotorMount, measure_packag
 from leg_studio_v2.core.paths import flat_walk
 from leg_studio_v2.core.types import EvalConfig, MechanismParams, TaskPath
 from leg_studio_v2.ui.app import LegStudioWindow
+from leg_studio_v2.ui.canvas import MAX_ZOOM_SPAN_MM, MIN_ZOOM_SPAN_MM
 
 
 @pytest.fixture(scope="session")
@@ -293,3 +295,30 @@ def test_all_three_goal_overlays_advance_on_play_and_pose_slider(window, monkeyp
     )
     window.play_pause_button.setChecked(False)
     assert not window.animation_timer.isActive()
+
+
+def test_canvas_zoom_is_clamped_in_both_directions(window) -> None:
+    canvas = window.design_canvas
+
+    def scroll(step: int) -> None:
+        x_min, x_max = canvas.ax.get_xlim()
+        y_min, y_max = canvas.ax.get_ylim()
+        canvas._mouse_scroll(
+            SimpleNamespace(
+                xdata=(x_min + x_max) / 2.0,
+                ydata=(y_min + y_max) / 2.0,
+                step=step,
+            )
+        )
+
+    for _ in range(100):
+        scroll(-1)
+    assert canvas.ax.get_xlim()[1] - canvas.ax.get_xlim()[0] == pytest.approx(MAX_ZOOM_SPAN_MM)
+    assert canvas.ax.get_ylim()[1] - canvas.ax.get_ylim()[0] == pytest.approx(MAX_ZOOM_SPAN_MM)
+    for axis in (canvas.ax.xaxis, canvas.ax.yaxis):
+        assert len(axis.get_major_locator().tick_values(*axis.get_view_interval())) < 1000
+
+    for _ in range(200):
+        scroll(1)
+    assert canvas.ax.get_xlim()[1] - canvas.ax.get_xlim()[0] == pytest.approx(MIN_ZOOM_SPAN_MM)
+    assert canvas.ax.get_ylim()[1] - canvas.ax.get_ylim()[0] == pytest.approx(MIN_ZOOM_SPAN_MM)

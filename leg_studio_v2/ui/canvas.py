@@ -29,6 +29,8 @@ GOAL_COLORS = {
 }
 PATH_COLORS = ("#111827", "#0f766e", "#7c3aed", "#b45309")
 EDITOR_MODES = ("view", "freehand", "waypoints", "move", "motor_pair", "motors")
+MIN_ZOOM_SPAN_MM = 5.0
+MAX_ZOOM_SPAN_MM = 5000.0
 
 
 class LegCanvas(FigureCanvasQTAgg):
@@ -657,8 +659,16 @@ class LegCanvas(FigureCanvasQTAgg):
         x, y = float(event.xdata), float(event.ydata)
         x_min, x_max = self.ax.get_xlim()
         y_min, y_max = self.ax.get_ylim()
-        self.ax.set_xlim(x + factor * (x_min - x), x + factor * (x_max - x))
-        self.ax.set_ylim(y + factor * (y_min - y), y + factor * (y_max - y))
+        x_span = x_max - x_min
+        y_span = y_max - y_min
+        new_x_span = float(np.clip(x_span * factor, MIN_ZOOM_SPAN_MM, MAX_ZOOM_SPAN_MM))
+        new_y_span = float(np.clip(y_span * factor, MIN_ZOOM_SPAN_MM, MAX_ZOOM_SPAN_MM))
+        # Keep the cursor at the same relative viewport position, including
+        # when an axis reaches its zoom limit before the other axis.
+        new_x_min = x - new_x_span * (x - x_min) / x_span
+        new_y_min = y - new_y_span * (y - y_min) / y_span
+        self.ax.set_xlim(new_x_min, new_x_min + new_x_span)
+        self.ax.set_ylim(new_y_min, new_y_min + new_y_span)
         self.ax.set_autoscale_on(False)
         self.draw_idle()
 
