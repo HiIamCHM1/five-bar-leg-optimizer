@@ -6,6 +6,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+# These numerical parity checks are optional on the standalone v2-only branch.
+# The application itself never imports v1; main runs this module when v1 exists.
+pytest.importorskip("five_bar.evaluator", reason="optional V1 parity tests require a V1 checkout")
+
 from five_bar.evaluator import resample_path as v1_resample_path
 from five_bar.kinematics import (
     chain_knees as v1_chain_knees,
