@@ -5,13 +5,15 @@ from __future__ import annotations
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
 from leg_studio_v2.core.types import VIOLATION_KEYS
 from leg_studio_v2.engineering.motor_control import MotorControlProfile
 from leg_studio_v2.engineering.structural import StructuralReport
+from leg_studio_v2.ui.simulator import AssemblySimulatorPanel
 
 
 class _ResultPlotPanel(QWidget):
@@ -267,6 +270,15 @@ class MeasurementsPanel(QWidget):
         self.canvas.draw_idle()
 
 
+def format_buckling_sf(peak_compression_n: float, buckling_sf: float) -> str:
+    """Avoid enormous finite reciprocals when the links carry no compression."""
+    if float(peak_compression_n) <= 1e-6:
+        return "N/A (no compression)"
+    if float(buckling_sf) > 1e5:
+        return "> 1000"
+    return f"{float(buckling_sf):.3f}"
+
+
 class ExportPanel(QWidget):
     motor_export_requested = Signal()
     stl_export_requested = Signal()
@@ -275,40 +287,79 @@ class ExportPanel(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.capacity_form = QFormLayout()
+        self.capacity_form.setContentsMargins(6, 4, 6, 4)
+        self.capacity_form.setSpacing(3)
         self.capacity_labels = {}
-        capacity_widget = QWidget()
+        capacity_widget = QGroupBox("Structural Load Capacity")
         capacity_widget.setLayout(self.capacity_form)
+
         self.bom_table = QTableWidget(0, 4)
         self.bom_table.setHorizontalHeaderLabels(("Category", "Item", "Description", "Quantity"))
-        self.z_stack = QLabel()
+        self.bom_table.verticalHeader().setVisible(False)
+        self.bom_table.setAlternatingRowColors(True)
+        self.z_stack = QLabel("Z-stack: not evaluated")
         self.z_stack.setWordWrap(True)
+        bom_widget = QGroupBox("Assembly BOM")
+        bom_layout = QVBoxLayout(bom_widget)
+        bom_layout.setContentsMargins(6, 4, 6, 4)
+        bom_layout.addWidget(self.bom_table, 1)
+        bom_layout.addWidget(self.z_stack)
+        self.top_splitter = QSplitter(Qt.Horizontal)
+        self.top_splitter.addWidget(capacity_widget)
+        self.top_splitter.addWidget(bom_widget)
+        self.top_splitter.setStretchFactor(0, 1)
+        self.top_splitter.setStretchFactor(1, 1)
+        self.top_splitter.setSizes((500, 500))
+
         motor_button = QPushButton("Export Motor Control (CSV/JSON)")
         stl_button = QPushButton("Export Printable Links (.stl)")
         project_button = QPushButton("Export Project (.json)")
         motor_button.clicked.connect(self.motor_export_requested)
         stl_button.clicked.connect(self.stl_export_requested)
         project_button.clicked.connect(self.project_export_requested)
+        self.motor_export_button = motor_button
+        self.stl_export_button = stl_button
+        self.project_export_button = project_button
         buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
         buttons.addWidget(motor_button)
         buttons.addWidget(stl_button)
         buttons.addWidget(project_button)
+
+        self.simulator = AssemblySimulatorPanel()
+        # Convenient public aliases for automation and tests.
+        self.assembly_view = self.simulator.assembly_view
+        self.telemetry_panel = self.simulator.telemetry_panel
+        self.play_pause_button = self.simulator.play_pause_button
+        self.speed_profile_combo = self.simulator.speed_profile_combo
+        self.speed_combo = self.speed_profile_combo
+        self.pose_slider = self.simulator.pose_slider
+        self.simulation_timer = self.simulator.simulation_timer
+
         layout = QVBoxLayout(self)
-        layout.addWidget(capacity_widget)
-        layout.addWidget(self.bom_table)
-        layout.addWidget(self.z_stack)
-        layout.addLayout(buttons)
-        layout.addStretch(1)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.addWidget(self.top_splitter, 3)
+        layout.addLayout(buttons, 0)
+        layout.addWidget(self.simulator, 7)
+
+    def clear_structural(self) -> None:
+        for label in self.capacity_labels.values():
+            label.setText("—")
+        self.bom_table.setRowCount(0)
+        self.z_stack.setText("Z-stack: not evaluated")
 
     def set_structural(self, report: StructuralReport) -> None:
+        peak_compression = max(report.peak_compression_n.values())
+        buckling_sf = min(report.safety_factors["buckling_a_sf"], report.safety_factors["buckling_b_sf"])
         values = (
             ("Recommended thickness", f"{report.thickness_mm:.1f} mm"),
             ("Stance load capacity", f"{report.stance_load_capacity_n:.2f} N"),
             ("Landing load capacity", f"{report.landing_load_capacity_n:.2f} N"),
             ("Peak tension", f"{max(report.peak_tension_n.values()):.2f} N"),
-            ("Peak compression", f"{max(report.peak_compression_n.values()):.2f} N"),
+            ("Peak compression", f"{peak_compression:.2f} N"),
             ("Peak pin shear", f"{max(report.pin_shear_mpa.values()):.3f} MPa"),
             ("Hole bearing stress", f"{report.hole_bearing_mpa:.3f} MPa"),
-            ("Euler buckling SF", f"{min(report.safety_factors['buckling_a_sf'], report.safety_factors['buckling_b_sf']):.3f}"),
+            ("Euler buckling SF", format_buckling_sf(peak_compression, buckling_sf)),
             ("Overall safety factor", f"{report.overall_safety_factor:.3f}"),
         )
         for name, value in values:
@@ -320,4 +371,5 @@ class ExportPanel(QWidget):
         for row, item in enumerate(report.bom.items):
             for column, value in enumerate((item.category, item.item_id, item.description, str(item.quantity))):
                 self.bom_table.setItem(row, column, QTableWidgetItem(value))
+        self.bom_table.resizeColumnsToContents()
         self.z_stack.setText("Z-stack: " + report.bom.z_stack)
