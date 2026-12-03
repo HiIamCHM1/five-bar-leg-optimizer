@@ -48,6 +48,11 @@ from leg_studio_v2.core.paths import export_path_csv, get_preset, import_path_cs
 from leg_studio_v2.core.types import GOALS, EvalConfig, MultiPathReport, TaskPath
 from leg_studio_v2.engineering.libraries import load_hardware_library, load_material_library, load_motor_catalog
 from leg_studio_v2.engineering.motor_control import export_motor_control, generate_multi_speed
+from leg_studio_v2.engineering.assembly import (
+    build_assembly_geometry,
+    dimensions_from_context,
+    export_assembly_preview,
+)
 from leg_studio_v2.engineering.stl_export import export_link_stls
 from leg_studio_v2.engineering.structural import analyze_structure
 
@@ -357,6 +362,11 @@ class LegStudioWindow(QMainWindow):
         self.fabrication_tolerance = _double(0.5, 0.0, 20.0, " mm")
         self.fabrication_tolerance.valueChanged.connect(self._project_inputs_changed)
         form.addRow("Fabrication tolerance ±", self.fabrication_tolerance)
+        for widget in (self.load_single, self.load_min, self.load_max, self.thickness):
+            widget.valueChanged.connect(self._engineering_inputs_changed)
+        self.load_mode.currentIndexChanged.connect(self._engineering_inputs_changed)
+        self.auto_thickness.toggled.connect(self._engineering_inputs_changed)
+        self.material_combo.currentTextChanged.connect(self._engineering_inputs_changed)
         self.levels.addItem(page, "Level 3: Manufacturability and load")
 
     def _build_workspace(self) -> None:
@@ -530,6 +540,8 @@ class LegStudioWindow(QMainWindow):
         self.design_canvas.current_frame = 0
         self._animation_phase = 0.0
         self.refresh_design()
+        if self.results and self._checked_goals():
+            self._compute_engineering()
 
     def _selected_path_changed(self, row: int) -> None:
         self.design_canvas.set_selected_path(row)
@@ -641,6 +653,18 @@ class LegStudioWindow(QMainWindow):
         custom = self.motor_combo.currentText() == "User-Defined Motor"
         for widget in (self.custom_motor_name, self.custom_motor_kv, self.custom_motor_size):
             widget.setEnabled(custom)
+        self._engineering_inputs_changed()
+
+    def _engineering_inputs_changed(self, *_args) -> None:
+        """Refresh hardware-derived outputs without invalidating kinematic optimization."""
+        if not hasattr(self, "export_panel"):
+            return
+        self.structural_report = None
+        self.motor_profiles = []
+        if self.results and self._checked_goals():
+            self._compute_engineering()
+        else:
+            self._refresh_export_simulator()
 
     def selected_motor(self) -> MotorSelection:
         text = self.motor_combo.currentText()
@@ -672,6 +696,8 @@ class LegStudioWindow(QMainWindow):
         self.loaded_optimization_results = {}
         self.structural_report = None
         self.motor_profiles = []
+        if hasattr(self, "export_panel"):
+            self.export_panel.clear_structural()
         if hasattr(self, "goal_selector"):
             self.goal_selector.blockSignals(True)
             self.goal_selector.clear()
@@ -833,9 +859,39 @@ class LegStudioWindow(QMainWindow):
             self.pose_slider.blockSignals(False)
             self._animation_phase = float(self.design_canvas.current_frame)
             self._update_summary_output()
+            self._refresh_export_simulator()
         except ValueError as error:
             self.warning_banner.setText(str(error))
             self.statusBar().showMessage(str(error), 5000)
+
+    def _refresh_export_simulator(self) -> None:
+        """Publish the active Walk / Preview design without re-optimizing it."""
+        if not hasattr(self, "export_panel"):
+            return
+        params = self.active_display_params
+        report = self.active_display_report
+        path = None
+        path_report = None
+        manufacturing = None
+        profiles = []
+        if params is not None and report is not None and self.paths:
+            path = self.paths[self.walk_path_index]
+            path_report = next(
+                (item for item in report.reports if item.path_name == path.name),
+                report.reports[0] if report.reports else None,
+            )
+            manufacturing = self.current_project().manufacturing
+            if self.motor_profiles and all(item.path_name == path.name for item in self.motor_profiles):
+                profiles = self.motor_profiles
+        self.export_panel.simulator.set_data(
+            params,
+            path,
+            path_report,
+            profiles,
+            manufacturing,
+            self.structural_report,
+            self.selected_motor(),
+        )
 
     def _checked_goals(self) -> tuple[str, ...]:
         return tuple(goal for goal in GOALS if self.goal_checkboxes[goal].isChecked())
@@ -1006,6 +1062,8 @@ class LegStudioWindow(QMainWindow):
         else:
             self.structural_report = None
             self.motor_profiles = []
+            self.export_panel.clear_structural()
+            self._refresh_export_simulator()
 
     def _goal_changed(self, *_args) -> None:
         if self.results and not self._syncing_goals:
@@ -1035,10 +1093,14 @@ class LegStudioWindow(QMainWindow):
         if result is None or not self._checked_goals():
             self.structural_report = None
             self.motor_profiles = []
+            self.export_panel.clear_structural()
+            self._refresh_export_simulator()
             return
         if not result.success:
             self.structural_report = None
             self.motor_profiles = []
+            self.export_panel.clear_structural()
+            self._refresh_export_simulator()
             self.statusBar().showMessage("Engineering outputs are diagnostic-only until dense feasibility passes.", 5000)
             return
         project = self.current_project()
@@ -1072,6 +1134,7 @@ class LegStudioWindow(QMainWindow):
         )
         if self.structural_report is not None:
             self.measurements_panel.set_data(result, self.structural_report, self.motor_profiles)
+        self._refresh_export_simulator()
 
     def _mode_toggled(self, checked: bool) -> None:
         self.set_view_mode("animation" if checked else "view")
@@ -1225,15 +1288,23 @@ class LegStudioWindow(QMainWindow):
         self._warn_if_infeasible_export()
         report = self._compute_structural_for_export()
         result = self.results.get(self.goal_selector.currentText())
-        params = result.params if result is not None else self.current_project().mechanism()
-        return export_link_stls(
+        project = self.current_project()
+        params = result.params if result is not None else project.mechanism()
+        outputs = export_link_stls(
             params.a,
             params.b,
             directory,
             thickness_mm=report.thickness_mm,
-            width_mm=self.current_project().manufacturing.link_width_mm,
-            bore_diameter_mm=self.current_project().manufacturing.bore_diameter_mm,
+            width_mm=project.manufacturing.link_width_mm,
+            bore_diameter_mm=project.manufacturing.bore_diameter_mm,
         )
+        simulator = self.export_panel.simulator
+        geometry = self.export_panel.assembly_view.current_geometry
+        if geometry is None or simulator.params is not params:
+            dimensions = dimensions_from_context(project.manufacturing, report, project.motor)
+            geometry = build_assembly_geometry(params, None, dimensions)
+        outputs["assembly_preview"] = export_assembly_preview(geometry, directory)
+        return outputs
 
     def export_project(self, destination: str | Path) -> Path:
         self._warn_if_infeasible_export()

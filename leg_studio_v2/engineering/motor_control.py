@@ -56,6 +56,7 @@ class MotorControlProfile:
     direction: np.ndarray
     torque_nm: np.ndarray
     requirements: tuple[MotorRequirement, MotorRequirement]
+    foot_mm: np.ndarray
 
 
 def generate_motor_profile(
@@ -115,6 +116,7 @@ def generate_motor_profile(
         direction,
         torque,
         requirements,
+        feet,
     )
 
 
