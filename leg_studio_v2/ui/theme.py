@@ -14,7 +14,7 @@ import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.colors import to_rgba
 from PySide6.QtCore import QCoreApplication, QSettings, Qt
-from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPalette
+from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics, QIcon, QPainter, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -230,6 +230,14 @@ def build_stylesheet() -> str:
     icon_suffix = "" if current_theme() == "dark" else "-light"
     down_icon = (icons / f"arrow-down{icon_suffix}.svg").as_posix()
     up_icon = (icons / f"arrow-up{icon_suffix}.svg").as_posix()
+    app = QApplication.instance()
+    font = app.font() if app is not None else QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
+    metrics = QFontMetrics(font)
+    # QSS heights are content-box heights: Fusion adds padding and borders on
+    # top. Derive the minimum from the actual system font instead of allowing
+    # the native toolbox button's smaller, descender-clipping default.
+    toolbox_min_height = metrics.height()
+    group_title_margin = metrics.height() + 6
     return f"""
         QMainWindow, QDialog {{ background-color: {c.WINDOW}; }}
         QWidget {{ color: {c.TEXT}; selection-background-color: {c.HIGHLIGHT}; }}
@@ -239,15 +247,15 @@ def build_stylesheet() -> str:
             background-color: {c.PANEL};
             border: 1px solid {c.BORDER};
             border-radius: 6px;
-            margin-top: 14px;
-            padding-top: 10px;
+            margin-top: {group_title_margin}px;
+            padding-top: 6px;
         }}
         QGroupBox::title {{
             subcontrol-origin: margin;
             subcontrol-position: top left;
             left: 8px;
-            top: 1px;
-            padding: 0 4px;
+            top: 0px;
+            padding: 1px 4px;
             color: {c.TEXT};
             background-color: {c.PANEL};
             font-weight: 600;
@@ -341,6 +349,7 @@ def build_stylesheet() -> str:
             border: 1px solid {c.BORDER};
             border-radius: 4px;
             padding: 7px;
+            min-height: {toolbox_min_height}px;
         }}
         QToolBox::tab:hover {{ background-color: {c.BUTTON_HOVER}; }}
         QToolBox::tab:selected {{ background-color: {c.HIGHLIGHT}; color: {c.HIGHLIGHTED_TEXT}; }}
@@ -557,7 +566,7 @@ def configure_tab_widget(tabs: QTabWidget) -> None:
     bar.setExpanding(False)
     for index in range(tabs.count()):
         title = tabs.tabText(index)
-        tabs.setTabToolTip(index, title)
+        tabs.setTabToolTip(index, title.replace("&&", "&"))
 
 
 def configure_combo_box(combo: QComboBox, minimum_characters: int = 14) -> None:

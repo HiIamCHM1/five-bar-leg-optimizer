@@ -57,6 +57,7 @@ def active_simulator(window: LegStudioWindow, *, sample_rate_hz: float = 20.0):
         project.paths[0],
         project.eval_config,
         sample_rate_hz=sample_rate_hz,
+        speed_scales=(0.25, 0.5, 1.0, 1.5, 2.0),
         foot_load_n=project.load.design_load_n,
     )
     window.motor_profiles = profiles
@@ -125,6 +126,9 @@ def test_assembly_geometry_has_real_parts_and_distinct_z_layers() -> None:
 def test_speed_profile_switch_updates_time_axis_peaks_and_telemetry(window: LegStudioWindow) -> None:
     simulator = active_simulator(window)
     combo = simulator.speed_profile_combo
+    assert [combo.itemText(index) for index in range(combo.count())] == [
+        "0.25x", "0.5x", "1.0x", "1.5x", "2.0x"
+    ]
     combo.setCurrentText("0.5x")
     slow = simulator.current_profile
     assert slow is not None and slow.speed_scale == 0.5
@@ -143,7 +147,7 @@ def test_pose_slider_timer_geometry_telemetry_cursor_and_camera_stay_synced(wind
     simulator.speed_profile_combo.setCurrentText("1.0x")
     simulator.pose_slider.setValue(0)
     before = simulator.assembly_view.current_geometry.components["a_L"].copy()
-    simulator.assembly_view.ax.view_init(elev=31.0, azim=-17.0)
+    simulator.assembly_view.set_camera_orbit(31.0, -17.0)
     simulator.pose_slider.setValue(1)
     after = simulator.assembly_view.current_geometry.components["a_L"].copy()
     assert not np.allclose(before, after)
@@ -156,21 +160,28 @@ def test_pose_slider_timer_geometry_telemetry_cursor_and_camera_stay_synced(wind
     assert f"q2 = {np.rad2deg(profile.q_rad[1, 1]):.1f} deg" in simulator.telemetry_panel.motor_b_label.text()
     assert "RPM" in simulator.telemetry_panel.motor_a_label.text()
     assert "N·m" in simulator.telemetry_panel.motor_b_label.text()
-    assert simulator.assembly_view.ax.elev == pytest.approx(31.0)
-    assert simulator.assembly_view.ax.azim == pytest.approx(-17.0)
+    camera = simulator.assembly_view.camera_params()
+    assert camera["elevation"] == pytest.approx(31.0)
+    assert camera["azimuth"] == pytest.approx(-17.0)
     old_frame = simulator.current_frame
     simulator._advance_frame()
+    simulator._advance_frame()
     assert simulator.current_frame != old_frame
-    assert simulator.simulation_timer.interval() == 50
+    assert simulator.simulation_timer.interval() == 33
     simulator.play_pause_button.setChecked(True)
     assert simulator.simulation_timer.isActive()
+    for _ in range(5):
+        simulator._advance_frame()
+    unchanged = simulator.assembly_view.camera_params()
+    for key in ("center", "distance", "fov", "elevation", "azimuth"):
+        assert unchanged[key] == pytest.approx(camera[key])
     simulator.play_pause_button.setChecked(False)
     assert not simulator.simulation_timer.isActive()
-    simulator.assembly_view.canvas.draw()
     simulator.telemetry_panel.waveform_canvas.draw()
     for preset, expected in (("Isometric 3D", (22.0, -55.0)), ("Front (X-Y)", (0.0, -90.0)), ("Side Z-Stack (Y-Z)", (5.0, 0.0))):
         simulator.assembly_view.set_camera(preset)
-        assert (simulator.assembly_view.ax.elev, simulator.assembly_view.ax.azim) == expected
+        camera = simulator.assembly_view.camera_params()
+        assert (camera["elevation"], camera["azimuth"]) == expected
 
 
 def test_stl_export_writes_flat_links_and_assembled_preview(window: LegStudioWindow, tmp_path: Path) -> None:

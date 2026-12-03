@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import (
     QApplication,
+    QAbstractButton,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -73,6 +74,60 @@ from .theme import (
     set_status,
     theme_navigation_toolbar,
 )
+
+
+class ElidingToolBox(QToolBox):
+    """QToolBox with font-metric-aware headers and lossless elision."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._full_titles: list[str] = []
+        self._syncing_titles = False
+
+    def addItem(self, page: QWidget, title: str) -> int:
+        index = super().addItem(page, title)
+        self._full_titles.insert(index, title)
+        self.setItemToolTip(index, title)
+        return index
+
+    def fullItemText(self, index: int) -> str:
+        """Return the untruncated title even when the visible header is elided."""
+        return self._full_titles[index]
+
+    def refresh_headers(self) -> None:
+        if self._syncing_titles:
+            return
+        buttons = [
+            button for button in self.findChildren(QAbstractButton)
+            if button.parent() is self and button.metaObject().className() == "QToolBoxButton"
+        ]
+        if len(buttons) != len(self._full_titles):
+            return
+        self._syncing_titles = True
+        try:
+            for index, (title, button) in enumerate(zip(self._full_titles, buttons)):
+                # QToolBox's private layout ignores QSS min-height on some
+                # Qt/macOS versions. Mirror the font-derived minimum on the
+                # button; this is not a fixed pixel height and scales with DPI.
+                button.setMinimumHeight(button.fontMetrics().height() + 16)
+                # QSS contributes 7 px per side; retain a small allowance for
+                # Fusion's native focus/arrow chrome. Never truncate silently.
+                available = max(0, button.width() - 24)
+                visible = button.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, available)
+                if self.itemText(index) != visible:
+                    self.setItemText(index, visible)
+                self.setItemToolTip(index, title)
+                button.setToolTip(title)
+        finally:
+            self._syncing_titles = False
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.refresh_headers()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.refresh_headers()
 
 
 class OptimizeWorker(QObject):
@@ -154,7 +209,7 @@ class LegStudioWindow(QMainWindow):
         # font metrics. The splitter may still widen it; it can never truncate
         # a Level heading at the default font.
         title_width = max(
-            self.fontMetrics().horizontalAdvance(self.levels.itemText(index).replace("\n", " "))
+            self.fontMetrics().horizontalAdvance(self.levels.fullItemText(index).replace("\n", " "))
             for index in range(self.levels.count())
         )
         # QToolBox reserves native arrow/padding space beyond its QSS padding.
@@ -212,11 +267,13 @@ class LegStudioWindow(QMainWindow):
         save_theme(theme)
         self.theme_actions[theme].setChecked(True)
         retheme_widget_tree(self, previous)
+        self.export_panel.assembly_view.retheme()
+        self.levels.refresh_headers()
 
     def _build_sidebar(self) -> None:
         self.sidebar = QWidget()
         layout = QVBoxLayout(self.sidebar)
-        self.levels = QToolBox()
+        self.levels = ElidingToolBox()
         self.levels.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         layout.addWidget(self.levels)
         self._build_level1()
@@ -444,6 +501,9 @@ class LegStudioWindow(QMainWindow):
         self.show_default_design = QCheckBox("Show Default Design")
         self.show_default_design.setChecked(False)
         self.show_default_design.toggled.connect(self.refresh_design)
+        self.show_legend = QCheckBox("Show Legend")
+        self.show_legend.setChecked(True)
+        self.show_legend.setToolTip("Show or hide the compact in-canvas legend")
         self.play_pause_button = QPushButton("Play")
         self.play_pause_button.setCheckable(True)
         self.play_pause_button.toggled.connect(self._playback_toggled)
@@ -456,6 +516,7 @@ class LegStudioWindow(QMainWindow):
         self.pose_slider.valueChanged.connect(self.design_pose_changed)
         controls.addWidget(self.mode_button)
         controls.addWidget(self.show_default_design)
+        controls.addWidget(self.show_legend)
         controls.addWidget(self.play_pause_button)
         controls.addWidget(QLabel("Speed"))
         controls.addWidget(self.speed_combo)
@@ -463,6 +524,7 @@ class LegStudioWindow(QMainWindow):
         controls.addWidget(self.pose_slider, 1)
         design_layout.addLayout(controls)
         self.design_canvas = LegCanvas()
+        self.show_legend.toggled.connect(self.design_canvas.set_legend_visible)
         self.design_toolbar = NavigationToolbar2QT(self.design_canvas, design_page)
         self.design_canvas.set_toolbar(self.design_toolbar)
         theme_navigation_toolbar(self.design_toolbar)
@@ -482,19 +544,19 @@ class LegStudioWindow(QMainWindow):
         right_layout.addStretch(1)
         body.addWidget(right_panel, 0)
         design_layout.addLayout(body, 1)
-        self.tabs.addTab(design_page, "Design & Motion")
+        self.tabs.addTab(design_page, "Design && Motion")
         self.margins_panel = MarginsPanel()
         self.violations_panel = ViolationsPanel()
         self.diagnostics_panel = self.margins_panel  # Prompt 5 compatibility alias.
         self.tabs.addTab(self.margins_panel, "Margins")
         self.tabs.addTab(self.violations_panel, "Violations")
         self.measurements_panel = MeasurementsPanel()
-        self.tabs.addTab(self.measurements_panel, "Measurements & Multi-Speed")
+        self.tabs.addTab(self.measurements_panel, "Measurements && Multi-Speed")
         self.export_panel = ExportPanel()
         self.export_panel.motor_export_requested.connect(self.export_motor_dialog)
         self.export_panel.stl_export_requested.connect(self.export_stl_dialog)
         self.export_panel.project_export_requested.connect(self.save_project_dialog)
-        self.tabs.addTab(self.export_panel, "Load Capacity, Assembly BOM & Exports")
+        self.tabs.addTab(self.export_panel, "Load Capacity, Assembly BOM && Exports")
         configure_tab_widget(self.tabs)
 
     def _build_goal_comparison_panel(self) -> QGroupBox:
@@ -1197,6 +1259,7 @@ class LegStudioWindow(QMainWindow):
             result.params,
             selected_path,
             project.eval_config,
+            speed_scales=(0.25, 0.5, 1.0, 1.5, 2.0),
             foot_load_n=project.load.design_load_n,
             motor=motor,
         )

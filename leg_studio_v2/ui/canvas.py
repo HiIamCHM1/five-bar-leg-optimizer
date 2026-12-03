@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-import textwrap
 
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -49,13 +48,12 @@ class LegCanvas(FigureCanvasQTAgg):
     status_message = Signal(str)
 
     def __init__(self, parent=None) -> None:
-        self.figure = Figure(figsize=(8, 6))
+        self.figure = Figure(figsize=(8, 6), constrained_layout=True)
         super().__init__(self.figure)
         self.ax = self.figure.add_subplot(111)
-        # Reserve a dedicated right-hand column for the enlarged legend and
-        # robustness card; neither artist overlaps the plotting axes.
-        self.figure.subplots_adjust(left=0.09, right=0.47, bottom=0.12, top=0.96)
-        self.ax.set_aspect("equal", adjustable="box")
+        # Expanding data limits, rather than shrinking the axes to a square,
+        # keeps equal-aspect engineering geometry large in a wide Qt widget.
+        self.ax.set_aspect("equal", adjustable="datalim")
         self.ax.set_xlabel("x (mm)")
         self.ax.set_ylabel("y (mm)")
         # Fifty-millimetre ticks stay separated with both Segoe UI and the
@@ -99,6 +97,8 @@ class LegCanvas(FigureCanvasQTAgg):
         self._visible_goals: set[str] = set()
         self._linkage_visible = False
         self._pose_assembled = False
+        self._legend_visible = True
+        self._toolbar_home_action = None
 
         self._ground_artist = self.ax.plot([], [], color=COLORS.MUTED, lw=1.6, label="Ground (y = 0 mm)")[0]
         self._chassis_artist = self.ax.plot([], [], lw=3.0, ls="-", color=COLORS.LIGHT)[0]
@@ -139,15 +139,21 @@ class LegCanvas(FigureCanvasQTAgg):
             )
             for name in ("d", "a_left", "a_right", "b_left", "b_right")
         }
-        # Stationary figure-space card: outside the axes and below the legend.
-        self._summary = self.figure.text(
+        for artist in self._bar_labels.values():
+            artist.set_in_layout(False)
+        # Keep the engineering summary as a text artist, but anchor it inside
+        # the axes so it cannot reserve a second, mostly empty figure column.
+        self._summary = self.ax.text(
             0.985,
             0.02,
             "",
+            transform=self.ax.transAxes,
             ha="right",
             va="bottom",
-            fontsize=plot_font_size("small"),
-            bbox={"facecolor": COLORS.PANEL, "alpha": 0.96, "edgecolor": COLORS.BORDER},
+            fontsize=max(8.0, plot_font_size("legend") - 3.5),
+            color=COLORS.TEXT,
+            zorder=20,
+            bbox={"facecolor": COLORS.PANEL, "alpha": 0.88, "edgecolor": COLORS.BORDER},
         )
         self._status = self.ax.text(
             0.02,
@@ -158,6 +164,8 @@ class LegCanvas(FigureCanvasQTAgg):
             color=COLORS.ERROR,
             bbox={"facecolor": COLORS.PANEL, "alpha": 0.96, "edgecolor": "none"},
         )
+        self._summary.set_in_layout(False)
+        self._status.set_in_layout(False)
         self._margin_artists = [
             Rectangle((0, 0), 1, 1, facecolor=COLORS.ERROR, alpha=0.16, edgecolor="none")
             for _ in range(3)
@@ -173,8 +181,8 @@ class LegCanvas(FigureCanvasQTAgg):
         self._motor_artist.set_visible(False)
         self._ground_artist.set_visible(False)
         self._clear_main_linkage()
-        self.ax.set_xlim(-15.0, 255.0)
-        self.ax.set_ylim(-15.0, 255.0)
+        self.ax.set_xlim(-12.0, 252.0)
+        self.ax.set_ylim(-12.0, 252.0)
         self._anchored_limits = (self.ax.get_xlim(), self.ax.get_ylim())
         configure_canvas(self)
 
@@ -202,6 +210,103 @@ class LegCanvas(FigureCanvasQTAgg):
 
     def set_toolbar(self, toolbar) -> None:
         self.toolbar = toolbar
+        # NavigationToolbar2QT constructs its own Home action and connects the
+        # built-in handler first. Appending this adapter keeps that normal stack
+        # behavior, then replaces the restored startup view with the current fit.
+        # No method monkeypatching (or app-owned toolbar subclass) is required.
+        home_action = next((action for action in toolbar.actions() if action.text() == "Home"), None)
+        if home_action is not None and home_action is not self._toolbar_home_action:
+            home_action.triggered.connect(self._toolbar_home_requested)
+            self._toolbar_home_action = home_action
+
+    def _toolbar_home_requested(self, _checked: bool = False) -> None:
+        self.reset_view()
+
+    def _manually_positioned(self) -> bool:
+        current_limits = (self.ax.get_xlim(), self.ax.get_ylim())
+        return not all(
+            np.allclose(current, anchored, rtol=0.0, atol=1e-9)
+            for current, anchored in zip(current_limits, self._anchored_limits)
+        )
+
+    def _fit_view(self) -> None:
+        """Fit the packaging box with 5% minimum margins at equal scale."""
+        box = self.box
+        if box is None:
+            x_min, x_max, y_min, y_max = 0.0, 240.0, 0.0, 240.0
+        else:
+            x_min, x_max, y_min, y_max = box.x_min, box.x_max, box.y_min, box.y_max
+        base = np.array(
+            [
+                x_min - 0.05 * (x_max - x_min),
+                x_max + 0.05 * (x_max - x_min),
+                y_min - 0.05 * (y_max - y_min),
+                y_max + 0.05 * (y_max - y_min),
+            ],
+            dtype=float,
+        )
+        center_x = (x_min + x_max) / 2.0
+        center_y = (y_min + y_max) / 2.0
+        base_width = base[1] - base[0]
+        base_height = base[3] - base[2]
+
+        # Tick labels participate in constrained layout. Start each pass from
+        # the sane, unmagnified box so a previous manual zoom cannot create huge
+        # tick labels and feed back into a collapsed axes rectangle. One bounded
+        # correction compensates for Matplotlib's datalim adjustment heuristic.
+        scale = 1.0
+        for _ in range(2):
+            self.ax.set_aspect("auto")
+            self.ax.set_xlim(base[0], base[1])
+            self.ax.set_ylim(base[2], base[3])
+            self.ax.set_autoscale_on(False)
+            self.draw()
+            axes_width = float(self.ax.bbox.width)
+            axes_height = float(self.ax.bbox.height)
+            if axes_width <= 0.0 or axes_height <= 0.0:
+                self.ax.set_aspect("equal", adjustable="datalim")
+                return
+            axes_ratio = axes_width / axes_height
+            fit_width = base_width * scale
+            fit_height = base_height * scale
+            if fit_width / fit_height < axes_ratio:
+                fit_width = fit_height * axes_ratio
+            else:
+                fit_height = fit_width / axes_ratio
+            self.ax.set_aspect("equal", adjustable="datalim")
+            self.ax.set_xlim(center_x - fit_width / 2.0, center_x + fit_width / 2.0)
+            self.ax.set_ylim(center_y - fit_height / 2.0, center_y + fit_height / 2.0)
+            self.draw()
+
+            actual_x = self.ax.get_xlim()
+            actual_y = self.ax.get_ylim()
+            tolerance = 1e-8 * max(fit_width, fit_height)
+            corrections = []
+            if actual_x[0] > base[0] + tolerance or actual_x[1] < base[1] - tolerance:
+                corrections.append(fit_width / max(actual_x[1] - actual_x[0], 1e-12))
+            if actual_y[0] > base[2] + tolerance or actual_y[1] < base[3] - tolerance:
+                corrections.append(fit_height / max(actual_y[1] - actual_y[0], 1e-12))
+            if not corrections:
+                break
+            scale = min(1.15, scale * max(corrections))
+
+        self._anchored_limits = (self.ax.get_xlim(), self.ax.get_ylim())
+
+    def reset_view(self) -> None:
+        """Restore the automatic packaging fit after pan, zoom, or resize."""
+        self._fit_view()
+        self.draw_idle()
+
+    def set_legend_visible(self, visible: bool) -> None:
+        """Show or hide the in-axes legend without changing the axes layout."""
+        self._legend_visible = bool(visible)
+        legend = self.ax.get_legend()
+        if legend is None and self._legend_visible:
+            self._sync_legend()
+            legend = self.ax.get_legend()
+        if legend is not None:
+            legend.set_visible(self._legend_visible)
+        self.draw_idle()
 
     def set_design(
         self,
@@ -278,19 +383,10 @@ class LegCanvas(FigureCanvasQTAgg):
             self._motor_artist.set_data([], [])
             self._chassis_artist.set_data([], [])
 
-        self._update_summary(resolved, feasibility_verdict)
-        self._sync_legend()
         # Re-anchor only while the viewport is at its previous automatic view.
         # Scroll, drag-pan, and navigation-toolbar changes are left untouched.
-        current_limits = (self.ax.get_xlim(), self.ax.get_ylim())
-        manually_positioned = not all(
-            np.allclose(current, anchored, rtol=0.0, atol=1e-9)
-            for current, anchored in zip(current_limits, self._anchored_limits)
-        )
-        if not manually_positioned:
-            self.ax.set_xlim(-15.0, box.width_mm + 15.0)
-            self.ax.set_ylim(-15.0, box.height_mm + 15.0)
-            self._anchored_limits = (self.ax.get_xlim(), self.ax.get_ylim())
+        if not self._manually_positioned():
+            self._fit_view()
         self.current_frame = min(self.current_frame, max(0, self.frame_count - 1))
         self._clear_main_linkage()
         self._update_label_visibility()
@@ -299,6 +395,8 @@ class LegCanvas(FigureCanvasQTAgg):
             self.show_pose(self.current_frame)
         else:
             self._update_overlay_poses()
+        self._update_summary(resolved, feasibility_verdict)
+        self._sync_legend()
         self.draw_idle()
 
     def _update_summary(
@@ -354,61 +452,80 @@ class LegCanvas(FigureCanvasQTAgg):
         handles.extend(self._path_artists)
         legend = self.ax.legend(
             handles=handles,
-            loc="upper left",
-            bbox_to_anchor=(1.03, 1.0),
-            fontsize=plot_font_size("legend"),
-            handlelength=2.4,
-            markerscale=1.25,
-            labelspacing=0.6,
-            framealpha=0.95,
-            borderaxespad=0.4,
+            loc=self._least_crowded_legend_corner(),
+            fontsize=max(8.0, plot_font_size("legend") - 3.5),
+            handlelength=1.8,
+            markerscale=1.0,
+            labelspacing=0.35,
+            framealpha=0.88,
+            borderaxespad=0.35,
         )
         style_legend(legend)
-        self._fit_legend_to_canvas()
+        legend.get_frame().set_alpha(0.88)
+        legend.set_in_layout(False)
+        legend.set_visible(self._legend_visible)
+
+    def _least_crowded_legend_corner(self) -> str:
+        """Choose an inside corner using sampled scene geometry occupancy."""
+        corners = ("upper left", "upper right", "lower left", "lower right")
+        available = [
+            corner
+            for corner in corners
+            if not (corner == "upper left" and self._status.get_text())
+            and not (corner == "lower right" and self._summary.get_text())
+        ]
+        artists = [
+            self._ground_artist,
+            self._chassis_artist,
+            *self._bar_artists,
+            self._joint_artist,
+            self._foot_artist,
+            self._motor_artist,
+            *self._path_artists,
+        ]
+        for overlay in self._overlay_artists.values():
+            artists.extend(overlay)
+        samples = []
+        for artist in artists:
+            if not artist.get_visible():
+                continue
+            x, y = artist.get_data()
+            points = np.column_stack((np.asarray(x, dtype=float), np.asarray(y, dtype=float)))
+            if not len(points) or not np.all(np.isfinite(points)):
+                continue
+            if len(points) == 1:
+                samples.append(points)
+            else:
+                samples.extend(np.linspace(start, end, 8) for start, end in zip(points[:-1], points[1:]))
+        if self._box_artist.get_visible():
+            x0 = self._box_artist.get_x()
+            y0 = self._box_artist.get_y()
+            x1 = x0 + self._box_artist.get_width()
+            y1 = y0 + self._box_artist.get_height()
+            box_points = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]])
+            samples.extend(np.linspace(start, end, 12) for start, end in zip(box_points[:-1], box_points[1:]))
+        if not samples:
+            return "lower left"
+        display_points = self.ax.transData.transform(np.vstack(samples))
+        axes_points = self.ax.transAxes.inverted().transform(display_points)
+
+        def occupancy(corner: str) -> int:
+            in_x = axes_points[:, 0] >= 0.52 if "right" in corner else axes_points[:, 0] <= 0.48
+            in_y = axes_points[:, 1] >= 0.48 if "upper" in corner else axes_points[:, 1] <= 0.52
+            return int(np.count_nonzero(in_x & in_y))
+
+        return min(available, key=occupancy)
 
     def resizeEvent(self, event) -> None:
+        if not hasattr(self, "_anchored_limits"):
+            super().resizeEvent(event)
+            return
+        manually_positioned = self._manually_positioned()
         super().resizeEvent(event)
-        self._fit_legend_to_canvas()
-
-    def _fit_legend_to_canvas(self) -> None:
-        """Fit legend text by shrinking, then wrapping without losing labels."""
-        legend = self.ax.get_legend()
-        if legend is None:
-            return
-        texts = legend.get_texts()
-        if not texts:
-            return
-        if not hasattr(legend, "_leg_studio_unwrapped_labels"):
-            legend._leg_studio_unwrapped_labels = [text.get_text() for text in texts]
-        original_labels = legend._leg_studio_unwrapped_labels
-        base_size = plot_font_size("legend")
-        for text, label in zip(texts, original_labels):
-            text.set_text(label)
-            text.set_fontsize(base_size)
-        self.draw()
-        bounds = legend.get_window_extent(self.get_renderer())
-        available = float(self.figure.bbox.x1 - bounds.x0 - 2.0)
-        if bounds.width <= 0.0 or available >= bounds.width:
-            return
-
-        fitted_size = max(8.0, base_size * available / bounds.width * 0.96)
-        for text in texts:
-            text.set_fontsize(fitted_size)
-        self.draw()
-        bounds = legend.get_window_extent(self.get_renderer())
-        available = float(self.figure.bbox.x1 - bounds.x0 - 2.0)
-        if available >= bounds.width:
-            return
-
-        # At splitter-narrowed sizes even 8 pt may be too wide. Wrap the full
-        # labels instead of clipping or hiding them; restore originals on grow.
-        pixels_per_point = self.figure.dpi / 72.0
-        handle_allowance = 5.0 * fitted_size * pixels_per_point
-        text_width = max(20.0, available - handle_allowance)
-        columns = max(6, int(text_width / max(1.0, fitted_size * pixels_per_point * 0.60)))
-        for text, label in zip(texts, original_labels):
-            text.set_text("\n".join(textwrap.wrap(label, columns, break_on_hyphens=False)) or label)
-        self.draw_idle()
+        if not manually_positioned:
+            self._fit_view()
+        # A manual view deliberately retains Matplotlib's resize adjustment;
+        # most importantly, it is never replaced by the automatic box fit.
 
     @property
     def frame_count(self) -> int:

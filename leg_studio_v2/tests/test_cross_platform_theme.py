@@ -152,7 +152,7 @@ def test_tabs_have_separate_padded_titles_scroll_fallback_and_tooltips(window):
         assert tabs.tabBar().usesScrollButtons()
         assert tabs.tabBar().elideMode() == Qt.TextElideMode.ElideNone
         for index in range(tabs.count()):
-            assert tabs.tabToolTip(index) == tabs.tabText(index)
+            assert tabs.tabToolTip(index) == tabs.tabText(index).replace("&&", "&")
             assert tabs.tabBar().tabRect(index).width() > 0
 
 
@@ -205,7 +205,6 @@ def test_every_matplotlib_figure_uses_the_current_theme(window):
         window.margins_panel.canvas,
         window.violations_panel.canvas,
         window.measurements_panel.canvas,
-        window.export_panel.assembly_view.canvas,
         window.export_panel.telemetry_panel.waveform_canvas,
     )
     for canvas in panels:
@@ -230,9 +229,6 @@ def test_theme_menu_defaults_to_light_switches_live_and_persists(window, qapp):
     canvas = window.design_canvas
     original_project = project_to_dict(window.current_project())
     margin_alpha = canvas._margin_artists[0].get_facecolor()[3]
-    assembly = window.export_panel.assembly_view
-    assert "a_L" in assembly.collections
-
     window.theme_actions["dark"].trigger()
     qapp.processEvents()
     assert current_theme() == "dark"
@@ -251,9 +247,6 @@ def test_theme_menu_defaults_to_light_switches_live_and_persists(window, qapp):
     assert canvas._box_artist.get_edgecolor() == pytest.approx(to_rgba(COLORS.LIGHT))
     assert canvas._margin_artists[0].get_facecolor()[3] == pytest.approx(margin_alpha)
     assert canvas._summary.get_bbox_patch().get_facecolor()[:3] == pytest.approx(to_rgb(COLORS.PANEL))
-    assert assembly.collections["a_L"].get_facecolor()[0] == pytest.approx(to_rgba(COLORS.BLUE, 0.94))
-    assert assembly.collections["motor_b"].get_facecolor()[0] == pytest.approx(to_rgba(COLORS.BADGE_HOLD, 0.94))
-    assert assembly.collections["b_R"].get_facecolor()[0] == pytest.approx(to_rgba(COLORS.DISTAL_RIGHT, 0.94))
     assert project_to_dict(window.current_project()) == original_project
 
     window.theme_actions["light"].trigger()
@@ -283,7 +276,7 @@ def test_measurement_tables_stretch_and_combo_values_have_full_tooltips(window):
     assert combo.minimumContentsLength() >= len("maximize_robustness")
 
 
-def test_legend_wraps_full_labels_instead_of_clipping_at_narrow_canvas(window):
+def test_compact_legend_stays_inside_axes_and_toggles_without_moving_them(window):
     window.add_preset_path()
     window.show_default_design.setChecked(True)
     canvas = window.design_canvas
@@ -291,10 +284,17 @@ def test_legend_wraps_full_labels_instead_of_clipping_at_narrow_canvas(window):
     canvas.draw()
     legend = canvas.ax.get_legend()
     bounds = legend.get_window_extent(canvas.get_renderer())
-    assert bounds.x1 <= canvas.figure.bbox.x1 + 1.0
-    assert any("\n" in text.get_text() for text in legend.get_texts())
-    for text in legend.get_texts():
-        assert "…" not in text.get_text()
+    assert bounds.x0 >= canvas.ax.bbox.x0 - 1.0
+    assert bounds.x1 <= canvas.ax.bbox.x1 + 1.0
+    assert bounds.y0 >= canvas.ax.bbox.y0 - 1.0
+    assert bounds.y1 <= canvas.ax.bbox.y1 + 1.0
+    assert all("…" not in text.get_text() for text in legend.get_texts())
+    position = canvas.ax.get_position().bounds
+    window.show_legend.setChecked(False)
+    assert not legend.get_visible()
+    assert canvas.ax.get_position().bounds == position
+    window.show_legend.setChecked(True)
+    assert legend.get_visible()
 
 
 def test_direct_window_construction_installs_fusion_before_qmainwindow(qapp, monkeypatch):

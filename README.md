@@ -12,7 +12,7 @@ Five-Bar Leg Studio V2 combines closed-path kinematic design, three-goal optimiz
 
 - Python 3.11 or newer
 - A desktop environment supported by PySide6/Qt
-- Dependencies listed in [`leg_studio_v2/requirements.txt`](leg_studio_v2/requirements.txt): NumPy, SciPy, Matplotlib, and PySide6
+- Dependencies listed in [`leg_studio_v2/requirements.txt`](leg_studio_v2/requirements.txt): NumPy, SciPy, Matplotlib, PySide6, pyqtgraph, and PyOpenGL
 
 ### Clone only the standalone V2 branch
 
@@ -56,7 +56,7 @@ python -m venv .venv
 
 ### Interactive 3D assembly simulator
 
-The **Load Capacity, Assembly BOM & Exports** tab contains a real-dimension 3D/2.5D model of the active Walk / Preview Path:
+The **Load Capacity, Assembly BOM & Exports** tab contains a real-dimension, depth-buffered OpenGL model of the active Walk / Preview Path:
 
 - Semi-transparent ground plane and closed 3D target foot path
 - Front and rear hip mounting plates
@@ -68,13 +68,14 @@ The **Load Capacity, Assembly BOM & Exports** tab contains a real-dimension 3D/2
 
 | Control | Behavior |
 | ------- | -------- |
-| Play / Pause | Runs the assembly on a 50 ms / 20 FPS timer |
-| Speed Profile | Selects the same `0.5x`, `1.0x`, `1.5x`, or `2.0x` profile used by motor-control exports |
+| Play / Pause | Targets 30 FPS OpenGL playback, with telemetry redraws throttled independently |
+| Speed Profile | Previews `0.25x`–`2.0x`; the `0.5x`, `1.0x`, `1.5x`, and `2.0x` profiles remain the motor-control export set |
 | Pose | Scrubs to any profile sample and synchronizes every display |
-| Isometric 3D | Shows the complete assembly at `elev=22`, `azim=-55` |
-| Front (X-Y) | Shows planar leg motion at `elev=0`, `azim=-90` |
-| Side Z-Stack (Y-Z) | Shows layer spacing at `elev=5`, `azim=0` |
-| Mouse drag | Orbits the 3D camera; the angle is preserved during playback |
+| Isometric 3D | Sets the complete-assembly camera at `elev=22`, `azim=-55` |
+| Front (X-Y) | Sets the planar camera at `elev=0`, `azim=-90` |
+| Side Z-Stack (Y-Z) | Sets the layer-spacing camera at `elev=5`, `azim=0` |
+| Reset view | Fits the complete assembly without changing the current pose |
+| Mouse drag / wheel | Orbits, pans, and zooms freely, including during playback; animation never resets the camera |
 
 ### Synchronized motor-control dashboard
 
@@ -184,6 +185,10 @@ Run `python -m leg_studio_v2` from the repository root, not from inside the pack
 ### Qt cannot open a display
 
 Use a normal desktop session for the interactive application. Set `QT_QPA_PLATFORM=offscreen` only for automated tests or headless smoke checks.
+
+### The OpenGL assembly view is unavailable
+
+Install `pyqtgraph` and `PyOpenGL` from `requirements.txt` and use a desktop session with OpenGL 2.1 or newer. If context creation fails, the app keeps telemetry and export controls available and shows a clear fallback message instead of crashing.
 
 ### Motor profiles or engineering outputs are unavailable
 

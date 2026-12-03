@@ -89,7 +89,9 @@ def test_box_is_origin_locked_and_motor_wall_violations_are_visible(window: LegS
     project = window.current_project()
     assert project.mount.distance == pytest.approx(145.0)
     assert (project.box.x_min, project.box.x_max) == (0.0, 240.0)
-    assert window.design_canvas.ax.get_xlim() == (-15.0, 255.0)
+    x_limits = window.design_canvas.ax.get_xlim()
+    assert x_limits[0] <= -12.0 and x_limits[1] >= 252.0
+    assert window.design_canvas.ax.get_ylim() == pytest.approx((-12.0, 252.0))
     assert window.design_canvas._box_artist.get_x() == 0.0
     assert window.design_canvas._box_artist.get_width() == 240.0
 
@@ -204,24 +206,26 @@ def test_animation_play_pause_and_fractional_speed_steps(window: LegStudioWindow
     assert all(label.get_visible() for label in window.design_canvas.bar_labels.values())
 
 
-def test_outside_legend_readability_and_reserved_margin(window: LegStudioWindow) -> None:
+def test_inside_legend_and_summary_use_otherwise_dead_canvas_space(window: LegStudioWindow) -> None:
     add_path(window, stair_up())
     window.box_width.setValue(300.0)
     window.box_height.setValue(300.0)
     window.show_default_design.setChecked(True)
-    legend = window.design_canvas.ax.get_legend()
-    assert all(text.get_fontsize() == pytest.approx(plot_font_size("legend")) for text in legend.get_texts())
-    assert legend.handlelength == pytest.approx(2.4)
-    assert legend.markerscale == pytest.approx(1.25)
-    assert legend.labelspacing == pytest.approx(0.6)
-    assert legend.get_frame().get_alpha() == pytest.approx(0.95)
-    assert window.design_canvas.figure.subplotpars.right <= 0.60
     canvas = window.design_canvas
+    legend = canvas.ax.get_legend()
+    assert all(text.get_fontsize() < plot_font_size("legend") for text in legend.get_texts())
+    assert legend.handlelength == pytest.approx(1.8)
+    assert legend.markerscale == pytest.approx(1.0)
+    assert legend.labelspacing == pytest.approx(0.35)
+    assert legend.get_frame().get_alpha() == pytest.approx(0.88)
+    assert canvas.ax.get_position().width * canvas.ax.get_position().height >= 0.75
     canvas.draw()
     renderer = canvas.get_renderer()
     legend_box = legend.get_window_extent(renderer)
     summary_box = canvas._summary.get_window_extent(renderer)
-    assert legend_box.x0 >= canvas.ax.bbox.x1
-    assert legend_box.x1 <= canvas.figure.bbox.x1 + 1.0
-    assert summary_box.x1 <= canvas.figure.bbox.x1 + 1.0
-    assert summary_box.y1 < legend_box.y0
+    for bounds in (legend_box, summary_box):
+        assert bounds.x0 >= canvas.ax.bbox.x0 - 1.0
+        assert bounds.x1 <= canvas.ax.bbox.x1 + 1.0
+        assert bounds.y0 >= canvas.ax.bbox.y0 - 1.0
+        assert bounds.y1 <= canvas.ax.bbox.y1 + 1.0
+    assert not legend_box.overlaps(summary_box)

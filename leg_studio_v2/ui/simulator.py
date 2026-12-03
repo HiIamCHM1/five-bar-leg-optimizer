@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 from matplotlib.figure import Figure
-from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QElapsedTimer, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QGridLayout,
@@ -21,7 +22,6 @@ from PySide6.QtWidgets import (
 
 from leg_studio_v2.core.io_project import MotorSelection
 from leg_studio_v2.engineering.assembly import (
-    AssemblyGeometry,
     build_assembly_geometry,
     dimensions_from_context,
     pose_from_profile,
@@ -31,149 +31,16 @@ from leg_studio_v2.engineering.motor_control import MotorControlProfile
 from .theme import (
     COLORS,
     apply_figure_theme,
-    assembly_part_color,
     create_canvas,
     set_badge,
     set_status,
 )
+from .opengl_assembly import AssemblyView
 
 
-class AssemblyView(QWidget):
-    """Matplotlib 3D view whose camera survives geometry-only animation updates."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.figure = Figure(figsize=(7.2, 5.2))
-        self.canvas = create_canvas(self.figure)
-        self.ax = self.figure.add_subplot(111, projection="3d")
-        self.figure.subplots_adjust(left=0.0, right=1.0, bottom=0.0, top=1.0)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.canvas)
-        self.collections: dict[str, Poly3DCollection] = {}
-        self.current_geometry: AssemblyGeometry | None = None
-        self.path_points = np.zeros((0, 2))
-        self._path_artist = None
-        self._foot_artist = None
-        self._camera = (22.0, -55.0)
-        self.set_camera("Isometric 3D")
-
-    def clear(self) -> None:
-        self.current_geometry = None
-        self.path_points = np.zeros((0, 2))
-        self.collections = {}
-        self._path_artist = None
-        self._foot_artist = None
-        self.ax.clear()
-        self.ax.set_title("3D Assembly — add a Walk / Preview Path and show a design")
-        apply_figure_theme(self.figure)
-        self.canvas.draw_idle()
-
-    def set_camera(self, preset: str) -> None:
-        views = {
-            "Isometric 3D": (22.0, -55.0),
-            "Front (X-Y)": (0.0, -90.0),
-            "Side Z-Stack (Y-Z)": (5.0, 0.0),
-        }
-        elev, azim = views[preset]
-        self._camera = (elev, azim)
-        self.ax.view_init(elev=elev, azim=azim)
-        self.canvas.draw_idle()
-
-    def set_geometry(self, geometry: AssemblyGeometry, path_points: np.ndarray) -> None:
-        """Build static and dynamic artists once for a new mechanism/path."""
-        camera = (float(self.ax.elev), float(self.ax.azim))
-        self.ax.clear()
-        self.current_geometry = geometry
-        self.path_points = np.asarray(path_points, dtype=float).reshape(-1, 2)
-        self.collections = {}
-        for name, triangles in geometry.components.items():
-            collection = Poly3DCollection(
-                triangles,
-                facecolor=assembly_part_color(name),
-                edgecolor=COLORS.MESH_EDGE,
-                linewidth=0.12,
-                alpha=0.36 if name.startswith("hip_") else 0.94,
-            )
-            self.ax.add_collection3d(collection)
-            self.collections[name] = collection
-        self._draw_ground(geometry)
-        points = self.path_points
-        if len(points):
-            closed = np.vstack((points, points[0]))
-            self._path_artist = self.ax.plot(
-                closed[:, 0], closed[:, 1], np.full(len(closed), geometry.z_dist),
-                color=COLORS.ERROR, lw=1.8, ls="--", label="Target foot path",
-            )[0]
-        else:
-            self._path_artist = None
-        foot = geometry.points["foot"]
-        self._foot_artist = self.ax.plot(
-            [foot[0]], [foot[1]], [geometry.z_dist + geometry.dimensions.link_thickness_mm],
-            marker="D", ms=6, color=COLORS.ERROR, linestyle="none",
-        )[0]
-        self._set_limits(geometry)
-        self.ax.set_xlabel("X (mm)", labelpad=2)
-        self.ax.set_ylabel("Y (mm)", labelpad=2)
-        self.ax.set_zlabel("Z-stack (mm)", labelpad=2)
-        self.ax.set_title("Real-dimension 5-bar assembly | distal links offset in Z", pad=4)
-        self.ax.view_init(elev=camera[0], azim=camera[1])
-        self._camera = camera
-        apply_figure_theme(self.figure)
-        self.canvas.draw_idle()
-
-    def update_geometry(self, geometry: AssemblyGeometry) -> None:
-        """Update existing Poly3D artists without resetting a mouse-orbit camera."""
-        if not self.collections or set(self.collections) != set(geometry.components):
-            self.set_geometry(geometry, self.path_points)
-            return
-        camera = (float(self.ax.elev), float(self.ax.azim))
-        self.current_geometry = geometry
-        for name, collection in self.collections.items():
-            collection.set_verts(geometry.components[name])
-        foot = geometry.points["foot"]
-        if self._foot_artist is not None:
-            self._foot_artist.set_data([foot[0]], [foot[1]])
-            self._foot_artist.set_3d_properties(
-                [geometry.z_dist + geometry.dimensions.link_thickness_mm]
-            )
-        # Matplotlib normally preserves these; assigning explicitly also covers
-        # backends that recalculate the view while updating 3D collections.
-        self.ax.view_init(elev=camera[0], azim=camera[1])
-        self.canvas.draw_idle()
-
-    def _draw_ground(self, geometry: AssemblyGeometry) -> None:
-        points = np.asarray(list(geometry.points.values()), dtype=float)
-        x_span = max(float(np.ptp(points[:, 0])), geometry.dimensions.motor_diameter_mm * 2.0, 80.0)
-        x_mid = float(np.mean(points[:, 0]))
-        z_values = [triangle[..., 2].min() for triangle in geometry.components.values()]
-        z_values += [triangle[..., 2].max() for triangle in geometry.components.values()]
-        z_low, z_high = min(z_values), max(z_values)
-        x0, x1 = x_mid - 0.7 * x_span, x_mid + 0.7 * x_span
-        z0, z1 = z_low - 12.0, z_high + 12.0
-        ground = [[(x0, 0.0, z0), (x1, 0.0, z0), (x1, 0.0, z1), (x0, 0.0, z1)]]
-        self.ax.add_collection3d(
-            Poly3DCollection(ground, facecolor=COLORS.LIGHT, edgecolor="none", alpha=0.18)
-        )
-        for x in np.linspace(x0, x1, 9):
-            self.ax.plot([x, x], [0.0, 0.0], [z0, z1], color=COLORS.MUTED, lw=0.35, alpha=0.35)
-        for z in np.linspace(z0, z1, 7):
-            self.ax.plot([x0, x1], [0.0, 0.0], [z, z], color=COLORS.MUTED, lw=0.35, alpha=0.35)
-
-    def _set_limits(self, geometry: AssemblyGeometry) -> None:
-        points = np.asarray(list(geometry.points.values()), dtype=float)
-        if len(self.path_points):
-            points = np.vstack((points, self.path_points))
-        pad = max(18.0, geometry.dimensions.link_width_mm)
-        x_min, x_max = float(np.min(points[:, 0]) - pad), float(np.max(points[:, 0]) + pad)
-        y_max = float(np.max(points[:, 1]) + pad)
-        y_min = min(-0.12 * max(y_max, 80.0), -12.0)
-        vertices = np.concatenate([tri.reshape(-1, 3) for tri in geometry.components.values()], axis=0)
-        z_min, z_max = float(vertices[:, 2].min() - 8.0), float(vertices[:, 2].max() + 8.0)
-        self.ax.set_xlim(x_min, x_max)
-        self.ax.set_ylim(y_min, max(y_max, 50.0))
-        self.ax.set_zlim(z_min, z_max)
-        self.ax.set_box_aspect((x_max - x_min, max(y_max, 50.0) - y_min, max(z_max - z_min, 35.0)))
+def _speed_text(value: float) -> str:
+    """Keep legacy one-decimal labels without rounding 0.25x to 0.2x."""
+    return f"{value:.1f}" if float(value).is_integer() else f"{value:g}"
 
 
 class MotorTelemetryPanel(QWidget):
@@ -278,7 +145,7 @@ class MotorTelemetryPanel(QWidget):
         ]
         self.speed_cursor = self.speed_axis.axvline(0.0, color=COLORS.ERROR, lw=1.1)
         self.torque_cursor = self.torque_axis.axvline(0.0, color=COLORS.ERROR, lw=1.1)
-        self.speed_axis.set_title(f"Motor Speed | {profile.speed_scale:.1f}x")
+        self.speed_axis.set_title(f"Motor Speed | {_speed_text(profile.speed_scale)}x")
         self.speed_axis.set_ylabel("RPM")
         self.torque_axis.set_title("Motor Torque")
         self.torque_axis.set_ylabel("N·m")
@@ -320,7 +187,7 @@ class MotorTelemetryPanel(QWidget):
         pad = max(0.5, 0.10 * (high - low))
         axis.set_ylim(low - pad, high + pad)
 
-    def update_frame(self, index: int, report=None) -> None:
+    def update_frame(self, index: int, report=None, *, redraw: bool = True) -> None:
         if self.profile is None:
             if report is not None and 0 <= index < report.n_samples:
                 q = np.rad2deg(report.q_wrapped[index])
@@ -332,7 +199,7 @@ class MotorTelemetryPanel(QWidget):
         index = int(np.clip(index, 0, len(profile.time_s) - 1))
         t = float(profile.time_s[index])
         self.time_label.setText(
-            f"Time: t = {t:.3f} s / {profile.period_s:.3f} s  |  Speed: {profile.speed_scale:.1f}x"
+            f"Time: t = {t:.3f} s / {profile.period_s:.3f} s  |  Speed: {_speed_text(profile.speed_scale)}x"
         )
         for motor_index, (label, badge) in enumerate(
             ((self.motor_a_label, self.motor_a_direction), (self.motor_b_label, self.motor_b_direction))
@@ -348,11 +215,15 @@ class MotorTelemetryPanel(QWidget):
             )
             arrow = "↺" if direction == "CCW" else "↻" if direction == "CW" else "·"
             badge.setText(f"{direction} {arrow}")
-            set_badge(badge, "ccw" if direction == "CCW" else "cw" if direction == "CW" else "hold")
-        # Only the cursor x arrays change during 20 FPS playback.
+            badge_state = "ccw" if direction == "CCW" else "cw" if direction == "CW" else "hold"
+            if badge.property("badge") != badge_state:
+                set_badge(badge, badge_state)
+        # Cursor data and text stay current at render rate; the simulator
+        # throttles only the expensive Matplotlib canvas repaint to 10 Hz.
         self.speed_cursor.set_xdata([t, t])
         self.torque_cursor.set_xdata([t, t])
-        self.waveform_canvas.draw_idle()
+        if redraw:
+            self.waveform_canvas.draw_idle()
 
 
 class AssemblySimulatorPanel(QWidget):
@@ -360,7 +231,7 @@ class AssemblySimulatorPanel(QWidget):
 
     pose_changed = Signal(int)
 
-    def __init__(self) -> None:
+    def __init__(self, assembly_view: AssemblyView | None = None) -> None:
         super().__init__()
         self.params = None
         self.path = None
@@ -371,7 +242,9 @@ class AssemblySimulatorPanel(QWidget):
         self.motor: MotorSelection | None = None
         self.current_frame = 0
         self._phase = 0.0
-        self.assembly_view = AssemblyView()
+        self._last_telemetry_redraw = 0.0
+        self._playback_clock = QElapsedTimer()
+        self.assembly_view = assembly_view or AssemblyView()
         self.telemetry_panel = MotorTelemetryPanel()
         self.play_pause_button = QPushButton("Play")
         self.play_pause_button.setCheckable(True)
@@ -394,6 +267,10 @@ class AssemblySimulatorPanel(QWidget):
             button.clicked.connect(lambda _checked=False, preset=name: self.assembly_view.set_camera(preset))
             self.camera_buttons[name] = button
             controls.addWidget(button, 1, 2 * index, 1, 2)
+        self.reset_view_button = QPushButton("Reset view")
+        self.reset_view_button.setToolTip("Fit the complete assembly without changing the orbit angles")
+        self.reset_view_button.clicked.connect(self.assembly_view.reset_view)
+        controls.addWidget(self.reset_view_button, 1, 6)
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
@@ -409,7 +286,8 @@ class AssemblySimulatorPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.bottom_splitter)
         self.simulation_timer = QTimer(self)
-        self.simulation_timer.setInterval(50)
+        self.simulation_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.simulation_timer.setInterval(33)
         self.simulation_timer.timeout.connect(self._advance_frame)
         self.play_pause_button.toggled.connect(self._playback_toggled)
         self.speed_profile_combo.currentIndexChanged.connect(self._profile_changed)
@@ -449,11 +327,11 @@ class AssemblySimulatorPanel(QWidget):
         self.speed_profile_combo.clear()
         if self.profiles:
             for profile in self.profiles:
-                self.speed_profile_combo.addItem(f"{profile.speed_scale:.1f}x", profile.speed_scale)
+                self.speed_profile_combo.addItem(f"{_speed_text(profile.speed_scale)}x", profile.speed_scale)
             selected = min(range(len(self.profiles)), key=lambda i: abs(self.profiles[i].speed_scale - previous_speed))
         else:
             for speed in (0.5, 1.0, 1.5, 2.0):
-                self.speed_profile_combo.addItem(f"{speed:.1f}x", speed)
+                self.speed_profile_combo.addItem(f"{_speed_text(speed)}x", speed)
             selected = 1
         self.speed_profile_combo.setCurrentIndex(selected)
         self.speed_profile_combo.blockSignals(False)
@@ -471,8 +349,9 @@ class AssemblySimulatorPanel(QWidget):
         if params is None:
             self.assembly_view.clear()
         else:
-            self.refresh_geometry(rebuild=True)
+            self.refresh_geometry(rebuild=True, force_telemetry=True)
         if was_playing and count > 1:
+            self._playback_clock.restart()
             self.simulation_timer.start()
 
     def _profile_changed(self, index: int) -> None:
@@ -486,30 +365,39 @@ class AssemblySimulatorPanel(QWidget):
         self.pose_slider.setRange(0, max(0, count - 1))
         self.pose_slider.setValue(self.current_frame)
         self.pose_slider.blockSignals(False)
-        self.refresh_geometry()
+        self.refresh_geometry(force_telemetry=True)
 
     def _slider_changed(self, value: int) -> None:
         self.current_frame = int(value)
         self._phase = float(value)
-        self.refresh_geometry()
+        self.refresh_geometry(force_telemetry=True)
         self.pose_changed.emit(int(value))
 
     def _playback_toggled(self, playing: bool) -> None:
         self.play_pause_button.setText("Pause" if playing else "Play")
         if playing and self.frame_count > 1:
+            self._playback_clock.restart()
             self.simulation_timer.start()
         else:
             self.simulation_timer.stop()
+            self._playback_clock.invalidate()
 
     def _advance_frame(self) -> None:
         count = self.frame_count
         if count <= 1:
             return
         profile = self.current_profile
-        # Fixed real-time 50 ms steps: shorter-period profiles therefore play
-        # faster by exactly their exported speed ratio.
-        step = max(1.0, (profile.sample_rate_hz if profile is not None else 20.0) * 0.05)
-        self._phase = (self._phase + step) % count
+        if self._playback_clock.isValid():
+            elapsed_s = self._playback_clock.restart() / 1000.0
+        else:
+            # Deterministic seam for tests and programmatic frame advancement.
+            elapsed_s = self.simulation_timer.interval() / 1000.0
+        if elapsed_s <= 0.0:
+            elapsed_s = self.simulation_timer.interval() / 1000.0
+        # Do not skip most of a cycle after a modal dialog or debugger stall.
+        elapsed_s = min(elapsed_s, 0.25)
+        sample_rate = profile.sample_rate_hz if profile is not None else 20.0
+        self._phase = (self._phase + sample_rate * elapsed_s) % count
         self.current_frame = int(self._phase) % count
         self.pose_slider.blockSignals(True)
         self.pose_slider.setValue(self.current_frame)
@@ -517,7 +405,7 @@ class AssemblySimulatorPanel(QWidget):
         self.refresh_geometry()
         self.pose_changed.emit(self.current_frame)
 
-    def refresh_geometry(self, rebuild: bool = False) -> None:
+    def refresh_geometry(self, rebuild: bool = False, *, force_telemetry: bool = False) -> None:
         if self.params is None or self.path is None:
             return
         profile = self.current_profile
@@ -527,10 +415,16 @@ class AssemblySimulatorPanel(QWidget):
             pose = pose_from_report(self.params, self.path_report, self.current_frame)
         else:
             pose = None
-        dimensions = dimensions_from_context(self.manufacturing, self.structural, self.motor)
-        geometry = build_assembly_geometry(self.params, pose, dimensions)
         if rebuild:
+            dimensions = dimensions_from_context(self.manufacturing, self.structural, self.motor)
+            geometry = build_assembly_geometry(self.params, pose, dimensions)
             self.assembly_view.set_geometry(geometry, self.path.points)
         else:
-            self.assembly_view.update_geometry(geometry)
-        self.telemetry_panel.update_frame(self.current_frame, self.path_report)
+            self.assembly_view.update_pose(pose)
+        now = time.monotonic()
+        redraw_telemetry = force_telemetry or now - self._last_telemetry_redraw >= 0.10
+        self.telemetry_panel.update_frame(
+            self.current_frame, self.path_report, redraw=redraw_telemetry
+        )
+        if redraw_telemetry:
+            self._last_telemetry_redraw = now
