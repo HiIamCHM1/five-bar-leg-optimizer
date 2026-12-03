@@ -13,6 +13,7 @@ from leg_studio_v2.core.packaging import BoundingBox
 from leg_studio_v2.core.paths import flat_walk, stair_up
 from leg_studio_v2.core.types import GOALS, TaskPath
 from leg_studio_v2.ui.app import LegStudioWindow
+from leg_studio_v2.ui.theme import plot_font_size
 
 
 @pytest.fixture(scope="session")
@@ -209,7 +210,7 @@ def test_outside_legend_readability_and_reserved_margin(window: LegStudioWindow)
     window.box_height.setValue(300.0)
     window.show_default_design.setChecked(True)
     legend = window.design_canvas.ax.get_legend()
-    assert all(text.get_fontsize() == pytest.approx(10.5) for text in legend.get_texts())
+    assert all(text.get_fontsize() == pytest.approx(plot_font_size("legend")) for text in legend.get_texts())
     assert legend.handlelength == pytest.approx(2.4)
     assert legend.markerscale == pytest.approx(1.25)
     assert legend.labelspacing == pytest.approx(0.6)

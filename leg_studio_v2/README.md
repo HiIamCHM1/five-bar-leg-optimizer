@@ -20,7 +20,7 @@ Required packages are listed in `requirements.txt`. The UI has three cumulative 
 
 The **Canvas editor** supports live freehand strokes, click waypoints with a close-loop preview, whole-path dragging, two-click motor placement, and direct motor dragging. The right-side **Compare Optimized Goals** checkboxes exclusively control optimized linkage visibility and active detail. **Walk / Preview Path** evaluates any stored path—even one not used for optimization—without running the optimizer again. The bottom-left **Summary Output** shows dimensions, feasibility, margins, and hip angles for that preview. Separate full-height **Margins** and **Violations** tabs provide navigation toolbars and path/goal selectors. Invalid samples and joints receive red crosses without modal dialogs.
 
-The workspace also contains measurements, multi-speed torque-speed loops, structural capacity, the assembly BOM, and export actions.
+The workspace also contains measurements, multi-speed torque-speed loops, structural capacity, the assembly BOM, and export actions. **View → Theme** selects Light (the Windows-style default) or Dark; the choice is saved with `QSettings` and applied to widgets and every Matplotlib view.
 
 ## Paths and ground alignment
 

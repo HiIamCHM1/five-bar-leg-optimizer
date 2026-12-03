@@ -4,6 +4,7 @@ import os
 from types import SimpleNamespace
 
 import pytest
+from matplotlib.colors import to_rgb
 from PySide6.QtWidgets import QApplication
 
 from leg_studio_v2.core.evaluator import (
@@ -16,6 +17,7 @@ from leg_studio_v2.core.packaging import BoundingBox, MotorMount
 from leg_studio_v2.core.paths import flat_walk
 from leg_studio_v2.core.types import EvalConfig, MechanismParams
 from leg_studio_v2.ui.app import LegStudioWindow
+from leg_studio_v2.ui.theme import COLORS
 
 
 def reference() -> MechanismParams:
@@ -163,15 +165,15 @@ def test_v1_styles_badge_overlays_and_optimization_hides_default(window: LegStud
     assert canvas.linkage_visible
     assert [artist.get_linestyle() for artist in canvas._bar_artists] == ["-", "-", "--", "--"]
     assert [artist.get_color() for artist in canvas._bar_artists] == [
-        "#2563eb",
-        "#f59e0b",
-        "#2563eb",
-        "#f59e0b",
+        COLORS.BLUE,
+        COLORS.AMBER,
+        COLORS.BLUE,
+        COLORS.AMBER,
     ]
-    assert canvas._chassis_artist.get_color() == "#4a4a4a"
+    assert canvas._chassis_artist.get_color() == COLORS.LIGHT
     assert canvas._chassis_artist.get_linestyle() == "-"
     assert canvas._motor_artist.get_marker() == "s"
-    assert canvas._box_artist.get_edgecolor()[:3] == (0.0, 0.0, 0.0)
+    assert canvas._box_artist.get_edgecolor()[:3] == to_rgb(COLORS.LIGHT)
     assert "±0.5 mm tol: 4/4 (100% pass) — Feasible" in canvas._summary.get_text()
     assert "Moving length" in canvas._summary.get_text()
     assert "Worst margin" in canvas._summary.get_text()
@@ -192,7 +194,7 @@ def test_v1_styles_badge_overlays_and_optimization_hides_default(window: LegStud
     assert set(canvas._overlay_artists) == {"balanced", "minimize_size"}
     assert len(overlay) == 4
     assert [artist.get_linestyle() for artist in overlay] == ["-", "-", "--", "--"]
-    assert all(artist.get_color() == "#7c3aed" for artist in overlay)
+    assert all(artist.get_color() == COLORS.PURPLE for artist in overlay)
     assert "Box-wall violations: 0 joint-samples" in window.diagnostics_panel.packaging_summary.text()
     assert window.measurements_panel.metrics.item(0, 0).text() == "Fabrication tolerance ±0.5 mm"
     assert "4/4 (100% pass) — Feasible" in window.measurements_panel.metrics.item(0, 1).text()

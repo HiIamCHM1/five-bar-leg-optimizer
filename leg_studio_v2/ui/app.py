@@ -9,7 +9,9 @@ import time
 import numpy as np
 from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
+from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSplitter,
     QTabWidget,
@@ -58,6 +61,18 @@ from leg_studio_v2.engineering.structural import analyze_structure
 
 from .canvas import LegCanvas
 from .panels import ExportPanel, MarginsPanel, MeasurementsPanel, ViolationsPanel
+from .theme import (
+    apply_theme,
+    configure_combo_box,
+    configure_tab_widget,
+    current_theme,
+    ensure_theme,
+    file_dialog_options,
+    retheme_widget_tree,
+    save_theme,
+    set_status,
+    theme_navigation_toolbar,
+)
 
 
 class OptimizeWorker(QObject):
@@ -94,6 +109,9 @@ class LegStudioWindow(QMainWindow):
     """Main window with cumulative inputs and five analysis workspaces."""
 
     def __init__(self) -> None:
+        # This also covers direct construction in tests/embedders: the C++
+        # QMainWindow is not created until super().__init__().
+        ensure_theme()
         super().__init__()
         self.setWindowTitle("Five-Bar Leg Studio V2.0")
         self.resize(1440, 900)
@@ -126,16 +144,32 @@ class LegStudioWindow(QMainWindow):
         self.placing_motor: str | None = None
         self._build_sidebar()
         self._build_workspace()
+        self._build_theme_menu()
         splitter = QSplitter()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.sidebar)
-        scroll.setMinimumWidth(330)
-        scroll.setMaximumWidth(410)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Size from the longest accordion title rather than Windows-specific
+        # font metrics. The splitter may still widen it; it can never truncate
+        # a Level heading at the default font.
+        title_width = max(
+            self.fontMetrics().horizontalAdvance(self.levels.itemText(index).replace("\n", " "))
+            for index in range(self.levels.count())
+        )
+        # QToolBox reserves native arrow/padding space beyond its QSS padding.
+        chrome = 6 * self.fontMetrics().height() + 2 * scroll.frameWidth()
+        scroll.setMinimumWidth(title_width + chrome)
+        for page_scroll in self.levels.findChildren(QScrollArea):
+            page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            page_scroll.setWidgetResizable(True)
         splitter.addWidget(scroll)
+        self.sidebar_scroll = scroll
         splitter.addWidget(self.tabs)
         splitter.setStretchFactor(1, 1)
         self.setCentralWidget(splitter)
+        for combo in self.findChildren(QComboBox):
+            configure_combo_box(combo)
         self.animation_timer = QTimer(self)
         self.animation_timer.setInterval(50)
         self.animation_timer.timeout.connect(self._advance_animation)
@@ -150,10 +184,40 @@ class LegStudioWindow(QMainWindow):
         self.design_canvas.status_message.connect(self.statusBar().showMessage)
         self.refresh_design()
 
+    def _build_theme_menu(self) -> None:
+        self.view_menu = self.menuBar().addMenu("&View")
+        self.theme_menu = self.view_menu.addMenu("&Theme")
+        self.theme_action_group = QActionGroup(self)
+        self.theme_action_group.setExclusive(True)
+        self.theme_actions = {}
+        for theme in ("light", "dark"):
+            action = QAction(theme.title(), self, checkable=True)
+            action.setData(theme)
+            action.setChecked(current_theme() == theme)
+            action.triggered.connect(lambda _checked=False, selected=theme: self.set_theme(selected))
+            self.theme_action_group.addAction(action)
+            self.theme_menu.addAction(action)
+            self.theme_actions[theme] = action
+
+    def set_theme(self, theme: str) -> None:
+        """Apply, persist, and redraw a theme without touching project state."""
+        previous = current_theme()
+        if previous == theme:
+            self.theme_actions[theme].setChecked(True)
+            return
+        app = QApplication.instance()
+        if app is None:
+            return
+        apply_theme(app, theme)
+        save_theme(theme)
+        self.theme_actions[theme].setChecked(True)
+        retheme_widget_tree(self, previous)
+
     def _build_sidebar(self) -> None:
         self.sidebar = QWidget()
         layout = QVBoxLayout(self.sidebar)
         self.levels = QToolBox()
+        self.levels.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         layout.addWidget(self.levels)
         self._build_level1()
         self._build_level2()
@@ -162,10 +226,9 @@ class LegStudioWindow(QMainWindow):
         layout.addWidget(self.summary_output_group)
         self.optimization_status_label = QLabel("Optimization status: Ready")
         self.optimization_status_label.setWordWrap(True)
-        self.optimization_status_label.setStyleSheet(
-            "background-color: #eff6ff; color: #1e3a8a; border: 1px solid #93c5fd; "
-            "border-radius: 4px; padding: 7px; font-weight: 700;"
-        )
+        self.optimization_status_label.setProperty("banner", True)
+        self.optimization_status_label.setProperty("strong", True)
+        set_status(self.optimization_status_label, "info")
         self.run_button = QPushButton("Run 3-Goal Optimize")
         self.save_button = QPushButton("Save Project (.json)")
         self.load_button = QPushButton("Load Project (.json)")
@@ -176,15 +239,15 @@ class LegStudioWindow(QMainWindow):
         layout.addWidget(self.run_button)
         layout.addWidget(self.save_button)
         layout.addWidget(self.load_button)
+        for editor_type in (QLineEdit, QDoubleSpinBox):
+            for editor in self.sidebar.findChildren(editor_type):
+                editor.setMinimumWidth(0)
+        for form in self.sidebar.findChildren(QFormLayout):
+            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
 
     def _build_summary_output(self) -> None:
         self.summary_output_group = QGroupBox("Summary Output")
-        self.summary_output_group.setStyleSheet(
-            "QGroupBox { background-color: #f8fafc; border: 2px solid #0f172a; "
-            "border-radius: 6px; margin-top: 8px; padding-top: 8px; } "
-            "QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; "
-            "color: #0f172a; font-weight: bold; }"
-        )
         layout = QVBoxLayout(self.summary_output_group)
         self.summary_link_lengths_label = QLabel("Link lengths: —")
         self.summary_feasibility_label = QLabel("Feasibility verdict: NOT ANALYZED")
@@ -198,8 +261,9 @@ class LegStudioWindow(QMainWindow):
             self.summary_angles_label,
         ):
             label.setWordWrap(True)
-            label.setStyleSheet("font-weight: 600;")
+            label.setProperty("strong", True)
             layout.addWidget(label)
+        set_status(self.summary_feasibility_label, "muted")
 
     def _build_level1(self) -> None:
         page = QWidget()
@@ -272,7 +336,7 @@ class LegStudioWindow(QMainWindow):
         layout.addWidget(box_group)
         self.warning_banner = QLabel()
         self.warning_banner.setWordWrap(True)
-        self.warning_banner.setStyleSheet("color: #9f1239; font-weight: 600;")
+        set_status(self.warning_banner, "warning")
         layout.addWidget(self.warning_banner)
 
         motor_group = QGroupBox("Fixed motor coordinates")
@@ -401,6 +465,7 @@ class LegStudioWindow(QMainWindow):
         self.design_canvas = LegCanvas()
         self.design_toolbar = NavigationToolbar2QT(self.design_canvas, design_page)
         self.design_canvas.set_toolbar(self.design_toolbar)
+        theme_navigation_toolbar(self.design_toolbar)
         design_layout.addWidget(self.design_toolbar)
         body = QHBoxLayout()
         body.addWidget(self.design_canvas, 1)
@@ -430,11 +495,14 @@ class LegStudioWindow(QMainWindow):
         self.export_panel.stl_export_requested.connect(self.export_stl_dialog)
         self.export_panel.project_export_requested.connect(self.save_project_dialog)
         self.tabs.addTab(self.export_panel, "Load Capacity, Assembly BOM & Exports")
+        configure_tab_widget(self.tabs)
 
     def _build_goal_comparison_panel(self) -> QGroupBox:
         group = QGroupBox("Compare Optimized Goals")
-        group.setMinimumWidth(220)
-        group.setMaximumWidth(280)
+        longest_goal = max(GOAL_LABELS.values(), key=self.fontMetrics().horizontalAdvance)
+        group.setMinimumWidth(
+            self.fontMetrics().horizontalAdvance(longest_goal) + 3 * self.fontMetrics().height()
+        )
         layout = QVBoxLayout(group)
         self.goal_checkboxes = {}
         for goal, label in GOAL_LABELS.items():
@@ -496,14 +564,14 @@ class LegStudioWindow(QMainWindow):
                 self.path_list.blockSignals(False)
                 message = "Up to 3 paths can be selected for simultaneous optimization."
                 self.path_selection_hint.setText(message)
-                self.path_selection_hint.setStyleSheet("color: #b45309; font-weight: 600;")
+                set_status(self.path_selection_hint, "warning")
                 self.statusBar().showMessage(message, 4000)
                 return
             self._optimization_path_indices.add(row)
         elif item.checkState() == Qt.Unchecked:
             self._optimization_path_indices.discard(row)
         self.path_selection_hint.setText("Check 1–3 paths for simultaneous optimization.")
-        self.path_selection_hint.setStyleSheet("")
+        set_status(self.path_selection_hint, None)
         self._invalidate_optimization_results()
         self.refresh_design()
 
@@ -1194,7 +1262,7 @@ class LegStudioWindow(QMainWindow):
         if params is None or report is None:
             self.summary_link_lengths_label.setText("Link lengths: —")
             self.summary_feasibility_label.setText("Feasibility verdict: NOT ANALYZED")
-            self.summary_feasibility_label.setStyleSheet("font-weight: 600; color: #475569;")
+            set_status(self.summary_feasibility_label, "muted")
             self.summary_margins_label.setText("Singularity margins: mu1 = —, mu2 = —")
             self.summary_angles_label.setText("Hip angles: q1 = —, q2 = —")
             return
@@ -1218,10 +1286,9 @@ class LegStudioWindow(QMainWindow):
         ):
             feasible = False
         verdict = "FEASIBLE" if feasible else "INFEASIBLE"
-        color = "#15803d" if feasible else "#b91c1c"
         reasons = "" if feasible else ": " + ", ".join(sorted(reasons_set))
         self.summary_feasibility_label.setText(f"Feasibility verdict: {verdict}{reasons}")
-        self.summary_feasibility_label.setStyleSheet(f"font-weight: 700; color: {color};")
+        set_status(self.summary_feasibility_label, "success" if feasible else "error")
         sample = self.design_canvas.pose_sample()
         if sample is None:
             self.summary_margins_label.setText("Singularity margins: mu1 = —, mu2 = —")
@@ -1311,22 +1378,30 @@ class LegStudioWindow(QMainWindow):
         return save_project(self.current_project(), destination)
 
     def export_motor_dialog(self) -> None:
-        directory = QFileDialog.getExistingDirectory(self, "Export motor control")
+        directory = QFileDialog.getExistingDirectory(
+            self, "Export motor control", options=file_dialog_options(directory=True)
+        )
         if directory:
             self.export_motor_profiles(directory)
 
     def export_stl_dialog(self) -> None:
-        directory = QFileDialog.getExistingDirectory(self, "Export printable links")
+        directory = QFileDialog.getExistingDirectory(
+            self, "Export printable links", options=file_dialog_options(directory=True)
+        )
         if directory:
             self.export_printable_links(directory)
 
     def save_project_dialog(self) -> None:
-        target, _ = QFileDialog.getSaveFileName(self, "Save project", "project.json", "JSON (*.json)")
+        target, _ = QFileDialog.getSaveFileName(
+            self, "Save project", "project.json", "JSON (*.json)", options=file_dialog_options()
+        )
         if target:
             self.export_project(target)
 
     def load_project_dialog(self) -> None:
-        source, _ = QFileDialog.getOpenFileName(self, "Load project", "", "JSON (*.json)")
+        source, _ = QFileDialog.getOpenFileName(
+            self, "Load project", "", "JSON (*.json)", options=file_dialog_options()
+        )
         if source:
             self.load_project_file(source)
 
@@ -1370,7 +1445,9 @@ class LegStudioWindow(QMainWindow):
         self.refresh_design()
 
     def import_path_dialog(self) -> None:
-        source, _ = QFileDialog.getOpenFileName(self, "Import closed path CSV", "", "CSV (*.csv)")
+        source, _ = QFileDialog.getOpenFileName(
+            self, "Import closed path CSV", "", "CSV (*.csv)", options=file_dialog_options()
+        )
         if source:
             self._invalidate_optimization_results()
             self.paths.append(snap_path_to_ground(import_path_csv(source)))
@@ -1379,7 +1456,9 @@ class LegStudioWindow(QMainWindow):
 
     def export_path_dialog(self) -> None:
         row = max(0, self.path_list.currentRow())
-        target, _ = QFileDialog.getSaveFileName(self, "Export path CSV", "path.csv", "CSV (*.csv)")
+        target, _ = QFileDialog.getSaveFileName(
+            self, "Export path CSV", "path.csv", "CSV (*.csv)", options=file_dialog_options()
+        )
         if target:
             export_path_csv(self.paths[row], target)
 
@@ -1451,6 +1530,7 @@ def _infeasible_banner(
 
 def _double(value: float, minimum: float, maximum: float, suffix: str = "") -> QDoubleSpinBox:
     widget = QDoubleSpinBox()
+    widget.setMinimumWidth(0)
     widget.setRange(minimum, maximum)
     widget.setDecimals(3)
     widget.setValue(value)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
 from matplotlib.figure import Figure
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
     QSplitter,
@@ -25,6 +26,13 @@ from leg_studio_v2.core.types import VIOLATION_KEYS
 from leg_studio_v2.engineering.motor_control import MotorControlProfile
 from leg_studio_v2.engineering.structural import StructuralReport
 from leg_studio_v2.ui.simulator import AssemblySimulatorPanel
+from .theme import (
+    COLORS,
+    apply_figure_theme,
+    configure_tab_widget,
+    create_canvas,
+    theme_navigation_toolbar,
+)
 
 
 class _ResultPlotPanel(QWidget):
@@ -86,8 +94,9 @@ class MarginsPanel(_ResultPlotPanel):
     def __init__(self) -> None:
         super().__init__()
         self.figure = Figure(figsize=(8, 7), tight_layout=True)
-        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.canvas = create_canvas(self.figure)
         self.toolbar = NavigationToolbar2QT(self.canvas, self)
+        theme_navigation_toolbar(self.toolbar)
         self.mu1_ax = self.figure.add_subplot(211)
         self.mu2_ax = self.figure.add_subplot(212)
         self.packaging_summary = QLabel("Box-wall violations: not evaluated")
@@ -106,18 +115,20 @@ class MarginsPanel(_ResultPlotPanel):
         report = self._selected_report()
         if report is None:
             self.packaging_summary.setText("Box-wall violations: not evaluated")
+            apply_figure_theme(self.figure)
             self.canvas.draw_idle()
             return
         progress = np.linspace(0.0, 1.0, report.n_samples)
-        self.mu1_ax.plot(progress, report.mu1, color="#2563eb", label="mu1")
-        self.mu1_ax.axhline(self.mu1_min, color="red", ls="--", lw=1.2, label="mu1_min")
+        self.mu1_ax.plot(progress, report.mu1, color=COLORS.BLUE, label="mu1")
+        self.mu1_ax.axhline(self.mu1_min, color=COLORS.ERROR, ls="--", lw=1.2, label="mu1_min")
         self.mu1_ax.set_ylabel("mu1")
         self.mu1_ax.legend(loc="upper right")
-        self.mu2_ax.plot(progress, report.mu2, color="#7c3aed", label="mu2")
-        self.mu2_ax.axhline(self.mu2_min, color="red", ls="--", lw=1.2, label="mu2_min")
+        self.mu2_ax.plot(progress, report.mu2, color=COLORS.PURPLE, label="mu2")
+        self.mu2_ax.axhline(self.mu2_min, color=COLORS.ERROR, ls="--", lw=1.2, label="mu2_min")
         self.mu2_ax.set_ylabel("mu2")
         self.mu2_ax.set_xlabel("Path progress")
         self.mu2_ax.legend(loc="upper right")
+        apply_figure_theme(self.figure)
         self.packaging_summary.setText(
             f"Box-wall violations: {report.box_wall_violation_count} joint-samples | "
             f"Max overshoot: {report.max_box_wall_overshoot_mm:.2f} mm"
@@ -131,8 +142,9 @@ class ViolationsPanel(_ResultPlotPanel):
     def __init__(self) -> None:
         super().__init__()
         self.figure = Figure(figsize=(9, 6), tight_layout=True)
-        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.canvas = create_canvas(self.figure)
         self.toolbar = NavigationToolbar2QT(self.canvas, self)
+        theme_navigation_toolbar(self.toolbar)
         self.axis = self.figure.add_subplot(111)
         self.packaging_summary = QLabel("Box-wall violations: not evaluated")
         layout = QVBoxLayout(self)
@@ -148,10 +160,11 @@ class ViolationsPanel(_ResultPlotPanel):
         report = self._selected_report()
         if report is None:
             self.packaging_summary.setText("Box-wall violations: not evaluated")
+            apply_figure_theme(self.figure)
             self.canvas.draw_idle()
             return
         values = [float(report.violations.get(name, 0.0)) for name in VIOLATION_KEYS]
-        self.axis.bar(VIOLATION_KEYS, values, color="#dc2626", edgecolor="#991b1b", linewidth=0.6)
+        self.axis.bar(VIOLATION_KEYS, values, color=COLORS.ERROR, edgecolor=COLORS.ERROR, linewidth=0.6)
         self.axis.set_title("Violation terms")
         self.axis.set_ylabel("Violation magnitude")
         self.axis.tick_params(axis="x", rotation=35)
@@ -160,6 +173,7 @@ class ViolationsPanel(_ResultPlotPanel):
             f"Box-wall violations: {report.box_wall_violation_count} | "
             f"Max overshoot: {report.max_box_wall_overshoot_mm:.2f} mm"
         )
+        apply_figure_theme(self.figure)
         self.canvas.draw_idle()
 
 
@@ -173,13 +187,15 @@ class MeasurementsPanel(QWidget):
         super().__init__()
         self.metrics = QTableWidget(0, 2)
         self.metrics.setHorizontalHeaderLabels(("Measurement", "Value"))
+        self.metrics.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.speed_table = QTableWidget(0, 6)
+        self.speed_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.speed_table.setHorizontalHeaderLabels(
             ("Speed", "Peak tau A", "RMS tau A", "Peak RPM A", "Peak tau B", "Peak RPM B")
         )
         self.speed_combo = QComboBox()
         self.figure = Figure(figsize=(6, 3), tight_layout=True)
-        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.canvas = create_canvas(self.figure)
         tabs = QTabWidget()
         summary = QWidget()
         summary_layout = QVBoxLayout(summary)
@@ -191,6 +207,7 @@ class MeasurementsPanel(QWidget):
         loop_layout.addWidget(self.speed_combo)
         loop_layout.addWidget(self.canvas)
         tabs.addTab(loop, "Torque-speed loop")
+        configure_tab_widget(tabs)
         layout = QVBoxLayout(self)
         layout.addWidget(tabs)
         self.profiles: list[MotorControlProfile] = []
@@ -257,16 +274,18 @@ class MeasurementsPanel(QWidget):
     def update_loop(self) -> None:
         self.figure.clear()
         if not self.profiles or self.speed_combo.currentIndex() < 0:
+            apply_figure_theme(self.figure)
             self.canvas.draw_idle()
             return
         profile = self.profiles[self.speed_combo.currentIndex()]
         axis = self.figure.add_subplot(111)
-        axis.plot(profile.dq_rad_s[:, 0], profile.torque_nm[:, 0], label="Motor A")
-        axis.plot(profile.dq_rad_s[:, 1], profile.torque_nm[:, 1], label="Motor B")
+        axis.plot(profile.dq_rad_s[:, 0], profile.torque_nm[:, 0], color=COLORS.BLUE, label="Motor A")
+        axis.plot(profile.dq_rad_s[:, 1], profile.torque_nm[:, 1], color=COLORS.AMBER, label="Motor B")
         axis.set_xlabel("Angular velocity (rad/s)")
         axis.set_ylabel("Required torque (Nm)")
-        axis.grid(True, alpha=0.25)
+        axis.grid(True, alpha=0.35)
         axis.legend()
+        apply_figure_theme(self.figure)
         self.canvas.draw_idle()
 
 

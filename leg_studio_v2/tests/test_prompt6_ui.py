@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 from leg_studio_v2.core.optimizer import optimize_three_goals
 from leg_studio_v2.core.paths import flat_walk
 from leg_studio_v2.ui.app import LegStudioWindow
+from leg_studio_v2.ui.theme import COLORS
 
 
 @pytest.fixture(scope="session")
@@ -188,7 +189,7 @@ def test_invalid_design_renders_red_crosses_without_modal(window: LegStudioWindo
     markers = window.design_canvas.violation_markers
     assert len(markers.get_xdata()) > 0
     assert markers.get_marker() == "x"
-    assert markers.get_color() == "red"
+    assert markers.get_color() == COLORS.ERROR
     assert "INFEASIBLE" in window.summary_feasibility_label.text()
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import textwrap
 
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -20,14 +21,17 @@ from leg_studio_v2.core.types import (
     PathEvalReport,
     TaskPath,
 )
+from .theme import (
+    COLORS,
+    GOAL_COLOR_TOKENS,
+    configure_canvas,
+    goal_color,
+    path_color,
+    plot_font_size,
+    style_legend,
+)
 
 
-GOAL_COLORS = {
-    "minimize_size": "#2563eb",
-    "balanced": "#7c3aed",
-    "maximize_robustness": "#059669",
-}
-PATH_COLORS = ("#111827", "#0f766e", "#7c3aed", "#b45309")
 EDITOR_MODES = ("view", "freehand", "waypoints", "move", "motor_pair", "motors")
 MIN_ZOOM_SPAN_MM = 5.0
 MAX_ZOOM_SPAN_MM = 5000.0
@@ -50,12 +54,14 @@ class LegCanvas(FigureCanvasQTAgg):
         self.ax = self.figure.add_subplot(111)
         # Reserve a dedicated right-hand column for the enlarged legend and
         # robustness card; neither artist overlaps the plotting axes.
-        self.figure.subplots_adjust(left=0.09, right=0.54, bottom=0.12, top=0.96)
+        self.figure.subplots_adjust(left=0.09, right=0.47, bottom=0.12, top=0.96)
         self.ax.set_aspect("equal", adjustable="box")
         self.ax.set_xlabel("x (mm)")
         self.ax.set_ylabel("y (mm)")
-        self.ax.xaxis.set_major_locator(MultipleLocator(20.0))
-        self.ax.yaxis.set_major_locator(MultipleLocator(20.0))
+        # Fifty-millimetre ticks stay separated with both Segoe UI and the
+        # larger macOS system font at the compact canvas width.
+        self.ax.xaxis.set_major_locator(MultipleLocator(50.0))
+        self.ax.yaxis.set_major_locator(MultipleLocator(50.0))
         self.ax.grid(True, alpha=0.25)
 
         self.paths: tuple[TaskPath, ...] = ()
@@ -94,42 +100,42 @@ class LegCanvas(FigureCanvasQTAgg):
         self._linkage_visible = False
         self._pose_assembled = False
 
-        self._ground_artist = self.ax.plot([], [], color="#57534e", lw=1.6, label="Ground (y = 0 mm)")[0]
-        self._chassis_artist = self.ax.plot([], [], lw=3.0, ls="-", color="#4a4a4a")[0]
+        self._ground_artist = self.ax.plot([], [], color=COLORS.MUTED, lw=1.6, label="Ground (y = 0 mm)")[0]
+        self._chassis_artist = self.ax.plot([], [], lw=3.0, ls="-", color=COLORS.LIGHT)[0]
         bar_styles = (
-            ("#2563eb", "-"),
-            ("#f59e0b", "-"),
-            ("#2563eb", "--"),
-            ("#f59e0b", "--"),
+            (COLORS.BLUE, "-"),
+            (COLORS.AMBER, "-"),
+            (COLORS.BLUE, "--"),
+            (COLORS.AMBER, "--"),
         )
         self._bar_artists = [
             self.ax.plot([], [], lw=3.0, color=color, ls=linestyle)[0]
             for color, linestyle in bar_styles
         ]
-        self._joint_artist = self.ax.plot([], [], "o", ms=5, color="#202832")[0]
-        self._foot_artist = self.ax.plot([], [], "D", ms=7, color="#be123c", label="Foot/Toe")[0]
+        self._joint_artist = self.ax.plot([], [], "o", ms=5, color=COLORS.LIGHT)[0]
+        self._foot_artist = self.ax.plot([], [], "D", ms=7, color=COLORS.ERROR, label="Foot/Toe")[0]
         self._motor_artist = self.ax.plot(
-            [], [], linestyle="none", marker="s", ms=8, color="#4a4a4a", label="Motors A/B"
+            [], [], linestyle="none", marker="s", ms=8, color=COLORS.LIGHT, label="Motors A/B"
         )[0]
-        self._preview_line = self.ax.plot([], [], color="#7c3aed", lw=1.8, zorder=7)[0]
+        self._preview_line = self.ax.plot([], [], color=COLORS.PURPLE, lw=1.8, zorder=7)[0]
         self._preview_points = self.ax.plot(
-            [], [], "o", ms=4, color="#7c3aed", linestyle="none", zorder=8
+            [], [], "o", ms=4, color=COLORS.PURPLE, linestyle="none", zorder=8
         )[0]
         self._pending_motor_marker = self.ax.plot(
-            [], [], "o", ms=10, mfc="none", mec="#2563eb", mew=2.0, linestyle="none", zorder=9
+            [], [], "o", ms=10, mfc="none", mec=COLORS.BLUE, mew=2.0, linestyle="none", zorder=9
         )[0]
-        self._motor_rubber_band = self.ax.plot([], [], "--", color="#2563eb", lw=1.5, zorder=9)[0]
+        self._motor_rubber_band = self.ax.plot([], [], "--", color=COLORS.BLUE, lw=1.5, zorder=9)[0]
         self._violation_markers = self.ax.plot(
-            [], [], "x", color="red", ms=9, mew=2.0, linestyle="none", zorder=10
+            [], [], "x", color=COLORS.ERROR, ms=9, mew=2.0, linestyle="none", zorder=10
         )[0]
         self._bar_labels = {
             name: self.ax.text(
                 0.0,
                 0.0,
                 "",
-                fontsize=9,
-                color="#17202a",
-                bbox={"facecolor": "white", "alpha": 0.85, "edgecolor": "none", "pad": 1.5},
+                fontsize=plot_font_size("small"),
+                color=COLORS.TEXT,
+                bbox={"facecolor": COLORS.PANEL, "alpha": 0.90, "edgecolor": "none", "pad": 1.5},
             )
             for name in ("d", "a_left", "a_right", "b_left", "b_right")
         }
@@ -140,8 +146,8 @@ class LegCanvas(FigureCanvasQTAgg):
             "",
             ha="right",
             va="bottom",
-            fontsize=9,
-            bbox={"facecolor": "white", "alpha": 0.95, "edgecolor": "#aab2bd"},
+            fontsize=plot_font_size("small"),
+            bbox={"facecolor": COLORS.PANEL, "alpha": 0.96, "edgecolor": COLORS.BORDER},
         )
         self._status = self.ax.text(
             0.02,
@@ -149,16 +155,16 @@ class LegCanvas(FigureCanvasQTAgg):
             "",
             transform=self.ax.transAxes,
             va="top",
-            color="#9f1239",
-            bbox={"facecolor": "white", "alpha": 0.9, "edgecolor": "none"},
+            color=COLORS.ERROR,
+            bbox={"facecolor": COLORS.PANEL, "alpha": 0.96, "edgecolor": "none"},
         )
         self._margin_artists = [
-            Rectangle((0, 0), 1, 1, facecolor="#ef4444", alpha=0.20, edgecolor="none")
+            Rectangle((0, 0), 1, 1, facecolor=COLORS.ERROR, alpha=0.16, edgecolor="none")
             for _ in range(3)
         ]
-        self._box_artist = Rectangle((0, 0), 1, 1, fill=False, lw=1.8, edgecolor="#000000")
+        self._box_artist = Rectangle((0, 0), 1, 1, fill=False, lw=1.8, edgecolor=COLORS.LIGHT)
         self._clearance_artist = Rectangle(
-            (0, 0), 1, 1, fill=False, ls="--", lw=1.0, edgecolor="#c23b3b"
+            (0, 0), 1, 1, fill=False, ls="--", lw=1.0, edgecolor=COLORS.ERROR
         )
         for artist in (*self._margin_artists, self._box_artist, self._clearance_artist):
             self.ax.add_patch(artist)
@@ -170,6 +176,7 @@ class LegCanvas(FigureCanvasQTAgg):
         self.ax.set_xlim(-15.0, 255.0)
         self.ax.set_ylim(-15.0, 255.0)
         self._anchored_limits = (self.ax.get_xlim(), self.ax.get_ylim())
+        configure_canvas(self)
 
         self.mpl_connect("button_press_event", self._mouse_press)
         self.mpl_connect("motion_notify_event", self._mouse_move)
@@ -240,7 +247,7 @@ class LegCanvas(FigureCanvasQTAgg):
                 lw=2.8 if active else 1.0,
                 ls="-" if active else "--",
                 alpha=1.0 if active else 0.28,
-                color=PATH_COLORS[index % len(PATH_COLORS)],
+                color=path_color(index),
                 label=path.name if len(path.name) <= 24 else path.name[:21] + "...",
                 zorder=5 if active else 2,
             )[0]
@@ -328,7 +335,7 @@ class LegCanvas(FigureCanvasQTAgg):
         self._bar_artists[3].set_label(f"Right distal b = {b} mm")
         if self._visible_goals:
             handles = [self._ground_artist, self._motor_artist]
-            for goal in GOAL_COLORS:
+            for goal in GOAL_COLOR_TOKENS:
                 artists = self._overlay_artists.get(goal)
                 if goal in self._visible_goals and artists:
                     artists[0].set_label(goal.replace("_", " ").title())
@@ -345,17 +352,63 @@ class LegCanvas(FigureCanvasQTAgg):
                     self._foot_artist,
                 ]
         handles.extend(self._path_artists)
-        self.ax.legend(
+        legend = self.ax.legend(
             handles=handles,
             loc="upper left",
             bbox_to_anchor=(1.03, 1.0),
-            fontsize=10.5,
+            fontsize=plot_font_size("legend"),
             handlelength=2.4,
             markerscale=1.25,
             labelspacing=0.6,
             framealpha=0.95,
             borderaxespad=0.4,
         )
+        style_legend(legend)
+        self._fit_legend_to_canvas()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_legend_to_canvas()
+
+    def _fit_legend_to_canvas(self) -> None:
+        """Fit legend text by shrinking, then wrapping without losing labels."""
+        legend = self.ax.get_legend()
+        if legend is None:
+            return
+        texts = legend.get_texts()
+        if not texts:
+            return
+        if not hasattr(legend, "_leg_studio_unwrapped_labels"):
+            legend._leg_studio_unwrapped_labels = [text.get_text() for text in texts]
+        original_labels = legend._leg_studio_unwrapped_labels
+        base_size = plot_font_size("legend")
+        for text, label in zip(texts, original_labels):
+            text.set_text(label)
+            text.set_fontsize(base_size)
+        self.draw()
+        bounds = legend.get_window_extent(self.get_renderer())
+        available = float(self.figure.bbox.x1 - bounds.x0 - 2.0)
+        if bounds.width <= 0.0 or available >= bounds.width:
+            return
+
+        fitted_size = max(8.0, base_size * available / bounds.width * 0.96)
+        for text in texts:
+            text.set_fontsize(fitted_size)
+        self.draw()
+        bounds = legend.get_window_extent(self.get_renderer())
+        available = float(self.figure.bbox.x1 - bounds.x0 - 2.0)
+        if available >= bounds.width:
+            return
+
+        # At splitter-narrowed sizes even 8 pt may be too wide. Wrap the full
+        # labels instead of clipping or hiding them; restore originals on grow.
+        pixels_per_point = self.figure.dpi / 72.0
+        handle_allowance = 5.0 * fitted_size * pixels_per_point
+        text_width = max(20.0, available - handle_allowance)
+        columns = max(6, int(text_width / max(1.0, fitted_size * pixels_per_point * 0.60)))
+        for text, label in zip(texts, original_labels):
+            text.set_text("\n".join(textwrap.wrap(label, columns, break_on_hyphens=False)) or label)
+        self.draw_idle()
 
     @property
     def frame_count(self) -> int:
@@ -445,7 +498,7 @@ class LegCanvas(FigureCanvasQTAgg):
             result = results.get(goal)
             if result is None:
                 continue
-            color = GOAL_COLORS[goal]
+            color = goal_color(goal)
             self._overlay_artists[goal] = [
                 self.ax.plot([], [], lw=1.8, color=color, ls="-" if index < 2 else "--", alpha=0.85)[0]
                 for index in range(4)

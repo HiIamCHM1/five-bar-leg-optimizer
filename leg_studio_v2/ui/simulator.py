@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import numpy as np
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -28,21 +28,14 @@ from leg_studio_v2.engineering.assembly import (
     pose_from_report,
 )
 from leg_studio_v2.engineering.motor_control import MotorControlProfile
-
-
-PART_COLORS = {
-    "hip_back_plate": "#64748b",
-    "hip_front_plate": "#94a3b8",
-    "motor_a": "#334155",
-    "motor_b": "#475569",
-    "a_L": "#2563eb",
-    "a_R": "#f59e0b",
-    "b_L": "#7dd3fc",
-    "b_R": "#fcd34d",
-    "joint_pins": "#334155",
-    "joint_bearings": "#a7f3d0",
-    "joint_spacers": "#d1d5db",
-}
+from .theme import (
+    COLORS,
+    apply_figure_theme,
+    assembly_part_color,
+    create_canvas,
+    set_badge,
+    set_status,
+)
 
 
 class AssemblyView(QWidget):
@@ -51,7 +44,7 @@ class AssemblyView(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.figure = Figure(figsize=(7.2, 5.2))
-        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.canvas = create_canvas(self.figure)
         self.ax = self.figure.add_subplot(111, projection="3d")
         self.figure.subplots_adjust(left=0.0, right=1.0, bottom=0.0, top=1.0)
         layout = QVBoxLayout(self)
@@ -72,7 +65,8 @@ class AssemblyView(QWidget):
         self._path_artist = None
         self._foot_artist = None
         self.ax.clear()
-        self.ax.set_title("3D Assembly — add a Walk / Preview Path and show a design", fontsize=10)
+        self.ax.set_title("3D Assembly — add a Walk / Preview Path and show a design")
+        apply_figure_theme(self.figure)
         self.canvas.draw_idle()
 
     def set_camera(self, preset: str) -> None:
@@ -96,8 +90,8 @@ class AssemblyView(QWidget):
         for name, triangles in geometry.components.items():
             collection = Poly3DCollection(
                 triangles,
-                facecolor=PART_COLORS.get(name, "#94a3b8"),
-                edgecolor="#1e293b",
+                facecolor=assembly_part_color(name),
+                edgecolor=COLORS.MESH_EDGE,
                 linewidth=0.12,
                 alpha=0.36 if name.startswith("hip_") else 0.94,
             )
@@ -109,22 +103,23 @@ class AssemblyView(QWidget):
             closed = np.vstack((points, points[0]))
             self._path_artist = self.ax.plot(
                 closed[:, 0], closed[:, 1], np.full(len(closed), geometry.z_dist),
-                color="#be123c", lw=1.8, ls="--", label="Target foot path",
+                color=COLORS.ERROR, lw=1.8, ls="--", label="Target foot path",
             )[0]
         else:
             self._path_artist = None
         foot = geometry.points["foot"]
         self._foot_artist = self.ax.plot(
             [foot[0]], [foot[1]], [geometry.z_dist + geometry.dimensions.link_thickness_mm],
-            marker="D", ms=6, color="#be123c", linestyle="none",
+            marker="D", ms=6, color=COLORS.ERROR, linestyle="none",
         )[0]
         self._set_limits(geometry)
         self.ax.set_xlabel("X (mm)", labelpad=2)
         self.ax.set_ylabel("Y (mm)", labelpad=2)
         self.ax.set_zlabel("Z-stack (mm)", labelpad=2)
-        self.ax.set_title("Real-dimension 5-bar assembly | distal links offset in Z", fontsize=10, pad=4)
+        self.ax.set_title("Real-dimension 5-bar assembly | distal links offset in Z", pad=4)
         self.ax.view_init(elev=camera[0], azim=camera[1])
         self._camera = camera
+        apply_figure_theme(self.figure)
         self.canvas.draw_idle()
 
     def update_geometry(self, geometry: AssemblyGeometry) -> None:
@@ -158,12 +153,12 @@ class AssemblyView(QWidget):
         z0, z1 = z_low - 12.0, z_high + 12.0
         ground = [[(x0, 0.0, z0), (x1, 0.0, z0), (x1, 0.0, z1), (x0, 0.0, z1)]]
         self.ax.add_collection3d(
-            Poly3DCollection(ground, facecolor="#cbd5e1", edgecolor="none", alpha=0.18)
+            Poly3DCollection(ground, facecolor=COLORS.LIGHT, edgecolor="none", alpha=0.18)
         )
         for x in np.linspace(x0, x1, 9):
-            self.ax.plot([x, x], [0.0, 0.0], [z0, z1], color="#94a3b8", lw=0.35, alpha=0.35)
+            self.ax.plot([x, x], [0.0, 0.0], [z0, z1], color=COLORS.MUTED, lw=0.35, alpha=0.35)
         for z in np.linspace(z0, z1, 7):
-            self.ax.plot([x0, x1], [0.0, 0.0], [z, z], color="#94a3b8", lw=0.35, alpha=0.35)
+            self.ax.plot([x0, x1], [0.0, 0.0], [z, z], color=COLORS.MUTED, lw=0.35, alpha=0.35)
 
     def _set_limits(self, geometry: AssemblyGeometry) -> None:
         points = np.asarray(list(geometry.points.values()), dtype=float)
@@ -191,16 +186,20 @@ class MotorTelemetryPanel(QWidget):
         self.motor: MotorSelection | None = None
         card = QGroupBox("Live Motor Telemetry")
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(7, 6, 7, 6)
         self.time_label = QLabel("Time: no active profile")
-        self.time_label.setStyleSheet("font-size: 12px; font-weight: 700; color: #0f172a;")
+        self.time_label.setWordWrap(True)
+        self.time_label.setProperty("strong", True)
+        set_status(self.time_label, "info")
         self.motor_a_label = QLabel("Motor A (Left Hip): —")
         self.motor_b_label = QLabel("Motor B (Right Hip): —")
         for label in (self.motor_a_label, self.motor_b_label):
-            label.setStyleSheet("font-size: 11px; font-weight: 650;")
+            label.setWordWrap(True)
+            label.setProperty("strong", True)
             label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.motor_a_direction = QLabel("HOLD")
         self.motor_b_direction = QLabel("HOLD")
+        for badge in (self.motor_a_direction, self.motor_b_direction):
+            set_badge(badge, "hold")
         card_layout.addWidget(self.time_label)
         self._direction_row(card_layout, self.motor_a_label, self.motor_a_direction)
         self._direction_row(card_layout, self.motor_b_label, self.motor_b_direction)
@@ -208,12 +207,13 @@ class MotorTelemetryPanel(QWidget):
         self.peak_summary_label.setWordWrap(True)
         self.limit_status_label = QLabel("Motor limits: no motor selected")
         self.limit_status_label.setWordWrap(True)
-        self.limit_status_label.setStyleSheet("font-weight: 700; color: #475569;")
+        self.limit_status_label.setProperty("strong", True)
+        set_status(self.limit_status_label, "muted")
         card_layout.addWidget(self.peak_summary_label)
         card_layout.addWidget(self.limit_status_label)
 
         self.waveform_figure = Figure(figsize=(5.0, 4.0), tight_layout=True)
-        self.waveform_canvas = FigureCanvasQTAgg(self.waveform_figure)
+        self.waveform_canvas = create_canvas(self.waveform_figure)
         self.speed_axis = self.waveform_figure.add_subplot(211)
         self.torque_axis = self.waveform_figure.add_subplot(212)
         self.speed_cursor = None
@@ -243,47 +243,49 @@ class MotorTelemetryPanel(QWidget):
         self.profile = self.profiles[index] if 0 <= index < len(self.profiles) else None
         for axis in (self.speed_axis, self.torque_axis):
             axis.clear()
-            axis.grid(True, alpha=0.25)
-            axis.axhline(0.0, color="#64748b", ls="--", lw=0.8)
+            axis.grid(True, alpha=0.35)
+            axis.axhline(0.0, color=COLORS.MUTED, ls="--", lw=0.8)
         self.speed_lines = []
         self.torque_lines = []
         if self.profile is None:
-            self.speed_axis.set_title("Motor Speed — no feasible active profile", fontsize=9)
-            self.torque_axis.set_title("Motor Torque", fontsize=9)
+            self.speed_axis.set_title("Motor Speed — no feasible active profile")
+            self.torque_axis.set_title("Motor Torque")
             self.speed_axis.set_ylabel("RPM")
             self.torque_axis.set_ylabel("N·m")
             self.torque_axis.set_xlabel("Time (s)")
-            self.speed_cursor = self.speed_axis.axvline(0.0, color="red", lw=1.1)
-            self.torque_cursor = self.torque_axis.axvline(0.0, color="red", lw=1.1)
+            self.speed_cursor = self.speed_axis.axvline(0.0, color=COLORS.ERROR, lw=1.1)
+            self.torque_cursor = self.torque_axis.axvline(0.0, color=COLORS.ERROR, lw=1.1)
             self.time_label.setText("Time: no active profile | select a feasible Walk / Preview Path")
             self.motor_a_label.setText("Motor A (Left Hip): —")
             self.motor_b_label.setText("Motor B (Right Hip): —")
             self.peak_summary_label.setText("Peak RPM / Torque / RMS: —")
             self.limit_status_label.setText("Motor limits: no active profile")
+            set_status(self.limit_status_label, "muted")
+            apply_figure_theme(self.waveform_figure)
             self.waveform_canvas.draw_idle()
             return
         profile = self.profile
+        series_colors = (COLORS.BLUE, COLORS.AMBER)
         self.speed_lines = [
             self.speed_axis.plot(profile.time_s, profile.rpm[:, column], lw=1.25,
                                  color=color, label=f"Motor {'A' if column == 0 else 'B'}")[0]
-            for column, color in enumerate(("#2563eb", "#d97706"))
+            for column, color in enumerate(series_colors)
         ]
         self.torque_lines = [
             self.torque_axis.plot(profile.time_s, profile.torque_nm[:, column], lw=1.25,
                                   color=color, label=f"Motor {'A' if column == 0 else 'B'}")[0]
-            for column, color in enumerate(("#2563eb", "#d97706"))
+            for column, color in enumerate(series_colors)
         ]
-        self.speed_cursor = self.speed_axis.axvline(0.0, color="red", lw=1.1)
-        self.torque_cursor = self.torque_axis.axvline(0.0, color="red", lw=1.1)
-        self.speed_axis.set_title(f"Motor Speed | {profile.speed_scale:.1f}x", fontsize=9)
+        self.speed_cursor = self.speed_axis.axvline(0.0, color=COLORS.ERROR, lw=1.1)
+        self.torque_cursor = self.torque_axis.axvline(0.0, color=COLORS.ERROR, lw=1.1)
+        self.speed_axis.set_title(f"Motor Speed | {profile.speed_scale:.1f}x")
         self.speed_axis.set_ylabel("RPM")
-        self.torque_axis.set_title("Motor Torque", fontsize=9)
+        self.torque_axis.set_title("Motor Torque")
         self.torque_axis.set_ylabel("N·m")
         self.torque_axis.set_xlabel("Time (s)")
         for axis in (self.speed_axis, self.torque_axis):
             axis.set_xlim(0.0, profile.period_s)
-            axis.tick_params(labelsize=8)
-            axis.legend(loc="upper right", fontsize=7)
+            axis.legend(loc="upper right")
         self._set_y_limits(self.speed_axis, profile.rpm)
         self._set_y_limits(self.torque_axis, profile.torque_nm)
         first, second = profile.requirements
@@ -296,16 +298,17 @@ class MotorTelemetryPanel(QWidget):
         statuses = [first.within_selected_limits, second.within_selected_limits]
         if any(status is False for status in statuses):
             self.limit_status_label.setText("EXCEEDS LIMIT — review selected motor ratings")
-            self.limit_status_label.setStyleSheet("font-weight: 800; color: #b91c1c;")
+            set_status(self.limit_status_label, "error")
         elif all(status is True for status in statuses):
             self.limit_status_label.setText("PASS — Motors A & B within selected limits")
-            self.limit_status_label.setStyleSheet("font-weight: 800; color: #15803d;")
+            set_status(self.limit_status_label, "success")
         elif self.motor is not None and self.motor.motor_id:
             self.limit_status_label.setText("LIMITS N/A — selected/custom motor lacks torque or speed ratings")
-            self.limit_status_label.setStyleSheet("font-weight: 700; color: #b45309;")
+            set_status(self.limit_status_label, "warning")
         else:
             self.limit_status_label.setText("Motor limits: no motor selected")
-            self.limit_status_label.setStyleSheet("font-weight: 700; color: #475569;")
+            set_status(self.limit_status_label, "muted")
+        apply_figure_theme(self.waveform_figure)
         self.waveform_canvas.draw_idle()
 
     @staticmethod
@@ -345,11 +348,7 @@ class MotorTelemetryPanel(QWidget):
             )
             arrow = "↺" if direction == "CCW" else "↻" if direction == "CW" else "·"
             badge.setText(f"{direction} {arrow}")
-            color = "#0f766e" if direction == "CCW" else "#b45309" if direction == "CW" else "#64748b"
-            badge.setStyleSheet(
-                f"color: white; background-color: {color}; border-radius: 3px; "
-                "padding: 2px 6px; font-weight: 800;"
-            )
+            set_badge(badge, "ccw" if direction == "CCW" else "cw" if direction == "CW" else "hold")
         # Only the cursor x arrays change during 20 FPS playback.
         self.speed_cursor.set_xdata([t, t])
         self.torque_cursor.set_xdata([t, t])
@@ -380,18 +379,21 @@ class AssemblySimulatorPanel(QWidget):
         self.pose_slider = QSlider(Qt.Horizontal)
         self.pose_slider.setRange(0, 0)
         self.camera_buttons = {}
-        controls = QHBoxLayout()
+        controls = QGridLayout()
         controls.setContentsMargins(0, 0, 0, 0)
-        controls.addWidget(self.play_pause_button)
-        controls.addWidget(QLabel("Speed Profile"))
-        controls.addWidget(self.speed_profile_combo)
-        controls.addWidget(QLabel("Pose"))
-        controls.addWidget(self.pose_slider, 1)
-        for name in ("Isometric 3D", "Front (X-Y)", "Side Z-Stack (Y-Z)"):
+        controls.addWidget(self.play_pause_button, 0, 0)
+        controls.addWidget(QLabel("Speed Profile"), 0, 1)
+        controls.addWidget(self.speed_profile_combo, 0, 2)
+        controls.addWidget(QLabel("Pose"), 0, 3)
+        controls.addWidget(self.pose_slider, 0, 4, 1, 3)
+        controls.setColumnStretch(4, 1)
+        # Camera presets share a second row instead of imposing one very wide
+        # native-font-dependent control row on the assembly pane.
+        for index, name in enumerate(("Isometric 3D", "Front (X-Y)", "Side Z-Stack (Y-Z)")):
             button = QPushButton(name)
             button.clicked.connect(lambda _checked=False, preset=name: self.assembly_view.set_camera(preset))
             self.camera_buttons[name] = button
-            controls.addWidget(button)
+            controls.addWidget(button, 1, 2 * index, 1, 2)
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
