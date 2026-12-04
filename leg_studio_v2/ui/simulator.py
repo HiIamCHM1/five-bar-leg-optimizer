@@ -6,7 +6,9 @@ import time
 
 import numpy as np
 from matplotlib.figure import Figure
-from PySide6.QtCore import QElapsedTimer, Qt, QTimer, Signal
+from matplotlib.ticker import FormatStrFormatter, MaxNLocator
+from PySide6.QtCore import QElapsedTimer, QEvent, Qt, QTimer, Signal
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QComboBox,
     QGridLayout,
@@ -14,6 +16,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QSplitter,
     QVBoxLayout,
@@ -53,33 +56,47 @@ class MotorTelemetryPanel(QWidget):
         self.motor: MotorSelection | None = None
         card = QGroupBox("Live Motor Telemetry")
         card_layout = QVBoxLayout(card)
+        fixed_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self.time_label = QLabel("Time: no active profile")
-        self.time_label.setWordWrap(True)
         self.time_label.setProperty("strong", True)
+        self.time_label.setFont(fixed_font)
         set_status(self.time_label, "info")
-        self.motor_a_label = QLabel("Motor A (Left Hip): —")
-        self.motor_b_label = QLabel("Motor B (Right Hip): —")
+        self._fix_label_geometry(self.time_label, lines=2)
+        self.motor_a_label = QLabel("Motor A: —\nSpeed: —\nTorque: —")
+        self.motor_b_label = QLabel("Motor B: —\nSpeed: —\nTorque: —")
+        self.motor_a_label.setToolTip("Motor A (Left Hip)")
+        self.motor_b_label.setToolTip("Motor B (Right Hip)")
         for label in (self.motor_a_label, self.motor_b_label):
-            label.setWordWrap(True)
             label.setProperty("strong", True)
+            label.setFont(fixed_font)
             label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.motor_a_direction = QLabel("HOLD")
-        self.motor_b_direction = QLabel("HOLD")
+            self._fix_label_geometry(label, lines=3)
+        self.motor_a_direction = QLabel("HOLD ·")
+        self.motor_b_direction = QLabel("HOLD ·")
         for badge in (self.motor_a_direction, self.motor_b_direction):
+            badge.setFont(fixed_font)
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
             set_badge(badge, "hold")
+            metrics = badge.fontMetrics()
+            badge.setFixedSize(
+                max(metrics.horizontalAdvance("CCW ↺"), metrics.horizontalAdvance("HOLD ·")) + 14,
+                metrics.lineSpacing() + 6,
+            )
         card_layout.addWidget(self.time_label)
         self._direction_row(card_layout, self.motor_a_label, self.motor_a_direction)
         self._direction_row(card_layout, self.motor_b_label, self.motor_b_direction)
         self.peak_summary_label = QLabel("Peak RPM / Torque / RMS: —")
-        self.peak_summary_label.setWordWrap(True)
+        self.peak_summary_label.setFont(fixed_font)
+        self._fix_label_geometry(self.peak_summary_label, lines=2)
         self.limit_status_label = QLabel("Motor limits: no motor selected")
-        self.limit_status_label.setWordWrap(True)
         self.limit_status_label.setProperty("strong", True)
         set_status(self.limit_status_label, "muted")
+        self._fix_label_geometry(self.limit_status_label, lines=1)
         card_layout.addWidget(self.peak_summary_label)
         card_layout.addWidget(self.limit_status_label)
 
-        self.waveform_figure = Figure(figsize=(5.0, 4.0), tight_layout=True)
+        # Layout is run once after each profile build, never during playback.
+        self.waveform_figure = Figure(figsize=(5.0, 4.0))
         self.waveform_canvas = create_canvas(self.waveform_figure)
         self.speed_axis = self.waveform_figure.add_subplot(211)
         self.torque_axis = self.waveform_figure.add_subplot(212)
@@ -87,11 +104,22 @@ class MotorTelemetryPanel(QWidget):
         self.torque_cursor = None
         self.speed_lines = []
         self.torque_lines = []
+        self._waveform_background = None
+        self._resize_layout_pending = False
+        self.waveform_canvas.mpl_connect("draw_event", self._waveform_drawn)
+        self.waveform_canvas.installEventFilter(self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(card, 0)
         layout.addWidget(self.waveform_canvas, 1)
         self.set_profiles([], None)
+
+    @staticmethod
+    def _fix_label_geometry(label: QLabel, *, lines: int) -> None:
+        """Prevent numeric text changes from resizing the plot below the labels."""
+        label.setWordWrap(False)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        label.setFixedHeight(label.fontMetrics().lineSpacing() * lines + 2)
 
     @staticmethod
     def _direction_row(layout: QVBoxLayout, label: QLabel, badge: QLabel) -> None:
@@ -101,12 +129,19 @@ class MotorTelemetryPanel(QWidget):
         row.addWidget(badge, 0)
         layout.addLayout(row)
 
-    def set_profiles(self, profiles: list[MotorControlProfile], motor: MotorSelection | None) -> None:
+    def set_profiles(
+        self,
+        profiles: list[MotorControlProfile],
+        motor: MotorSelection | None,
+        *,
+        selected_index: int = 0,
+    ) -> None:
         self.profiles = list(profiles)
         self.motor = motor
-        self.set_profile(0 if self.profiles else -1)
+        self.set_profile(selected_index if self.profiles else -1)
 
     def set_profile(self, index: int) -> None:
+        self._waveform_background = None
         self.profile = self.profiles[index] if 0 <= index < len(self.profiles) else None
         for axis in (self.speed_axis, self.torque_axis):
             axis.clear()
@@ -120,16 +155,19 @@ class MotorTelemetryPanel(QWidget):
             self.speed_axis.set_ylabel("RPM")
             self.torque_axis.set_ylabel("N·m")
             self.torque_axis.set_xlabel("Time (s)")
-            self.speed_cursor = self.speed_axis.axvline(0.0, color=COLORS.ERROR, lw=1.1)
-            self.torque_cursor = self.torque_axis.axvline(0.0, color=COLORS.ERROR, lw=1.1)
+            for axis in (self.speed_axis, self.torque_axis):
+                axis.set_xlim(0.0, 1.0)
+                axis.set_ylim(-1.0, 1.0)
+                self._fix_axis_ticks(axis)
+            self.speed_cursor = self._create_cursor(self.speed_axis)
+            self.torque_cursor = self._create_cursor(self.torque_axis)
             self.time_label.setText("Time: no active profile | select a feasible Walk / Preview Path")
-            self.motor_a_label.setText("Motor A (Left Hip): —")
-            self.motor_b_label.setText("Motor B (Right Hip): —")
+            self.motor_a_label.setText("Motor A: —\nSpeed: —\nTorque: —")
+            self.motor_b_label.setText("Motor B: —\nSpeed: —\nTorque: —")
             self.peak_summary_label.setText("Peak RPM / Torque / RMS: —")
             self.limit_status_label.setText("Motor limits: no active profile")
             set_status(self.limit_status_label, "muted")
-            apply_figure_theme(self.waveform_figure)
-            self.waveform_canvas.draw_idle()
+            self._finish_waveform_build()
             return
         profile = self.profile
         series_colors = (COLORS.BLUE, COLORS.AMBER)
@@ -143,8 +181,8 @@ class MotorTelemetryPanel(QWidget):
                                   color=color, label=f"Motor {'A' if column == 0 else 'B'}")[0]
             for column, color in enumerate(series_colors)
         ]
-        self.speed_cursor = self.speed_axis.axvline(0.0, color=COLORS.ERROR, lw=1.1)
-        self.torque_cursor = self.torque_axis.axvline(0.0, color=COLORS.ERROR, lw=1.1)
+        self.speed_cursor = self._create_cursor(self.speed_axis)
+        self.torque_cursor = self._create_cursor(self.torque_axis)
         self.speed_axis.set_title(f"Motor Speed | {_speed_text(profile.speed_scale)}x")
         self.speed_axis.set_ylabel("RPM")
         self.torque_axis.set_title("Motor Torque")
@@ -155,6 +193,8 @@ class MotorTelemetryPanel(QWidget):
             axis.legend(loc="upper right")
         self._set_y_limits(self.speed_axis, profile.rpm)
         self._set_y_limits(self.torque_axis, profile.torque_nm)
+        for axis in (self.speed_axis, self.torque_axis):
+            self._fix_axis_ticks(axis)
         first, second = profile.requirements
         self.peak_summary_label.setText(
             f"A: Peak {first.peak_speed_rpm:.1f} RPM | {first.peak_torque_nm:.2f} N·m | "
@@ -175,8 +215,82 @@ class MotorTelemetryPanel(QWidget):
         else:
             self.limit_status_label.setText("Motor limits: no motor selected")
             set_status(self.limit_status_label, "muted")
+        self._finish_waveform_build()
+
+    @staticmethod
+    def _create_cursor(axis):
+        cursor = axis.axvline(0.0, color=COLORS.ERROR, lw=1.1)
+        cursor.set_animated(True)
+        return cursor
+
+    def _fix_axis_ticks(self, axis) -> None:
+        """Use deterministic ticks with the fixed profile limits."""
+        nbins = 4 if self.waveform_canvas.width() < 360 else 8
+        locator = MaxNLocator(nbins=nbins, steps=[1, 2, 2.5, 5, 10])
+        axis.xaxis.set_major_locator(locator)
+        ticks = np.asarray(locator(), dtype=float)
+        decimals = 1
+        while decimals < 9 and len({f"{tick:.{decimals}f}" for tick in ticks}) != len(ticks):
+            decimals += 1
+        axis.xaxis.set_major_formatter(FormatStrFormatter(f"%.{decimals}f"))
+        axis.yaxis.set_major_locator(MaxNLocator(nbins=6, steps=[1, 2, 2.5, 5, 10]))
+        axis.set_autoscale_on(False)
+
+    def _finish_waveform_build(self) -> None:
+        """Theme and lay out a new profile once, then lock its geometry."""
         apply_figure_theme(self.waveform_figure)
+        self.waveform_figure.tight_layout()
+        self.waveform_figure.set_layout_engine(None)
+        self._waveform_background = None
         self.waveform_canvas.draw_idle()
+
+    def _waveform_drawn(self, event) -> None:
+        """Cache a cursor-free full draw; theme switches and resize land here."""
+        if event.canvas is not self.waveform_canvas:
+            return
+        self._waveform_background = self.waveform_canvas.copy_from_bbox(self.waveform_figure.bbox)
+        # QtAgg is already inside paintEvent here. Update the Agg buffer without
+        # calling blit()/repaint() recursively; Qt will copy it on this paint.
+        self._draw_cursors()
+        self.waveform_canvas.update()
+
+    def _draw_cursors(self) -> bool:
+        if self._waveform_background is None or self.speed_cursor is None or self.torque_cursor is None:
+            return False
+        self.waveform_canvas.restore_region(self._waveform_background)
+        for axis, cursor in ((self.speed_axis, self.speed_cursor), (self.torque_axis, self.torque_cursor)):
+            axis.draw_artist(cursor)
+            legend = axis.get_legend()
+            if legend is not None:
+                # Explicit blit drawing bypasses z-order; retain the legend above
+                # the cursor without recreating or relayout of any static artist.
+                axis.draw_artist(legend)
+        return True
+
+    def _blit_cursors(self) -> bool:
+        """Repaint only the moving artists over the cached static figure."""
+        if not self._draw_cursors():
+            return False
+        self.waveform_canvas.blit(self.waveform_figure.bbox)
+        return True
+
+    def _relayout_after_resize(self) -> None:
+        """Coalesce native resize events into one non-playback layout pass."""
+        self._resize_layout_pending = False
+        for axis in (self.speed_axis, self.torque_axis):
+            self._fix_axis_ticks(axis)
+        self.waveform_figure.tight_layout()
+        self.waveform_figure.set_layout_engine(None)
+        self._waveform_background = None
+        self.waveform_canvas.draw_idle()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.waveform_canvas and event.type() == QEvent.Type.Resize:
+            self._waveform_background = None
+            if not self._resize_layout_pending:
+                self._resize_layout_pending = True
+                QTimer.singleShot(0, self._relayout_after_resize)
+        return super().eventFilter(watched, event)
 
     @staticmethod
     def _set_y_limits(axis, values: np.ndarray) -> None:
@@ -192,14 +306,19 @@ class MotorTelemetryPanel(QWidget):
             if report is not None and 0 <= index < report.n_samples:
                 q = np.rad2deg(report.q_wrapped[index])
                 if np.all(np.isfinite(q)):
-                    self.motor_a_label.setText(f"Motor A (Left Hip): q1 = {q[0]:.1f} deg | Speed/Torque: —")
-                    self.motor_b_label.setText(f"Motor B (Right Hip): q2 = {q[1]:.1f} deg | Speed/Torque: —")
+                    self.motor_a_label.setText(
+                        f"Motor A: q1 = {q[0]:.1f} deg\nSpeed: —\nTorque: —"
+                    )
+                    self.motor_b_label.setText(
+                        f"Motor B: q2 = {q[1]:.1f} deg\nSpeed: —\nTorque: —"
+                    )
             return
         profile = self.profile
         index = int(np.clip(index, 0, len(profile.time_s) - 1))
         t = float(profile.time_s[index])
         self.time_label.setText(
-            f"Time: t = {t:.3f} s / {profile.period_s:.3f} s  |  Speed: {_speed_text(profile.speed_scale)}x"
+            f"Time: t = {t:6.3f} s / {profile.period_s:6.3f} s\n"
+            f"Speed: {_speed_text(profile.speed_scale)}x"
         )
         for motor_index, (label, badge) in enumerate(
             ((self.motor_a_label, self.motor_a_direction), (self.motor_b_label, self.motor_b_direction))
@@ -208,21 +327,22 @@ class MotorTelemetryPanel(QWidget):
             rpm = float(profile.rpm[index, motor_index])
             torque = float(profile.torque_nm[index, motor_index])
             direction = str(profile.direction[index, motor_index])
-            name = "A (Left Hip)" if motor_index == 0 else "B (Right Hip)"
+            name = "A" if motor_index == 0 else "B"
             label.setText(
-                f"Motor {name}: q{motor_index + 1} = {angle:.1f} deg  |  "
-                f"Speed = {rpm:.1f} RPM  |  Torque = {torque:.2f} N·m"
+                f"Motor {name}: q{motor_index + 1} = {angle:.1f} deg\n"
+                f"Speed = {rpm:+8.1f} RPM\n"
+                f"Torque = {torque:+7.2f} N·m"
             )
             arrow = "↺" if direction == "CCW" else "↻" if direction == "CW" else "·"
             badge.setText(f"{direction} {arrow}")
             badge_state = "ccw" if direction == "CCW" else "cw" if direction == "CW" else "hold"
             if badge.property("badge") != badge_state:
                 set_badge(badge, badge_state)
-        # Cursor data and text stay current at render rate; the simulator
-        # throttles only the expensive Matplotlib canvas repaint to 10 Hz.
+        # Cursor data and text stay current at render rate. Only the moving
+        # artists are painted; a full draw is reserved for a missing/stale cache.
         self.speed_cursor.set_xdata([t, t])
         self.torque_cursor.set_xdata([t, t])
-        if redraw:
+        if redraw and not self._blit_cursors():
             self.waveform_canvas.draw_idle()
 
 
@@ -248,6 +368,10 @@ class AssemblySimulatorPanel(QWidget):
         self.telemetry_panel = MotorTelemetryPanel()
         self.play_pause_button = QPushButton("Play")
         self.play_pause_button.setCheckable(True)
+        self.play_pause_button.setText("Pause")
+        pause_width = self.play_pause_button.sizeHint().width()
+        self.play_pause_button.setText("Play")
+        self.play_pause_button.setFixedWidth(max(pause_width, self.play_pause_button.sizeHint().width()))
         self.speed_profile_combo = QComboBox()
         self.pose_slider = QSlider(Qt.Horizontal)
         self.pose_slider.setRange(0, 0)
@@ -335,8 +459,7 @@ class AssemblySimulatorPanel(QWidget):
             selected = 1
         self.speed_profile_combo.setCurrentIndex(selected)
         self.speed_profile_combo.blockSignals(False)
-        self.telemetry_panel.set_profiles(self.profiles, motor)
-        self.telemetry_panel.set_profile(selected if self.profiles else -1)
+        self.telemetry_panel.set_profiles(self.profiles, motor, selected_index=selected)
         count = self.frame_count
         self.pose_slider.blockSignals(True)
         self.pose_slider.setRange(0, max(0, count - 1))
@@ -422,7 +545,7 @@ class AssemblySimulatorPanel(QWidget):
         else:
             self.assembly_view.update_pose(pose)
         now = time.monotonic()
-        redraw_telemetry = force_telemetry or now - self._last_telemetry_redraw >= 0.10
+        redraw_telemetry = force_telemetry or now - self._last_telemetry_redraw >= 1.0 / 30.0
         self.telemetry_panel.update_frame(
             self.current_frame, self.path_report, redraw=redraw_telemetry
         )

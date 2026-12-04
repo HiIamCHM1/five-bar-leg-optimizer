@@ -793,7 +793,7 @@ def test_simulator_throttles_waveform_repaints_but_not_slider_updates(
     panel.params = params
     panel.path = SimpleNamespace(points=np.array([[80.0, 35.0], [200.0, 35.0]]))
     panel.telemetry_panel.update_frame = Mock()
-    times = iter((10.0, 10.05, 10.099, 10.101, 10.102))
+    times = iter((10.0, 10.010, 10.020, 10.034, 10.035))
     monkeypatch.setattr(simulator_module.time, "monotonic", lambda: next(times))
 
     panel.refresh_geometry(rebuild=True)
