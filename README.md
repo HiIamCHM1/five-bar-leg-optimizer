@@ -4,6 +4,8 @@ _Standalone desktop software for designing, optimizing, simulating, and exportin
 
 Five-Bar Leg Studio V2 combines closed-path kinematic design, three-goal optimization, structural sizing, motor selection, real-dimension 3D assembly playback, synchronized motor telemetry, and fabrication exports in one PySide6 application. The `v2-only` branch is self-contained: **no V1 source files are required at runtime**.
 
+Team references: [Source code guide](SOURCE_CODE_GUIDE.md) · [Complete API reference](API_REFERENCE.md) · [OpenGL occlusion diagnosis and native verification](OPENGL_OCCLUSION_FIX.md)
+
 ---
 
 ## 🚀 Quick start

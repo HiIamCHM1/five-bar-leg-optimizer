@@ -13,11 +13,15 @@ if os.environ.get("RUN_NATIVE_OPENGL_TESTS") != "1":
 
 import numpy as np
 import pytest
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QSurfaceFormat
 from PySide6.QtWidgets import QApplication, QWidget
 
 from leg_studio_v2.core.types import MechanismParams
-from leg_studio_v2.engineering.assembly import AssemblyPose, build_assembly_geometry
+from leg_studio_v2.engineering.assembly import (
+    AssemblyDimensions,
+    AssemblyPose,
+    build_assembly_geometry,
+)
 from leg_studio_v2.ui.opengl_assembly import (
     AssemblyView,
     DepthOrderedViewMixin,
@@ -26,6 +30,7 @@ from leg_studio_v2.ui.opengl_assembly import (
     dashed_path_points,
     depth_draw_plan,
     fitted_camera,
+    mesh_quality,
 )
 from leg_studio_v2.ui.simulator import AssemblySimulatorPanel, MotorTelemetryPanel
 import leg_studio_v2.ui.simulator as simulator_module
@@ -242,6 +247,94 @@ def test_mesh_and_item_identity_survive_vertex_only_updates(assembly, backend):
     assert backend.mesh_update_count == 7
 
 
+def test_display_cylinders_have_closed_outward_high_segment_caps(assembly, backend):
+    first, _second, path = geometry_pair()
+    assembly.set_geometry(first, path)
+    expected_triangle_counts = {
+        "motor_a": 48 * 4,
+        "motor_b": 48 * 4,
+        "joint_pins": 5 * 24 * 4,
+        "joint_bearings": 10 * 24 * 4,
+        "joint_spacers": 5 * 24 * 4,
+    }
+    for name, expected in expected_triangle_counts.items():
+        vertices = backend.mesh_data[name].vertexes(indexed="faces")
+        quality = mesh_quality(vertices)
+        assert quality["triangles"] == expected
+        assert quality["degenerate_triangles"] == 0, name
+        assert quality["duplicate_triangles"] == 0, name
+        assert quality["boundary_edges"] == 0, name
+        assert quality["nonmanifold_edges"] == 0, name
+        assert quality["same_direction_edges"] == 0, name
+        assert quality["signed_volume_mm3"] > 0.0, name
+        normals = np.cross(vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0])
+        z_max = float(vertices[..., 2].max())
+        z_min = float(vertices[..., 2].min())
+        top_caps = np.all(vertices[..., 2] == z_max, axis=1)
+        bottom_caps = np.all(vertices[..., 2] == z_min, axis=1)
+        assert np.any(top_caps) and np.all(normals[top_caps, 2] > 0.0), name
+        assert np.any(bottom_caps) and np.all(normals[bottom_caps, 2] < 0.0), name
+
+
+def test_coincident_knees_deduplicate_display_hardware_only(assembly, backend):
+    params = MechanismParams(120.0, 70.0, 160.0, (80.0, 180.0), (200.0, 180.0))
+    knee = np.array([140.0, 180.0])
+    pose = AssemblyPose(
+        params.base_left,
+        params.base_right,
+        knee,
+        knee.copy(),
+        np.array([140.0, 20.0]),
+    )
+    geometry = build_assembly_geometry(params, pose)
+    original_pins = geometry.components["joint_pins"].copy()
+
+    assembly.set_geometry(geometry, np.array([[80.0, 35.0], [140.0, 20.0], [200.0, 35.0]]))
+
+    expected = {"joint_pins": 4, "joint_bearings": 8, "joint_spacers": 4}
+    for name, cylinder_count in expected.items():
+        vertices = backend.mesh_data[name].vertexes(indexed="faces")
+        assert len(vertices) == cylinder_count * 24 * 4
+        quality = mesh_quality(vertices)
+        assert quality["duplicate_triangles"] == 0
+        assert quality["nonmanifold_edges"] == 0
+        assert quality["boundary_edges"] == 0
+    np.testing.assert_array_equal(geometry.components["joint_pins"], original_pins)
+
+
+def test_coplanar_display_ties_use_offsets_without_moving_geometry(assembly, backend):
+    first, _second, path = geometry_pair()
+    original = {name: triangles.copy() for name, triangles in first.components.items()}
+    assembly.set_geometry(first, path)
+    expected_offsets = {
+        "hip_back_plate": (0.0, 2.0),
+        "motor_a": (0.0, 1.0),
+        "motor_b": (0.0, 1.0),
+        "a_R": (0.0, -1.0),
+        "b_R": (0.0, -1.0),
+        "joint_spacers": (0.0, 1.0),
+        "joint_bearings": (0.0, -2.0),
+        "joint_pins": (0.0, -3.0),
+    }
+    for name, item in backend.mesh_items.items():
+        assert item._assembly_polygon_offset_enabled is (name in expected_offsets)
+        assert item._assembly_polygon_offset == expected_offsets.get(name, (0.0, 0.0))
+    for name, triangles in first.components.items():
+        np.testing.assert_array_equal(triangles, original[name])
+
+
+def test_missing_joint_item_is_rebuilt_from_raw_not_refined_triangles(assembly, backend):
+    first, second, path = geometry_pair()
+    assembly.set_geometry(first, path)
+    backend._remove_item(backend.mesh_items.pop("joint_pins"))
+    backend.mesh_data.pop("joint_pins")
+    backend._topology.pop("joint_pins")
+
+    assembly.update_geometry(second)
+
+    assert len(backend.mesh_data["joint_pins"].vertexes(indexed="faces")) == 5 * 24 * 4
+
+
 def test_only_changed_topology_is_rebuilt(assembly, backend):
     first, second, path = geometry_pair()
     assembly.set_geometry(first, path)
@@ -283,11 +376,13 @@ def test_depth_write_configuration_and_opaque_first_draw_order(assembly, backend
 
         def __init__(self):
             self.calls = []
+            self.depth_mask = True
 
         def glEnable(self, value):
             self.calls.append(("enable", value))
 
         def glDepthMask(self, value):
+            self.depth_mask = value
             self.calls.append(("depth_mask", value))
 
     probe = PaintProbe()
@@ -301,22 +396,31 @@ def test_depth_write_configuration_and_opaque_first_draw_order(assembly, backend
     near_plate._assembly_name = "near_plate"
     near_plate._assembly_translucent = True
     near_plate._assembly_sort_center = np.array([0.0, 0.0, 90.0])
+    near_plate.setDepthValue(-20.0)  # Must not override camera-distance sorting.
     far_plate = FakeItem()
     far_plate._assembly_name = "far_plate"
     far_plate._assembly_translucent = True
     far_plate._assembly_sort_center = np.array([0.0, 0.0, 0.0])
+    far_plate.setDepthValue(20.0)
     # Intentionally insert translucent items first to prove painter order is fixed.
     probe.items = [near_plate, link, far_plate]
     gl = GLProbe()
+    paint_depth_masks = []
+    for drawable in (link, near_plate, far_plate):
+        drawable.paint = lambda drawable=drawable: paint_depth_masks.append(
+            (drawable._assembly_name, gl.depth_mask)
+        )
     probe._draw_ordered_roots(probe.items, False, gl)
 
+    assert paint_depth_masks == [
+        ("link", True),
+        ("far_plate", False),
+        ("near_plate", False),
+    ]
     assert probe.last_draw_order == ["link", "far_plate", "near_plate"]
     assert depth_draw_plan(probe.items, probe.cameraPosition()) == [link, far_plate, near_plate]
-    assert [call for call in gl.calls if call[0] == "depth_mask"] == [
-        ("depth_mask", True),
-        ("depth_mask", False),
-        ("depth_mask", True),
-    ]
+    assert probe.depth_write_trace == [True, False, True]
+    assert gl.calls[-1] == ("depth_mask", True)
 
 
 def test_paint_exception_restores_depth_and_stops_without_crossing_qt():
@@ -376,7 +480,12 @@ def test_path_grid_triad_and_marker_are_persistent_features(assembly, backend):
     original_path = np.asarray(path_item.pos).copy()
     assert path_item.mode == "lines"
     assert len(original_path) > 4 and len(original_path) % 2 == 0
-    assert np.all(original_path[:, 2] == pytest.approx(first.z_dist))
+    distal_top = first.z_dist + first.dimensions.link_thickness_mm
+    assert np.all(original_path[:, 2] > distal_top)
+    ground_z = backend.ground_item.meshdata.vertexes(indexed="faces")[..., 2]
+    assert np.all(ground_z < np.min(first.triangles[..., 2]))
+    assert np.all(backend.grid_item.pos[:, 2] < first.z_prox)
+    assert backend.foot_item.pos[0, 2] > distal_top
     assert backend.grid_item.mode == "lines"
     assert len(backend.grid_item.pos) >= 16
     assert {label.text for label in backend.axis_labels.values()} == {
@@ -389,10 +498,8 @@ def test_path_grid_triad_and_marker_are_persistent_features(assembly, backend):
     assert backend.path_item is path_item
     assert backend.foot_item is foot_item
     np.testing.assert_array_equal(backend.path_item.pos, original_path)
-    np.testing.assert_allclose(
-        foot_item.pos[0],
-        [second.points["foot"][0], second.points["foot"][1], second.z_dist + second.dimensions.link_thickness_mm],
-    )
+    np.testing.assert_allclose(foot_item.pos[0, :2], second.points["foot"])
+    assert foot_item.pos[0, 2] > second.z_dist + second.dimensions.link_thickness_mm
 
 
 def test_presets_fit_and_resize_do_not_reset_user_camera(assembly, backend, qapp):
@@ -596,7 +703,7 @@ def test_new_path_while_hidden_is_rebuilt_on_resume(assembly, backend, qapp):
 
     np.testing.assert_allclose(
         backend.path_item.pos,
-        dashed_path_points(new_path, second.z_dist),
+        dashed_path_points(new_path, float(backend.path_item.pos[0, 2])),
         rtol=0.0,
         atol=0.0,
     )
@@ -743,3 +850,174 @@ def test_native_sequential_light_dark_views_close_cleanly(qapp):
             qapp.processEvents()
     finally:
         apply_theme(qapp, original_theme)
+
+
+def _native_pixel(view, image, point):
+    """Project a world point into the Retina framebuffer's pixel coordinates."""
+    width, height = view.width(), view.height()
+    projection = np.asarray(
+        view.projectionMatrix((0, 0, width, height), (0, 0, width, height)).data(),
+        dtype=float,
+    ).reshape(4, 4, order="F")
+    modelview = np.asarray(view.viewMatrix().data(), dtype=float).reshape(4, 4, order="F")
+    clip = projection @ modelview @ np.asarray([*point, 1.0])
+    ndc = clip[:2] / clip[3]
+    ratio = image.devicePixelRatioF()
+    return (
+        int(round((ndc[0] + 1.0) * 0.5 * width * ratio)),
+        int(round((1.0 - ndc[1]) * 0.5 * height * ratio)),
+    )
+
+
+def _native_frame(qapp, view):
+    view.update()
+    qapp.processEvents()
+    image = view.grabFramebuffer()
+    assert not image.isNull()
+    return image
+
+
+def _assert_pair_reverses_with_camera(qapp, widget, upper, lower, point):
+    """Compare full-pair pixels with single-mesh references from both cameras."""
+    view = widget.gl_widget
+    names = {upper, lower}
+    for item in view.items:
+        item.setVisible(getattr(item, "_assembly_name", "") in names)
+
+    widget.set_camera_orbit(90.0, -90.0)
+    widget.reset_view()
+    top = _native_frame(qapp, view)
+    top_xy = _native_pixel(view, top, point)
+    widget.mesh_items[lower].setVisible(False)
+    upper_reference = _native_frame(qapp, view)
+    assert top.pixelColor(*top_xy).getRgb() == upper_reference.pixelColor(*top_xy).getRgb(), (
+        f"+Z overlap must show higher-Z {upper}, not lower-Z {lower}"
+    )
+    widget.mesh_items[lower].setVisible(True)
+
+    # Keep center/distance/FOV fixed so this is the same projected world overlap.
+    widget.set_camera_orbit(-90.0, -90.0)
+    bottom = _native_frame(qapp, view)
+    bottom_xy = _native_pixel(view, bottom, point)
+    widget.mesh_items[upper].setVisible(False)
+    lower_reference = _native_frame(qapp, view)
+    assert bottom.pixelColor(*bottom_xy).getRgb() == lower_reference.pixelColor(*bottom_xy).getRgb(), (
+        f"-Z overlap must show lower-Z {lower}, not higher-Z {upper}"
+    )
+    widget.mesh_items[upper].setVisible(True)
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_NATIVE_OPENGL_TESTS") != "1",
+    reason="native OpenGL pixel occlusion requires RUN_NATIVE_OPENGL_TESTS=1",
+)
+def test_native_depth_format_and_opaque_mesh_options(qapp):
+    from OpenGL import GL
+
+    widget = AssemblyView()
+    widget.resize(480, 320)
+    widget.show()
+    qapp.processEvents()
+    assert widget.uses_depth_buffer, widget.backend_error
+    view = widget.gl_widget
+    view.makeCurrent()
+    assert QSurfaceFormat.defaultFormat().depthBufferSize() >= 16
+    assert view.format().depthBufferSize() >= 16
+    assert int(GL.glGetIntegerv(GL.GL_DEPTH_BITS)) >= 16
+
+    first, _second, path = geometry_pair()
+    widget.set_geometry(first, path)
+    widget.reset_view()
+    _native_frame(qapp, view)
+    initial_clear_count = view.depth_clear_count
+    assert initial_clear_count >= 1
+    assert view.gl_diagnostics["depth_clear_each_frame"] is True
+    assert view.gl_diagnostics["observed_depth_clears"] == initial_clear_count
+    assert view.gl_diagnostics["depth_write_during_clear"] is True
+    assert view.gl_diagnostics["depth_clear_mask"] & GL.GL_DEPTH_BUFFER_BIT
+    near, far = view.clip_planes
+    assert 0.01 <= near <= 1.0
+    assert far >= 10.0 * view._assembly_scene_diameter
+    assert far / near < 10000.0
+    old_far = far
+    view.setCameraPosition(distance=view.opts["distance"] * 1.2)
+    _native_frame(qapp, view)
+    assert view.depth_clear_count > initial_clear_count
+    assert view.clip_planes[1] > old_far
+    view._assembly_trace_next_frame = True
+    _native_frame(qapp, view)
+    for name in ("hip_back_plate", "hip_front_plate", "path_plane", "millimetre_grid"):
+        assert view.startup_draw_states[name]["depth_test"] is True, name
+        assert view.startup_draw_states[name]["depth_write"] is False, name
+    for name in (
+        "a_L", "a_R", "b_L", "b_R", "motor_a", "motor_b",
+        "joint_pins", "joint_bearings", "joint_spacers",
+    ):
+        assert view.startup_draw_states[name]["depth_test"] is True, name
+        assert view.startup_draw_states[name]["depth_write"] is True, name
+    assert all(state["depth_test"] for state in view.startup_draw_states.values())
+    for axis in ("x", "y", "z"):
+        label_state = view.startup_draw_states[f"axis_{axis}_label"]
+        assert label_state["screen_space_overlay"] is True
+    assert not view.startup_draw_states["hip_front_plate"]["screen_space_overlay"]
+    qapp.processEvents()
+    for name, item in widget.mesh_items.items():
+        if name.startswith("hip_"):
+            continue
+        options = item._GLGraphicsItem__glOpts
+        assert options[GL.GL_DEPTH_TEST] is True, name
+        assert options[GL.GL_BLEND] is False, name
+        assert item._assembly_depth_write is True, name
+        assert item.opts["color"][3] == pytest.approx(1.0), name
+        vertices = widget.mesh_data[name].vertexes(indexed="faces")
+        expected_normals = np.cross(
+            vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0]
+        )
+        computed_normals = widget.mesh_data[name].faceNormals()
+        assert np.all(np.isfinite(computed_normals)), name
+        np.testing.assert_array_equal(computed_normals, expected_normals)
+    widget.close()
+    qapp.processEvents()
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_NATIVE_OPENGL_TESTS") != "1",
+    reason="native OpenGL pixel occlusion requires RUN_NATIVE_OPENGL_TESTS=1",
+)
+def test_native_overlap_pixels_reverse_from_top_and_bottom(qapp):
+    params = MechanismParams(120.0, 70.0, 160.0, (80.0, 180.0), (200.0, 180.0))
+    geometry = build_assembly_geometry(
+        params,
+        dimensions=AssemblyDimensions(link_thickness_mm=1.0, spacer_gap_mm=5.0),
+    )
+    path = np.array([[80.0, 35.0], [130.0, 20.0], [205.0, 42.0], [150.0, 58.0]])
+    widget = AssemblyView()
+    widget.resize(640, 480)
+    widget.set_geometry(geometry, path)
+    widget.show()
+    qapp.processEvents()
+    assert widget.uses_depth_buffer, widget.backend_error
+
+    try:
+        for proximal, distal, joint in (
+            ("a_R", "b_R", "knee_right"),
+            ("a_L", "b_L", "knee_left"),
+        ):
+            knee = geometry.points[joint]
+            point = (
+                float(knee[0]),
+                float(knee[1] + 7.0),
+                float(geometry.components[distal][..., 2].max()),
+            )
+            _assert_pair_reverses_with_camera(qapp, widget, distal, proximal, point)
+
+        motor = geometry.points["motor_b"]
+        motor_overlap = (
+            float(motor[0]),
+            float(motor[1] + 7.0),
+            float(geometry.components["a_R"][..., 2].max()),
+        )
+        _assert_pair_reverses_with_camera(qapp, widget, "a_R", "motor_b", motor_overlap)
+    finally:
+        widget.close()
+        qapp.processEvents()

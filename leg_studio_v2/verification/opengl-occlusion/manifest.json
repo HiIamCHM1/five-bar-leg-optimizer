@@ -1,0 +1,1482 @@
+{
+  "platform": "native Qt",
+  "device_pixel_ratio": 2.0,
+  "fixed_initial_pose": 12,
+  "link_thickness_mm": 1.0,
+  "captures": [
+    {
+      "theme": "light",
+      "view": "top",
+      "playing": false,
+      "frame": 12,
+      "file": "light/top.png",
+      "camera": {
+        "center": [
+          117.27535247802734,
+          95.50147247314453,
+          -24.0
+        ],
+        "center_x": 117.27535247802734,
+        "center_y": 95.50147247314453,
+        "center_z": -24.0,
+        "distance": 322.784876911602,
+        "fov": 60.0,
+        "elevation": 90.0,
+        "azimuth": -90.0
+      },
+      "clip_planes": [
+        1.0,
+        3459.619427524384
+      ]
+    },
+    {
+      "theme": "light",
+      "view": "bottom",
+      "playing": false,
+      "frame": 12,
+      "file": "light/bottom.png",
+      "camera": {
+        "center": [
+          117.27535247802734,
+          95.50147247314453,
+          -24.0
+        ],
+        "center_x": 117.27535247802734,
+        "center_y": 95.50147247314453,
+        "center_z": -24.0,
+        "distance": 330.784876911602,
+        "fov": 60.0,
+        "elevation": -90.0,
+        "azimuth": -90.0
+      },
+      "clip_planes": [
+        1.0,
+        3467.619427524384
+      ]
+    },
+    {
+      "theme": "light",
+      "view": "side",
+      "playing": false,
+      "frame": 12,
+      "file": "light/side.png",
+      "camera": {
+        "center": [
+          117.27535247802734,
+          95.50147247314453,
+          -24.0
+        ],
+        "center_x": 117.27535247802734,
+        "center_y": 95.50147247314453,
+        "center_z": -24.0,
+        "distance": 298.47817587393797,
+        "fov": 60.0,
+        "elevation": 5.0,
+        "azimuth": 0.0
+      },
+      "clip_planes": [
+        1.0,
+        3435.31272648672
+      ]
+    },
+    {
+      "theme": "light",
+      "view": "isometric",
+      "playing": false,
+      "frame": 12,
+      "file": "light/isometric.png",
+      "camera": {
+        "center": [
+          117.27535247802734,
+          95.50147247314453,
+          -24.0
+        ],
+        "center_x": 117.27535247802734,
+        "center_y": 95.50147247314453,
+        "center_z": -24.0,
+        "distance": 274.0830359091442,
+        "fov": 60.0,
+        "elevation": 22.0,
+        "azimuth": -55.0
+      },
+      "clip_planes": [
+        1.0,
+        3410.917586521926
+      ]
+    },
+    {
+      "theme": "light",
+      "view": "isometric",
+      "playing": true,
+      "frame": 23,
+      "file": "light/playing.png",
+      "camera": {
+        "center": [
+          117.27535247802734,
+          95.50147247314453,
+          -24.0
+        ],
+        "center_x": 117.27535247802734,
+        "center_y": 95.50147247314453,
+        "center_z": -24.0,
+        "distance": 274.0830359091442,
+        "fov": 60.0,
+        "elevation": 22.0,
+        "azimuth": -55.0
+      },
+      "clip_planes": [
+        1.0,
+        3410.917586521926
+      ]
+    },
+    {
+      "theme": "dark",
+      "view": "top",
+      "playing": false,
+      "frame": 12,
+      "file": "dark/top.png",
+      "camera": {
+        "center": [
+          117.27535247802734,
+          95.50147247314453,
+          -24.0
+        ],
+        "center_x": 117.27535247802734,
+        "center_y": 95.50147247314453,
+        "center_z": -24.0,
+        "distance": 322.784876911602,
+        "fov": 60.0,
+        "elevation": 90.0,
+        "azimuth": -90.0
+      },
+      "clip_planes": [
+        1.0,
+        3459.619427524384
+      ]
+    },
+    {
+      "theme": "dark",
+      "view": "bottom",
+      "playing": false,
+      "frame": 12,
+      "file": "dark/bottom.png",
+      "camera": {
+        "center": [
+          117.27535247802734,
+          95.50147247314453,
+          -24.0
+        ],
+        "center_x": 117.27535247802734,
+        "center_y": 95.50147247314453,
+        "center_z": -24.0,
+        "distance": 330.784876911602,
+        "fov": 60.0,
+        "elevation": -90.0,
+        "azimuth": -90.0
+      },
+      "clip_planes": [
+        1.0,
+        3467.619427524384
+      ]
+    },
+    {
+      "theme": "dark",
+      "view": "side",
+      "playing": false,
+      "frame": 12,
+      "file": "dark/side.png",
+      "camera": {
+        "center": [
+          117.27535247802734,
+          95.50147247314453,
+          -24.0
+        ],
+        "center_x": 117.27535247802734,
+        "center_y": 95.50147247314453,
+        "center_z": -24.0,
+        "distance": 298.47817587393797,
+        "fov": 60.0,
+        "elevation": 5.0,
+        "azimuth": 0.0
+      },
+      "clip_planes": [
+        1.0,
+        3435.31272648672
+      ]
+    },
+    {
+      "theme": "dark",
+      "view": "isometric",
+      "playing": false,
+      "frame": 12,
+      "file": "dark/isometric.png",
+      "camera": {
+        "center": [
+          117.27535247802734,
+          95.50147247314453,
+          -24.0
+        ],
+        "center_x": 117.27535247802734,
+        "center_y": 95.50147247314453,
+        "center_z": -24.0,
+        "distance": 274.0830359091442,
+        "fov": 60.0,
+        "elevation": 22.0,
+        "azimuth": -55.0
+      },
+      "clip_planes": [
+        1.0,
+        3410.917586521926
+      ]
+    },
+    {
+      "theme": "dark",
+      "view": "isometric",
+      "playing": true,
+      "frame": 22,
+      "file": "dark/playing.png",
+      "camera": {
+        "center": [
+          117.27535247802734,
+          95.50147247314453,
+          -24.0
+        ],
+        "center_x": 117.27535247802734,
+        "center_y": 95.50147247314453,
+        "center_z": -24.0,
+        "distance": 274.0830359091442,
+        "fov": 60.0,
+        "elevation": 22.0,
+        "azimuth": -55.0
+      },
+      "clip_planes": [
+        1.0,
+        3410.917586521926
+      ]
+    }
+  ],
+  "themes": {
+    "light": {
+      "gl_diagnostics": {
+        "gl_version": "2.1 Metal - 91.7",
+        "renderer": "Apple M5 Pro",
+        "context_version": [
+          2,
+          1
+        ],
+        "profile": "OpenGLContextProfile.NoProfile",
+        "depthBufferSize": 32,
+        "GL_DEPTH_BITS": 32,
+        "stencilBufferSize": 8,
+        "GL_STENCIL_BITS": 8,
+        "samples": 0,
+        "GL_SAMPLES": 0,
+        "depth_test_enabled": true,
+        "depth_write_enabled": true,
+        "depth_clear_each_frame": true,
+        "observed_depth_clears": 17,
+        "depth_clear_mask": 16640,
+        "depth_write_during_clear": true
+      },
+      "first_frame_draw_states": {
+        "motor_a": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "motor_b": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "a_L": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "a_R": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "b_L": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "b_R": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "joint_pins": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "joint_bearings": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "joint_spacers": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "target_foot_path": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "foot_marker": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "axis_x": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "axis_y": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "axis_z": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "axis_y_label": {
+          "preset": "translucent",
+          "screen_space_overlay": true,
+          "depth_test": true,
+          "depth_write": false
+        },
+        "hip_back_plate": {
+          "preset": "translucent",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": false
+        },
+        "hip_front_plate": {
+          "preset": "translucent",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": false
+        },
+        "axis_z_label": {
+          "preset": "translucent",
+          "screen_space_overlay": true,
+          "depth_test": true,
+          "depth_write": false
+        },
+        "path_plane": {
+          "preset": "translucent",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": false
+        },
+        "millimetre_grid": {
+          "preset": "translucent",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": false
+        },
+        "axis_x_label": {
+          "preset": "translucent",
+          "screen_space_overlay": true,
+          "depth_test": true,
+          "depth_write": false
+        }
+      },
+      "z_prox_mm": 0.0,
+      "z_dist_mm": 6.0,
+      "spacer_gap_mm": 5.0,
+      "link_thickness_mm": 1.0,
+      "meshes": {
+        "hip_back_plate": {
+          "preset": "translucent",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": true,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "glBlendFuncSeparate": [
+              770,
+              771,
+              1,
+              771
+            ],
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              2.0
+            ]
+          },
+          "color_rgba": [
+            0.3921568691730499,
+            0.45490196347236633,
+            0.545098066329956,
+            0.36
+          ],
+          "depth_write": false,
+          "polygon_offset": [
+            0.0,
+            2.0
+          ],
+          "source_z_range_mm": [
+            -3.0,
+            0.0
+          ],
+          "display_z_range_mm": [
+            -3.0,
+            0.0
+          ],
+          "display_quality": {
+            "triangles": 12,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 13563.058391586877
+          }
+        },
+        "hip_front_plate": {
+          "preset": "translucent",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": true,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "glBlendFuncSeparate": [
+              770,
+              771,
+              1,
+              771
+            ],
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": false,
+            "glPolygonOffset": [
+              0.0,
+              0.0
+            ]
+          },
+          "color_rgba": [
+            0.5803921818733215,
+            0.6392157077789307,
+            0.7215686440467834,
+            0.36
+          ],
+          "depth_write": false,
+          "polygon_offset": null,
+          "source_z_range_mm": [
+            12.0,
+            15.0
+          ],
+          "display_z_range_mm": [
+            12.0,
+            15.0
+          ],
+          "display_quality": {
+            "triangles": 12,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 13563.058391586877
+          }
+        },
+        "motor_a": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              1.0
+            ]
+          },
+          "color_rgba": [
+            0.20000000298023224,
+            0.2549019753932953,
+            0.3333333432674408,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            1.0
+          ],
+          "source_z_range_mm": [
+            -63.0,
+            -3.0
+          ],
+          "display_z_range_mm": [
+            -63.0,
+            -3.0
+          ],
+          "display_quality": {
+            "triangles": 192,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 82889.38858724898
+          }
+        },
+        "motor_b": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              1.0
+            ]
+          },
+          "color_rgba": [
+            0.27843138575553894,
+            0.3333333432674408,
+            0.4117647111415863,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            1.0
+          ],
+          "source_z_range_mm": [
+            -63.0,
+            -3.0
+          ],
+          "display_z_range_mm": [
+            -63.0,
+            -3.0
+          ],
+          "display_quality": {
+            "triangles": 192,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 82889.37255185097
+          }
+        },
+        "a_L": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": false,
+            "glPolygonOffset": [
+              0.0,
+              0.0
+            ]
+          },
+          "color_rgba": [
+            0.14509804546833038,
+            0.38823530077934265,
+            0.9215686321258545,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": null,
+          "source_z_range_mm": [
+            0.0,
+            1.0
+          ],
+          "display_z_range_mm": [
+            0.0,
+            1.0
+          ],
+          "display_quality": {
+            "triangles": 472,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 1673.1265293871547
+          }
+        },
+        "a_R": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              -1.0
+            ]
+          },
+          "color_rgba": [
+            0.8509804010391235,
+            0.46666666865348816,
+            0.0235294122248888,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            -1.0
+          ],
+          "source_z_range_mm": [
+            0.0,
+            1.0
+          ],
+          "display_z_range_mm": [
+            0.0,
+            1.0
+          ],
+          "display_quality": {
+            "triangles": 472,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 1673.1262228365522
+          }
+        },
+        "b_L": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": false,
+            "glPolygonOffset": [
+              0.0,
+              0.0
+            ]
+          },
+          "color_rgba": [
+            0.007843137718737125,
+            0.5176470875740051,
+            0.7803921699523926,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": null,
+          "source_z_range_mm": [
+            6.0,
+            7.0
+          ],
+          "display_z_range_mm": [
+            6.0,
+            7.0
+          ],
+          "display_quality": {
+            "triangles": 472,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 3473.1267568853314
+          }
+        },
+        "b_R": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              -1.0
+            ]
+          },
+          "color_rgba": [
+            0.6313725709915161,
+            0.3843137323856354,
+            0.027450980618596077,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            -1.0
+          ],
+          "source_z_range_mm": [
+            6.0,
+            7.0
+          ],
+          "display_z_range_mm": [
+            6.0,
+            7.0
+          ],
+          "display_quality": {
+            "triangles": 472,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 3473.126085718348
+          }
+        },
+        "joint_pins": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              -3.0
+            ]
+          },
+          "color_rgba": [
+            0.20000000298023224,
+            0.2549019753932953,
+            0.3333333432674408,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            -3.0
+          ],
+          "source_z_range_mm": [
+            -3.0,
+            15.0
+          ],
+          "display_z_range_mm": [
+            -3.0,
+            15.0
+          ],
+          "display_quality": {
+            "triangles": 480,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 1747.0316908579734
+          }
+        },
+        "joint_bearings": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              -2.0
+            ]
+          },
+          "color_rgba": [
+            0.6549019813537598,
+            0.9529411792755127,
+            0.8156862854957581,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            -2.0
+          ],
+          "source_z_range_mm": [
+            0.0,
+            7.0
+          ],
+          "display_z_range_mm": [
+            0.0,
+            7.0
+          ],
+          "display_quality": {
+            "triangles": 960,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 939.5145284522623
+          }
+        },
+        "joint_spacers": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              1.0
+            ]
+          },
+          "color_rgba": [
+            0.8196078538894653,
+            0.8352941274642944,
+            0.8588235378265381,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            1.0
+          ],
+          "source_z_range_mm": [
+            1.0,
+            6.0
+          ],
+          "display_z_range_mm": [
+            1.0,
+            6.0
+          ],
+          "display_quality": {
+            "triangles": 480,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 845.5636962710969
+          }
+        }
+      }
+    },
+    "dark": {
+      "gl_diagnostics": {
+        "gl_version": "2.1 Metal - 91.7",
+        "renderer": "Apple M5 Pro",
+        "context_version": [
+          2,
+          1
+        ],
+        "profile": "OpenGLContextProfile.NoProfile",
+        "depthBufferSize": 32,
+        "GL_DEPTH_BITS": 32,
+        "stencilBufferSize": 8,
+        "GL_STENCIL_BITS": 8,
+        "samples": 0,
+        "GL_SAMPLES": 0,
+        "depth_test_enabled": true,
+        "depth_write_enabled": true,
+        "depth_clear_each_frame": true,
+        "observed_depth_clears": 17,
+        "depth_clear_mask": 16640,
+        "depth_write_during_clear": true
+      },
+      "first_frame_draw_states": {
+        "motor_a": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "motor_b": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "a_L": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "a_R": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "b_L": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "b_R": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "joint_pins": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "joint_bearings": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "joint_spacers": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "target_foot_path": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "foot_marker": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "axis_x": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "axis_y": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "axis_z": {
+          "preset": "opaque",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": true
+        },
+        "axis_y_label": {
+          "preset": "translucent",
+          "screen_space_overlay": true,
+          "depth_test": true,
+          "depth_write": false
+        },
+        "hip_back_plate": {
+          "preset": "translucent",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": false
+        },
+        "hip_front_plate": {
+          "preset": "translucent",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": false
+        },
+        "axis_z_label": {
+          "preset": "translucent",
+          "screen_space_overlay": true,
+          "depth_test": true,
+          "depth_write": false
+        },
+        "path_plane": {
+          "preset": "translucent",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": false
+        },
+        "millimetre_grid": {
+          "preset": "translucent",
+          "screen_space_overlay": false,
+          "depth_test": true,
+          "depth_write": false
+        },
+        "axis_x_label": {
+          "preset": "translucent",
+          "screen_space_overlay": true,
+          "depth_test": true,
+          "depth_write": false
+        }
+      },
+      "z_prox_mm": 0.0,
+      "z_dist_mm": 6.0,
+      "spacer_gap_mm": 5.0,
+      "link_thickness_mm": 1.0,
+      "meshes": {
+        "hip_back_plate": {
+          "preset": "translucent",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": true,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "glBlendFuncSeparate": [
+              770,
+              771,
+              1,
+              771
+            ],
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              2.0
+            ]
+          },
+          "color_rgba": [
+            0.3921568691730499,
+            0.45490196347236633,
+            0.545098066329956,
+            0.36
+          ],
+          "depth_write": false,
+          "polygon_offset": [
+            0.0,
+            2.0
+          ],
+          "source_z_range_mm": [
+            -3.0,
+            0.0
+          ],
+          "display_z_range_mm": [
+            -3.0,
+            0.0
+          ],
+          "display_quality": {
+            "triangles": 12,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 13563.058391586877
+          }
+        },
+        "hip_front_plate": {
+          "preset": "translucent",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": true,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "glBlendFuncSeparate": [
+              770,
+              771,
+              1,
+              771
+            ],
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": false,
+            "glPolygonOffset": [
+              0.0,
+              0.0
+            ]
+          },
+          "color_rgba": [
+            0.5803921818733215,
+            0.6392157077789307,
+            0.7215686440467834,
+            0.36
+          ],
+          "depth_write": false,
+          "polygon_offset": null,
+          "source_z_range_mm": [
+            12.0,
+            15.0
+          ],
+          "display_z_range_mm": [
+            12.0,
+            15.0
+          ],
+          "display_quality": {
+            "triangles": 12,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 13563.058391586877
+          }
+        },
+        "motor_a": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              1.0
+            ]
+          },
+          "color_rgba": [
+            0.20000000298023224,
+            0.2549019753932953,
+            0.3333333432674408,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            1.0
+          ],
+          "source_z_range_mm": [
+            -63.0,
+            -3.0
+          ],
+          "display_z_range_mm": [
+            -63.0,
+            -3.0
+          ],
+          "display_quality": {
+            "triangles": 192,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 82889.38858724898
+          }
+        },
+        "motor_b": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              1.0
+            ]
+          },
+          "color_rgba": [
+            0.27843138575553894,
+            0.3333333432674408,
+            0.4117647111415863,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            1.0
+          ],
+          "source_z_range_mm": [
+            -63.0,
+            -3.0
+          ],
+          "display_z_range_mm": [
+            -63.0,
+            -3.0
+          ],
+          "display_quality": {
+            "triangles": 192,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 82889.37255185097
+          }
+        },
+        "a_L": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": false,
+            "glPolygonOffset": [
+              0.0,
+              0.0
+            ]
+          },
+          "color_rgba": [
+            0.3764705955982208,
+            0.6470588445663452,
+            0.9803921580314636,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": null,
+          "source_z_range_mm": [
+            0.0,
+            1.0
+          ],
+          "display_z_range_mm": [
+            0.0,
+            1.0
+          ],
+          "display_quality": {
+            "triangles": 472,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 1673.1263865795408
+          }
+        },
+        "a_R": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              -1.0
+            ]
+          },
+          "color_rgba": [
+            0.9843137264251709,
+            0.7490196228027344,
+            0.1411764770746231,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            -1.0
+          ],
+          "source_z_range_mm": [
+            0.0,
+            1.0
+          ],
+          "display_z_range_mm": [
+            0.0,
+            1.0
+          ],
+          "display_quality": {
+            "triangles": 472,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 1673.1256168810069
+          }
+        },
+        "b_L": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": false,
+            "glPolygonOffset": [
+              0.0,
+              0.0
+            ]
+          },
+          "color_rgba": [
+            0.4901960790157318,
+            0.8274509906768799,
+            0.9882352948188782,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": null,
+          "source_z_range_mm": [
+            6.0,
+            7.0
+          ],
+          "display_z_range_mm": [
+            6.0,
+            7.0
+          ],
+          "display_quality": {
+            "triangles": 472,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 3473.1263507694403
+          }
+        },
+        "b_R": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              -1.0
+            ]
+          },
+          "color_rgba": [
+            0.9882352948188782,
+            0.8274509906768799,
+            0.3019607961177826,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            -1.0
+          ],
+          "source_z_range_mm": [
+            6.0,
+            7.0
+          ],
+          "display_z_range_mm": [
+            6.0,
+            7.0
+          ],
+          "display_quality": {
+            "triangles": 472,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 3473.1270881749965
+          }
+        },
+        "joint_pins": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              -3.0
+            ]
+          },
+          "color_rgba": [
+            0.20000000298023224,
+            0.2549019753932953,
+            0.3333333432674408,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            -3.0
+          ],
+          "source_z_range_mm": [
+            -3.0,
+            15.0
+          ],
+          "display_z_range_mm": [
+            -3.0,
+            15.0
+          ],
+          "display_quality": {
+            "triangles": 480,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 1747.0313312884718
+          }
+        },
+        "joint_bearings": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              -2.0
+            ]
+          },
+          "color_rgba": [
+            0.6549019813537598,
+            0.9529411792755127,
+            0.8156862854957581,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            -2.0
+          ],
+          "source_z_range_mm": [
+            0.0,
+            7.0
+          ],
+          "display_z_range_mm": [
+            0.0,
+            7.0
+          ],
+          "display_quality": {
+            "triangles": 960,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 939.5141903633084
+          }
+        },
+        "joint_spacers": {
+          "preset": "opaque",
+          "actual_gl_options": {
+            "GL_DEPTH_TEST (GL_DEPTH_TEST)": true,
+            "GL_BLEND (GL_BLEND)": false,
+            "GL_CULL_FACE (GL_CULL_FACE)": false,
+            "GL_POLYGON_OFFSET_FILL (GL_POLYGON_OFFSET_FILL)": true,
+            "glPolygonOffset": [
+              0.0,
+              1.0
+            ]
+          },
+          "color_rgba": [
+            0.8196078538894653,
+            0.8352941274642944,
+            0.8588235378265381,
+            1.0
+          ],
+          "depth_write": true,
+          "polygon_offset": [
+            0.0,
+            1.0
+          ],
+          "source_z_range_mm": [
+            1.0,
+            6.0
+          ],
+          "display_z_range_mm": [
+            1.0,
+            6.0
+          ],
+          "display_quality": {
+            "triangles": 480,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 845.5631715120126
+          }
+        }
+      }
+    }
+  }
+}

@@ -10,6 +10,7 @@ platforms, so importing this module never requires OpenGL to be available.
 from __future__ import annotations
 
 import copy
+import logging
 import math
 import os
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from typing import Any, Callable
 
 import numpy as np
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QMatrix4x4, QOpenGLContext, QSurfaceFormat
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -41,6 +42,23 @@ STATIC_COMPONENTS = frozenset(
     {"hip_back_plate", "hip_front_plate", "motor_a", "motor_b"}
 )
 _HEADLESS_PLATFORMS = frozenset({"offscreen", "minimal", "minimalegl"})
+LOGGER = logging.getLogger(__name__)
+
+
+def configure_opengl_surface_format() -> QSurfaceFormat:
+    """Request explicit depth/stencil storage for every new assembly context.
+
+    Qt otherwise leaves the depth request unspecified (``-1``), and some
+    QOpenGLWidget drivers honor that as zero. Call before ``QApplication``;
+    repeating it for the widget is harmless and covers tests/embedded use.
+    """
+    surface_format = QSurfaceFormat()
+    surface_format.setDepthBufferSize(24)
+    surface_format.setStencilBufferSize(8)
+    surface_format.setSamples(4)
+    surface_format.setSwapBehavior(QSurfaceFormat.SwapBehavior.DoubleBuffer)
+    QSurfaceFormat.setDefaultFormat(surface_format)
+    return surface_format
 
 
 class GLBackendUnavailable(RuntimeError):
@@ -280,6 +298,116 @@ def dashed_path_points(
     return np.asarray(dashes, dtype=np.float32).reshape(-1, 3)
 
 
+def mesh_quality(triangles: np.ndarray) -> dict[str, float | int]:
+    """Return display-mesh closure, winding, and degeneracy diagnostics."""
+    vertices = np.ascontiguousarray(triangles, dtype=float).reshape(-1, 3, 3)
+    if not len(vertices):
+        return {
+            "triangles": 0,
+            "degenerate_triangles": 0,
+            "duplicate_triangles": 0,
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "same_direction_edges": 0,
+            "signed_volume_mm3": 0.0,
+        }
+    doubled_areas = np.linalg.norm(
+        np.cross(vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0]),
+        axis=1,
+    )
+    quantized = np.round(vertices.reshape(-1, 3), decimals=7)
+    _points, inverse = np.unique(quantized, axis=0, return_inverse=True)
+    faces = inverse.reshape(-1, 3)
+    directed_edges = np.concatenate(
+        (faces[:, (0, 1)], faces[:, (1, 2)], faces[:, (2, 0)]), axis=0
+    )
+    edges = np.sort(directed_edges, axis=1)
+    unique_edges, edge_inverse, counts = np.unique(
+        edges, axis=0, return_inverse=True, return_counts=True
+    )
+    forward = directed_edges[:, 0] == unique_edges[edge_inverse, 0]
+    forward_count = np.bincount(
+        edge_inverse, weights=forward.astype(float), minlength=len(unique_edges)
+    )
+    unique_faces = np.unique(np.sort(faces, axis=1), axis=0)
+    signed_volume = float(
+        np.einsum("ij,ij->i", vertices[:, 0], np.cross(vertices[:, 1], vertices[:, 2])).sum()
+        / 6.0
+    )
+    return {
+        "triangles": int(len(vertices)),
+        "degenerate_triangles": int(np.count_nonzero(doubled_areas <= 1e-12)),
+        "duplicate_triangles": int(len(faces) - len(unique_faces)),
+        "boundary_edges": int(np.count_nonzero(counts == 1)),
+        "nonmanifold_edges": int(np.count_nonzero(counts > 2)),
+        "same_direction_edges": int(
+            np.count_nonzero((counts == 2) & (forward_count != 1.0))
+        ),
+        "signed_volume_mm3": signed_volume,
+    }
+
+
+def _cylinder_spec(triangles: np.ndarray) -> tuple[float, float, float, float, float]:
+    flat = np.asarray(triangles, dtype=float).reshape(-1, 3)
+    center = flat.mean(axis=0)
+    z0, z1 = float(flat[:, 2].min()), float(flat[:, 2].max())
+    radius = float(np.max(np.linalg.norm(flat[:, :2] - center[:2], axis=1)))
+    return float(center[0]), float(center[1]), z0, z1, radius
+
+
+def _display_cylinder(triangles: np.ndarray, segments: int) -> np.ndarray:
+    """Re-tessellate one existing Z-cylinder for display only."""
+    center_x, center_y, z0, z1, radius = _cylinder_spec(triangles)
+    center = np.array([center_x, center_y])
+    angles = np.arange(segments, dtype=float) * (2.0 * math.pi / segments)
+    ring = np.column_stack((radius * np.cos(angles), radius * np.sin(angles)))
+    bottom = np.column_stack((center + ring, np.full(segments, z0)))
+    top = np.column_stack((center + ring, np.full(segments, z1)))
+    bottom_center = np.array([center_x, center_y, z0])
+    top_center = np.array([center_x, center_y, z1])
+    result = []
+    for index in range(segments):
+        following = (index + 1) % segments
+        # CCW outward: radial side quads and closed center-fan caps.
+        result.extend(
+            (
+                np.stack((bottom[index], bottom[following], top[following])),
+                np.stack((bottom[index], top[following], top[index])),
+                np.stack((top_center, top[index], top[following])),
+                np.stack((bottom_center, bottom[following], bottom[index])),
+            )
+        )
+    return np.asarray(result, dtype=float)
+
+
+def _display_triangles(name: str, triangles: np.ndarray) -> np.ndarray:
+    """Select finer closed cylinders without altering engineering/STL arrays."""
+    source = np.ascontiguousarray(triangles, dtype=np.float32).reshape(-1, 3, 3)
+    if name in {"motor_a", "motor_b"}:
+        return np.ascontiguousarray(_display_cylinder(source, 48), dtype=np.float32)
+    cylinder_counts = {"joint_pins": 5, "joint_bearings": 10, "joint_spacers": 5}
+    count = cylinder_counts.get(name)
+    if count is None:
+        return source
+    if len(source) != count * 64:  # Engineering cylinders currently use 16 segments.
+        raise ValueError(f"Unexpected {name} display topology: {source.shape}")
+    sections = []
+    seen = set()
+    for index in range(count):
+        section = source[index * 64:(index + 1) * 64]
+        key = tuple(round(value, 6) for value in _cylinder_spec(section))
+        if key not in seen:
+            seen.add(key)
+            sections.append(section)
+    return np.ascontiguousarray(
+        np.concatenate(
+            tuple(_display_cylinder(section, 24) for section in sections),
+            axis=0,
+        ),
+        dtype=np.float32,
+    )
+
+
 def _grid_coordinates(low: float, high: float) -> np.ndarray:
     span = max(1.0, high - low)
     raw = span / 9.0
@@ -306,8 +434,7 @@ def depth_draw_plan(items: list[Any], camera_position: Any = None) -> list[Any]:
                 distance = 0.0
             else:
                 distance = -float(np.sum((np.asarray(center, dtype=float) - camera) ** 2))
-            # Greater depthValue still draws later, as in GLViewWidget.
-            return (float(item.depthValue()), distance)
+            return (distance, float(item.depthValue()))
 
         translucent.sort(key=translucent_key)
     else:
@@ -336,6 +463,9 @@ class DepthOrderedViewMixin:
         if getattr(self, "context_error", None) or getattr(self, "_assembly_suspended", False):
             return
         self.depth_write_trace = [True]
+        depth_write = True
+        trace_first_frame = bool(getattr(self, "_assembly_trace_next_frame", False))
+        startup_states = {}
         try:
             try:
                 camera = self.cameraPosition()
@@ -346,13 +476,18 @@ class DepthOrderedViewMixin:
             gl.glEnable(gl.GL_DEPTH_TEST)
             gl.glDepthMask(gl.GL_TRUE)
             for item in ordered:
-                if getattr(item, "_assembly_translucent", False):
-                    gl.glDepthMask(gl.GL_FALSE)
-                    self.depth_write_trace.append(False)
-                    break
-            for item in ordered:
                 if not item.visible():
                     continue
+                # Change state at the actual opaque -> translucent boundary.
+                # Pre-scanning the list would disable writes for every opaque
+                # mesh and reduce the scene to fixed painter-order compositing.
+                item_depth_write = not getattr(item, "_assembly_translucent", False)
+                if item_depth_write != depth_write:
+                    depth_write = item_depth_write
+                    self.depth_write_trace.append(depth_write)
+                # QPainter-backed items can restore arbitrary GL state. Enforce
+                # the mask immediately before and after every visible item.
+                gl.glDepthMask(gl.GL_TRUE if depth_write else gl.GL_FALSE)
                 if useItemNames:
                     gl.glLoadName(item._id)
                     self._itemNames[item._id] = item
@@ -360,6 +495,23 @@ class DepthOrderedViewMixin:
                 if default_vao is not None and default_vao.isCreated():
                     default_vao.bind()
                 item.paint()
+                gl.glEnable(gl.GL_DEPTH_TEST)
+                gl.glDepthMask(gl.GL_TRUE if depth_write else gl.GL_FALSE)
+                if trace_first_frame and hasattr(gl, "glIsEnabled"):
+                    name = getattr(item, "_assembly_name", repr(item))
+                    startup_states[name] = {
+                        "preset": getattr(item, "_assembly_gl_options", None),
+                        "screen_space_overlay": bool(
+                            getattr(item, "_assembly_screen_space_overlay", False)
+                        ),
+                        "depth_test": bool(gl.glIsEnabled(gl.GL_DEPTH_TEST)),
+                        "depth_write": bool(gl.glGetBooleanv(gl.GL_DEPTH_WRITEMASK)),
+                    }
+            if startup_states:
+                self.startup_draw_states = startup_states
+                self._assembly_trace_next_frame = False
+                LOGGER.info("OpenGL assembly first-frame draw states: %s", startup_states)
+                LOGGER.info("OpenGL assembly observed depth clear: %s", self.last_depth_clear)
         except Exception as exc:
             # Unlike pyqtgraph's per-item logger, fail the whole native view so
             # stale GL resources cannot be painted again during teardown.
@@ -379,19 +531,114 @@ class DepthOrderedViewMixin:
         roots = [child for child in self.items if child.parentItem() is None]
         self._draw_ordered_roots(roots, useItemNames, GL)
 
+    def projectionMatrix(self, region, viewport):  # noqa: N802 (pyqtgraph API)
+        """Use millimetre-scaled clip planes instead of a 1,000,000:1 range."""
+        x0, y0, width, height = viewport
+        distance = max(1e-6, float(self.opts["distance"]))
+        diameter = max(1.0, float(getattr(self, "_assembly_scene_diameter", 100.0)))
+        radius = diameter * 0.5
+        outside_scene = distance - radius
+        if outside_scene > 0.0:
+            near = min(1.0, max(0.02, outside_scene * 0.5))
+        else:
+            near = max(1e-4, distance * 0.05)
+        near = min(near, distance * 0.5)
+        far = distance + max(radius * 2.0, diameter * 10.0)
+        self.clip_planes = (float(near), float(far))
+        logged = (round(near, 5), round(far, 3))
+        if getattr(self, "_logged_clip_planes", None) != logged:
+            self._logged_clip_planes = logged
+            LOGGER.info(
+                "OpenGL assembly clip planes: near=%.5f mm far=%.3f mm distance=%.3f mm",
+                near,
+                far,
+                distance,
+            )
+
+        radius_at_near = near * math.tan(0.5 * math.radians(float(self.opts["fov"])))
+        top_at_near = radius_at_near * height / max(1, width)
+        left = radius_at_near * ((region[0] - x0) * (2.0 / width) - 1)
+        right = radius_at_near * ((region[0] + region[2] - x0) * (2.0 / width) - 1)
+        bottom = top_at_near * ((region[1] - y0) * (2.0 / height) - 1)
+        top = top_at_near * ((region[1] + region[2] - y0) * (2.0 / height) - 1)
+        matrix = QMatrix4x4()
+        matrix.frustum(left, right, bottom, top, near, far)
+        return matrix
+
     def initializeGL(self) -> None:  # noqa: N802 (Qt API)
+        from OpenGL import GL
+
         mesh_shader = getattr(self, "_assembly_mesh_shader", None)
         if mesh_shader is not None:
             mesh_shader.prog = None
         self.context_error = None
         try:
             super().initializeGL()
+            GL.glEnable(GL.GL_DEPTH_TEST)
+            GL.glDepthMask(GL.GL_TRUE)
+            GL.glDepthFunc(GL.GL_LEQUAL)
+            context = QOpenGLContext.currentContext()
+            if context is None:
+                raise RuntimeError("Qt did not make the assembly OpenGL context current")
+            surface_format = context.format()
+            depth_bits = int(GL.glGetIntegerv(GL.GL_DEPTH_BITS))
+            stencil_bits = int(GL.glGetIntegerv(GL.GL_STENCIL_BITS))
+            self.gl_diagnostics = {
+                "gl_version": GL.glGetString(GL.GL_VERSION).decode("ascii", "replace"),
+                "renderer": GL.glGetString(GL.GL_RENDERER).decode("ascii", "replace"),
+                "context_version": tuple(surface_format.version()),
+                "profile": str(surface_format.profile()),
+                "depthBufferSize": surface_format.depthBufferSize(),
+                "GL_DEPTH_BITS": depth_bits,
+                "stencilBufferSize": surface_format.stencilBufferSize(),
+                "GL_STENCIL_BITS": stencil_bits,
+                "samples": surface_format.samples(),
+                "GL_SAMPLES": int(GL.glGetIntegerv(GL.GL_SAMPLES)),
+                "depth_test_enabled": bool(GL.glIsEnabled(GL.GL_DEPTH_TEST)),
+                "depth_write_enabled": bool(GL.glGetBooleanv(GL.GL_DEPTH_WRITEMASK)),
+                "depth_clear_each_frame": False,
+                "observed_depth_clears": 0,
+                "depth_clear_mask": None,
+            }
+            LOGGER.info("OpenGL assembly context: %s", self.gl_diagnostics)
+            if surface_format.depthBufferSize() < 16 or depth_bits < 16:
+                raise RuntimeError(
+                    f"A usable depth buffer was not created: format="
+                    f"{surface_format.depthBufferSize()}, actual={depth_bits} bits"
+                )
+            self._assembly_trace_next_frame = True
+            self.depth_clear_count = 0
         except Exception as exc:  # Qt reports context failures at this boundary.
             self.context_error = str(exc)
             self.contextFailed.emit(str(exc))
             return
         self.context_ready = True
         self.contextReady.emit()
+
+    def paint(self, *, region, viewport, useItemNames=False):  # noqa: N802 (pyqtgraph API)
+        """Pyqtgraph-compatible paint with an observed per-call depth clear."""
+        from OpenGL import GL
+
+        self.setProjection(region, viewport)
+        self.setModelview()
+        GL.glClearColor(*self.opts["bgcolor"])
+        GL.glDepthMask(GL.GL_TRUE)  # A disabled depth mask would block the clear.
+        clear_mask = GL.GL_DEPTH_BUFFER_BIT | GL.GL_COLOR_BUFFER_BIT
+        GL.glClear(clear_mask)
+        self.depth_clear_count = getattr(self, "depth_clear_count", 0) + 1
+        self.last_depth_clear = {
+            "count": self.depth_clear_count,
+            "mask": int(clear_mask),
+            "depth_write_during_clear": bool(GL.glGetBooleanv(GL.GL_DEPTH_WRITEMASK)),
+        }
+        if hasattr(self, "gl_diagnostics"):
+            self.gl_diagnostics.update(
+                depth_clear_each_frame=True,
+                observed_depth_clears=self.depth_clear_count,
+                depth_clear_mask=int(clear_mask),
+                depth_write_during_clear=self.last_depth_clear["depth_write_during_clear"],
+            )
+        self.drawItemTree(useItemNames=useItemNames)
 
     def paintGL(self) -> None:  # noqa: N802 (Qt API)
         if (
@@ -457,7 +704,8 @@ class OpenGLAssemblyBackend:
         item._assembly_translucent = bool(translucent)
         item._assembly_depth_write = not translucent
         item._assembly_sort_center = center
-        item.setGLOptions("translucent" if translucent else "opaque")
+        item._assembly_gl_options = "translucent" if translucent else "opaque"
+        item.setGLOptions(item._assembly_gl_options)
         item.setDepthValue(depth)
         self.view.addItem(item)
         self._items.append(item)
@@ -479,7 +727,7 @@ class OpenGLAssemblyBackend:
         translucent: bool,
         depth: float = 0.0,
     ) -> tuple[Any, Any]:
-        vertices = np.ascontiguousarray(triangles, dtype=np.float32).reshape(-1, 3, 3)
+        vertices = _display_triangles(name, triangles)
         mesh_data = self.types.mesh_data(vertexes=vertices)
         item = self.types.mesh(
             meshdata=mesh_data,
@@ -491,6 +739,30 @@ class OpenGLAssemblyBackend:
         )
         center = vertices.reshape(-1, 3).mean(axis=0) if vertices.size else None
         self._add_item(item, name, translucent=translucent, center=center, depth=depth)
+        # Separate exact coplanar contacts by depth-buffer units, not millimetres.
+        # This leaves physical geometry/export untouched and only breaks depth ties.
+        polygon_offsets = {
+            "hip_back_plate": (0.0, 2.0),
+            "motor_a": (0.0, 1.0),
+            "motor_b": (0.0, 1.0),
+            "a_R": (0.0, -1.0),
+            "b_R": (0.0, -1.0),
+            "joint_spacers": (0.0, 1.0),
+            "joint_bearings": (0.0, -2.0),
+            "joint_pins": (0.0, -3.0),
+        }
+        offset = polygon_offsets.get(name, (0.0, 0.0))
+        item._assembly_polygon_offset = offset
+        item._assembly_polygon_offset_enabled = name in polygon_offsets
+        if hasattr(item, "updateGLOptions"):
+            from OpenGL import GL
+
+            item.updateGLOptions(
+                {
+                    GL.GL_POLYGON_OFFSET_FILL: name in polygon_offsets,
+                    "glPolygonOffset": offset,
+                }
+            )
         self.mesh_build_count += 1
         return mesh_data, item
 
@@ -504,16 +776,64 @@ class OpenGLAssemblyBackend:
             mesh_data, item = self._new_mesh(name, triangles, translucent=translucent)
             self.mesh_data[name] = mesh_data
             self.mesh_items[name] = item
-            self._topology[name] = tuple(np.asarray(triangles).shape)
+            self._topology[name] = tuple(mesh_data.vertexes(indexed="faces").shape)
         self._build_environment(geometry)
         self.retheme()
+        self._log_scene_diagnostics(geometry)
+
+    def _log_scene_diagnostics(self, geometry: AssemblyGeometry) -> None:
+        LOGGER.info(
+            "Assembly Z-stack: proximal z=%.3f..%.3f mm; distal z=%.3f..%.3f mm; "
+            "spacer gap=%.3f mm; link thickness=%.3f mm",
+            geometry.z_prox,
+            geometry.z_prox + geometry.dimensions.link_thickness_mm,
+            geometry.z_dist,
+            geometry.z_dist + geometry.dimensions.link_thickness_mm,
+            geometry.dimensions.spacer_gap_mm,
+            geometry.dimensions.link_thickness_mm,
+        )
+        for name, item in self.mesh_items.items():
+            vertices = self.mesh_data[name].vertexes(indexed="faces")
+            color = getattr(item, "color", item.opts.get("color", (0.0, 0.0, 0.0, 0.0)))
+            alpha = float(color[3])
+            quality = mesh_quality(vertices)
+            normal_status = "per-face from winding (smooth=False)"
+            if hasattr(self.mesh_data[name], "faceNormals"):
+                computed = self.mesh_data[name].faceNormals()
+                expected = np.cross(
+                    vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0]
+                )
+                normal_status = (
+                    f"per-face count={len(computed)} finite={bool(np.all(np.isfinite(computed)))} "
+                    f"matchesWinding={bool(np.array_equal(computed, expected))}"
+                )
+            LOGGER.info(
+                "Assembly mesh %s: glOptions=%s alpha=%.3f depthWrite=%s z=%.3f..%.3f mm "
+                "polygonOffset=%s normals=%s quality=%s",
+                name,
+                item._assembly_gl_options,
+                alpha,
+                item._assembly_depth_write,
+                float(vertices[..., 2].min()),
+                float(vertices[..., 2].max()),
+                (
+                    item._assembly_polygon_offset
+                    if item._assembly_polygon_offset_enabled
+                    else None
+                ),
+                normal_status,
+                quality,
+            )
 
     def _build_environment(self, geometry: AssemblyGeometry) -> None:
         low, high = assembly_bounds(geometry, self._path_points)
+        self.view._assembly_scene_diameter = float(np.linalg.norm(high - low))
         pad = max(12.0, float(geometry.dimensions.link_width_mm))
         x0, x1 = float(low[0] - pad), float(high[0] + pad)
         y0, y1 = float(low[1] - pad), float(high[1] + pad)
-        plane_z = float(geometry.z_dist - 0.25)
+        # The physical meshes are unchanged. Only the helper plane/grid and
+        # path overlay receive small visual offsets to avoid coplanar fragments.
+        plane_z = float(low[2] - 0.50)
         ground = np.array(
             [
                 [[x0, y0, plane_z], [x1, y0, plane_z], [x1, y1, plane_z]],
@@ -526,7 +846,7 @@ class OpenGLAssemblyBackend:
         )
 
         grid_lines: list[tuple[float, float, float]] = []
-        grid_z = plane_z + 0.04
+        grid_z = plane_z + 0.02
         for x in _grid_coordinates(x0, x1):
             grid_lines.extend(((x, y0, grid_z), (x, y1, grid_z)))
         for y in _grid_coordinates(y0, y1):
@@ -541,7 +861,8 @@ class OpenGLAssemblyBackend:
             depth=-15.0,
         )
 
-        dashes = dashed_path_points(self._path_points, float(geometry.z_dist))
+        path_z = self._path_overlay_z(geometry)
+        dashes = dashed_path_points(self._path_points, path_z)
         self.path_item = self.types.line(mode="lines", width=2.0, antialias=True)
         self.path_item.setData(pos=dashes)
         self._add_item(self.path_item, "target_foot_path", translucent=False, depth=5.0)
@@ -562,6 +883,8 @@ class OpenGLAssemblyBackend:
                 item, f"axis_{axis.lower()}", translucent=False, depth=15.0
             )
             label = self.types.text(text=f"{axis} (mm)")
+            # Exempt 2D QPainter annotation, not a depth-tested 3D surface.
+            label._assembly_screen_space_overlay = True
             label.setData(pos=endpoint)
             self.axis_labels[axis] = self._add_item(
                 label,
@@ -572,10 +895,14 @@ class OpenGLAssemblyBackend:
             )
 
     @staticmethod
+    def _path_overlay_z(geometry: AssemblyGeometry) -> float:
+        return float(geometry.z_dist + geometry.dimensions.link_thickness_mm + 0.12)
+
+    @staticmethod
     def _foot_position(geometry: AssemblyGeometry) -> np.ndarray:
         foot = np.asarray(geometry.points["foot"], dtype=float)
         return np.asarray(
-            [[foot[0], foot[1], geometry.z_dist + geometry.dimensions.link_thickness_mm]],
+            [[foot[0], foot[1], OpenGLAssemblyBackend._path_overlay_z(geometry)]],
             dtype=np.float32,
         )
 
@@ -602,13 +929,13 @@ class OpenGLAssemblyBackend:
             self.mesh_data.pop(removed, None)
             self._topology.pop(removed, None)
         for name, triangles in geometry.components.items():
-            vertices = np.ascontiguousarray(triangles, dtype=np.float32).reshape(-1, 3, 3)
+            vertices = _display_triangles(name, triangles)
             topology = tuple(vertices.shape)
             if name not in self.mesh_items or self._topology.get(name) != topology:
                 if name in self.mesh_items:
                     self._remove_item(self.mesh_items[name])
                 mesh_data, item = self._new_mesh(
-                    name, vertices, translucent=name.startswith("hip_")
+                    name, triangles, translucent=name.startswith("hip_")
                 )
                 self.mesh_data[name] = mesh_data
                 self.mesh_items[name] = item
@@ -733,14 +1060,33 @@ def create_default_backend() -> OpenGLAssemblyBackend:
 
         return ContextLocalItem
 
-    # ShaderProgram.names['shaded'] otherwise reuses one raw GL handle across
-    # unrelated QOpenGLContexts. A private shallow copy retains uniforms/shaders
-    # but compiles a program owned by this assembly's native context.
+    # ShaderProgram.names['shaded'] otherwise reuses raw GL handles across
+    # unrelated QOpenGLContexts. Copy both the program and its shader objects,
+    # then use a camera-relative directional light with readable ambient fill.
     mesh_shader = copy.copy(shaders.getShaderProgram("shaded"))
+    mesh_shader.shaders = [copy.copy(shader) for shader in mesh_shader.shaders]
+    for shader in mesh_shader.shaders:
+        shader.compiled = None
+    mesh_shader.shaders[1].code = """
+        #ifdef GL_ES
+        precision mediump float;
+        #endif
+        varying vec4 v_color;
+        varying vec3 v_normal;
+        void main() {
+            vec3 normal = normalize(v_normal);
+            vec3 light_direction = normalize(vec3(0.35, -0.45, 1.0));
+            float diffuse = max(dot(normal, light_direction), 0.0);
+            vec3 rgb = v_color.rgb * (0.35 + 0.65 * diffuse);
+            gl_FragColor = vec4(rgb, v_color.a);
+        }
+    """
     mesh_shader.prog = None
     mesh_shader.uniformData = mesh_shader.uniformData.copy()
     mesh_shader.blockData = mesh_shader.blockData.copy()
+    surface_format = configure_opengl_surface_format()
     view = DepthOrderedGLViewWidget(rotationMethod="euler")
+    view.setFormat(surface_format)
     view._assembly_mesh_shader = mesh_shader
     view.context_ready = False
     view.setMinimumSize(0, 0)
