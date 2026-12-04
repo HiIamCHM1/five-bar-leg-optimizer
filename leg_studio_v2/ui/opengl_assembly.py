@@ -176,19 +176,26 @@ def geometry_at_pose(reference: AssemblyGeometry, pose: AssemblyPose | None) -> 
         ),
     }
     joint_order = ("motor_a", "motor_b", "knee_left", "knee_right", "foot")
-    for name, triangles_per_joint in (
-        ("joint_pins", 64),
-        ("joint_bearings", 128),
-        ("joint_spacers", 64),
-    ):
+    cylinders_per_joint = {
+        "joint_pins": [1] * len(joint_order),
+        "joint_bearings": [len(joint.bearing_ranges) for joint in reference.stack.joints],
+        "joint_spacers": [len(joint.spacer_ranges) for joint in reference.stack.joints],
+        "joint_washers": [int(joint.washer_range is not None) for joint in reference.stack.joints],
+    }
+    triangles_per_cylinder = 64
+    for name, counts in cylinders_per_joint.items():
         source = reference.components[name]
-        if source.shape != (5 * triangles_per_joint, 3, 3):
+        expected_shape = (sum(counts) * triangles_per_cylinder, 3, 3)
+        if source.shape != expected_shape:
             raise ValueError(f"Unexpected {name} topology for rigid pose update: {source.shape}")
         result = np.array(source, dtype=float, copy=True)
-        for index, joint_name in enumerate(joint_order):
-            section = result[index * triangles_per_joint:(index + 1) * triangles_per_joint]
+        offset = 0
+        for joint_name, count in zip(joint_order, counts):
+            triangle_count = count * triangles_per_cylinder
+            section = result[offset:offset + triangle_count]
             delta = new_points[joint_name] - old_points[joint_name]
             section[..., :2] += delta
+            offset += triangle_count
         dynamic[name] = result
 
     components = {
@@ -196,7 +203,7 @@ def geometry_at_pose(reference: AssemblyGeometry, pose: AssemblyPose | None) -> 
         for name, triangles in reference.components.items()
     }
     return AssemblyGeometry(
-        components, new_points, reference.z_prox, reference.z_dist, reference.dimensions
+        components, new_points, reference.stack, reference.dimensions
     )
 
 def fitted_camera(
@@ -355,9 +362,9 @@ def _cylinder_spec(triangles: np.ndarray) -> tuple[float, float, float, float, f
     return float(center[0]), float(center[1]), z0, z1, radius
 
 
-def _display_cylinder(triangles: np.ndarray, segments: int) -> np.ndarray:
-    """Re-tessellate one existing Z-cylinder for display only."""
-    center_x, center_y, z0, z1, radius = _cylinder_spec(triangles)
+def _display_cylinder_spec(specification, segments: int) -> np.ndarray:
+    """Re-tessellate one Z-cylinder specification for display only."""
+    center_x, center_y, z0, z1, radius = specification
     center = np.array([center_x, center_y])
     angles = np.arange(segments, dtype=float) * (2.0 * math.pi / segments)
     ring = np.column_stack((radius * np.cos(angles), radius * np.sin(angles)))
@@ -380,28 +387,52 @@ def _display_cylinder(triangles: np.ndarray, segments: int) -> np.ndarray:
     return np.asarray(result, dtype=float)
 
 
+def _display_cylinder(triangles: np.ndarray, segments: int) -> np.ndarray:
+    return _display_cylinder_spec(_cylinder_spec(triangles), segments)
+
+
 def _display_triangles(name: str, triangles: np.ndarray) -> np.ndarray:
     """Select finer closed cylinders without altering engineering/STL arrays."""
     source = np.ascontiguousarray(triangles, dtype=np.float32).reshape(-1, 3, 3)
     if name in {"motor_a", "motor_b"}:
         return np.ascontiguousarray(_display_cylinder(source, 48), dtype=np.float32)
-    cylinder_counts = {"joint_pins": 5, "joint_bearings": 10, "joint_spacers": 5}
-    count = cylinder_counts.get(name)
-    if count is None:
+    if name not in {"joint_pins", "joint_bearings", "joint_spacers", "joint_washers"}:
         return source
-    if len(source) != count * 64:  # Engineering cylinders currently use 16 segments.
+    if len(source) % 64:  # Engineering cylinders currently use 16 segments.
         raise ValueError(f"Unexpected {name} display topology: {source.shape}")
-    sections = []
-    seen = set()
+    count = len(source) // 64
+    specifications = []
     for index in range(count):
         section = source[index * 64:(index + 1) * 64]
-        key = tuple(round(value, 6) for value in _cylinder_spec(section))
-        if key not in seen:
-            seen.add(key)
-            sections.append(section)
+        specification = _cylinder_spec(section)
+        center_x, center_y, z0, z1, radius = specification
+        handled = False
+        for kept_index, kept in enumerate(specifications):
+            kept_x, kept_y, kept_z0, kept_z1, kept_radius = kept
+            coaxial = (
+                math.isclose(center_x, kept_x, abs_tol=1e-6)
+                and math.isclose(center_y, kept_y, abs_tol=1e-6)
+                and math.isclose(radius, kept_radius, abs_tol=1e-6)
+            )
+            if not coaxial:
+                continue
+            if kept_z0 <= z0 + 1e-6 and kept_z1 >= z1 - 1e-6:
+                handled = True
+                break
+            if z0 <= kept_z1 + 1e-6 and kept_z0 <= z1 + 1e-6:
+                # Nested/overlapping degenerate hardware and end-to-end spacer
+                # stacks share internal caps. Show only the outer union; the
+                # engineering/STL arrays retain every separate closed part.
+                specifications[kept_index] = (
+                    kept_x, kept_y, min(kept_z0, z0), max(kept_z1, z1), kept_radius,
+                )
+                handled = True
+                break
+        if not handled:
+            specifications.append(specification)
     return np.ascontiguousarray(
         np.concatenate(
-            tuple(_display_cylinder(section, 24) for section in sections),
+            tuple(_display_cylinder_spec(specification, 24) for specification in specifications),
             axis=0,
         ),
         dtype=np.float32,
@@ -748,6 +779,7 @@ class OpenGLAssemblyBackend:
             "a_R": (0.0, -1.0),
             "b_R": (0.0, -1.0),
             "joint_spacers": (0.0, 1.0),
+            "joint_washers": (0.0, 1.0),
             "joint_bearings": (0.0, -2.0),
             "joint_pins": (0.0, -3.0),
         }
@@ -783,14 +815,16 @@ class OpenGLAssemblyBackend:
 
     def _log_scene_diagnostics(self, geometry: AssemblyGeometry) -> None:
         LOGGER.info(
-            "Assembly Z-stack: proximal z=%.3f..%.3f mm; distal z=%.3f..%.3f mm; "
-            "spacer gap=%.3f mm; link thickness=%.3f mm",
+            "Assembly Z-stack: proximal z=%.3f..%.3f mm; left distal z=%.3f..%.3f mm; "
+            "right distal z=%.3f..%.3f mm; spacer gap=%.3f mm; clearance=%.3f mm",
             geometry.z_prox,
             geometry.z_prox + geometry.dimensions.link_thickness_mm,
-            geometry.z_dist,
-            geometry.z_dist + geometry.dimensions.link_thickness_mm,
+            geometry.z_dist_left,
+            geometry.z_dist_left + geometry.dimensions.link_thickness_mm,
+            geometry.z_dist_right,
+            geometry.z_dist_right + geometry.dimensions.link_thickness_mm,
             geometry.dimensions.spacer_gap_mm,
-            geometry.dimensions.link_thickness_mm,
+            geometry.dimensions.joint_clearance_mm,
         )
         for name, item in self.mesh_items.items():
             vertices = self.mesh_data[name].vertexes(indexed="faces")

@@ -25,6 +25,14 @@ class AssemblyPose:
     foot: np.ndarray
 
 
+def _validate_positive_dimensions(instance) -> None:
+    for name in instance.__slots__:
+        value = float(getattr(instance, name))
+        if not math.isfinite(value) or value <= 0.0:
+            raise ValueError(f"{name} must be finite and positive")
+        object.__setattr__(instance, name, value)
+
+
 @dataclass(frozen=True, slots=True)
 class AssemblyDimensions:
     link_width_mm: float = 20.0
@@ -35,28 +43,191 @@ class AssemblyDimensions:
     motor_diameter_mm: float = 42.0
     motor_length_mm: float = 60.0
     bearing_outer_diameter_mm: float = 11.0
+    joint_clearance_mm: float = 0.5
+    bearing_width_mm: float = 3.0
+    nut_thickness_mm: float = 4.0
 
     def __post_init__(self) -> None:
-        for name in self.__slots__:
-            value = float(getattr(self, name))
-            if not math.isfinite(value) or value <= 0.0:
-                raise ValueError(f"{name} must be finite and positive")
-            object.__setattr__(self, name, value)
+        _validate_positive_dimensions(self)
         if self.bore_diameter_mm >= self.link_width_mm:
             raise ValueError("the bore must be smaller than the link width")
+
+    def z_stack(self) -> "ZStackModel":
+        return ZStackModel(
+            link_thickness_mm=self.link_thickness_mm,
+            spacer_gap_mm=self.spacer_gap_mm,
+            joint_clearance_mm=self.joint_clearance_mm,
+            plate_thickness_mm=self.plate_thickness_mm,
+            bearing_width_mm=self.bearing_width_mm,
+            nut_thickness_mm=self.nut_thickness_mm,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class LinkLayer:
+    layer: int
+    parts: tuple[str, ...]
+    z_min: float
+    z_max: float
+
+
+@dataclass(frozen=True, slots=True)
+class JointStack:
+    name: str
+    pin_z_min: float
+    pin_z_max: float
+    bearing_ranges: tuple[tuple[float, float], ...]
+    spacer_ranges: tuple[tuple[float, float], ...] = ()
+    washer_range: tuple[float, float] | None = None
+
+    @property
+    def pin_length_mm(self) -> float:
+        return self.pin_z_max - self.pin_z_min
+
+    @property
+    def spacer_length_mm(self) -> float:
+        return sum(z1 - z0 for z0, z1 in self.spacer_ranges)
+
+    @property
+    def washer_length_mm(self) -> float:
+        return 0.0 if self.washer_range is None else self.washer_range[1] - self.washer_range[0]
+
+    @property
+    def spacer_z_min(self) -> float:
+        ranges = self.spacer_ranges + ((self.washer_range,) if self.washer_range else ())
+        return min(z0 for z0, _z1 in ranges)
+
+    @property
+    def spacer_z_max(self) -> float:
+        ranges = self.spacer_ranges + ((self.washer_range,) if self.washer_range else ())
+        return max(z1 for _z0, z1 in ranges)
+
+
+@dataclass(frozen=True, slots=True)
+class ZStackModel:
+    """Single physical +Z stack shared by meshes, fasteners, BOM, and exports."""
+
+    link_thickness_mm: float = 4.0
+    spacer_gap_mm: float = 5.0
+    joint_clearance_mm: float = 0.5
+    plate_thickness_mm: float = 3.0
+    bearing_width_mm: float = 3.0
+    nut_thickness_mm: float = 4.0
+
+    def __post_init__(self) -> None:
+        _validate_positive_dimensions(self)
+
+    @property
+    def z_prox(self) -> float:
+        return 0.0
+
+    @property
+    def z_dist_left(self) -> float:
+        return self.z_prox + self.link_thickness_mm + self.spacer_gap_mm
+
+    @property
+    def z_dist_right(self) -> float:
+        return self.z_dist_left + self.link_thickness_mm + self.joint_clearance_mm
+
+    @property
+    def z_front(self) -> float:
+        return self.z_dist_right + self.link_thickness_mm + self.spacer_gap_mm
+
+    @property
+    def right_knee_extra_spacer_mm(self) -> float:
+        return self.link_thickness_mm + self.joint_clearance_mm
+
+    @property
+    def bearing_height_mm(self) -> float:
+        return min(self.link_thickness_mm, self.plate_thickness_mm, self.bearing_width_mm)
+
+    @property
+    def link_layers(self) -> tuple[LinkLayer, ...]:
+        t = self.link_thickness_mm
+        return (
+            LinkLayer(1, ("a_L", "a_R"), self.z_prox, self.z_prox + t),
+            LinkLayer(2, ("b_L",), self.z_dist_left, self.z_dist_left + t),
+            LinkLayer(3, ("b_R",), self.z_dist_right, self.z_dist_right + t),
+        )
+
+    @property
+    def joints(self) -> tuple[JointStack, ...]:
+        """Return motor A/B, left/right knee, and foot hardware in scene order."""
+        t = self.link_thickness_mm
+        b = self.bearing_height_mm
+        prox_bearing = (self.z_prox, self.z_prox + b)
+        left_bearing = (self.z_dist_left, self.z_dist_left + b)
+        right_bearing = (self.z_dist_right, self.z_dist_right + b)
+        front_bearing = (self.z_front, self.z_front + b)
+        motor_pin_top = self.z_front + self.plate_thickness_mm + self.nut_thickness_mm
+        return (
+            JointStack(
+                "motor_a", -self.plate_thickness_mm, motor_pin_top,
+                (prox_bearing, front_bearing), ((self.z_prox + t, self.z_front),),
+            ),
+            JointStack(
+                "motor_b", -self.plate_thickness_mm, motor_pin_top,
+                (prox_bearing, front_bearing), ((self.z_prox + t, self.z_front),),
+            ),
+            JointStack(
+                "knee_left", self.z_prox, self.z_dist_left + t + self.nut_thickness_mm,
+                (prox_bearing, left_bearing), ((self.z_prox + t, self.z_dist_left),),
+            ),
+            JointStack(
+                "knee_right", self.z_prox, self.z_dist_right + t + self.nut_thickness_mm,
+                (prox_bearing, right_bearing),
+                (
+                    (self.z_prox + t, self.z_dist_left),
+                    (self.z_dist_left, self.z_dist_right),
+                ),
+            ),
+            JointStack(
+                "foot", self.z_dist_left, self.z_dist_right + t + self.nut_thickness_mm,
+                (left_bearing, right_bearing), (),
+                (self.z_dist_left + t, self.z_dist_right),
+            ),
+        )
+
+    def joint(self, name: str) -> JointStack:
+        return next(joint for joint in self.joints if joint.name == name)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class AssemblyGeometry:
     components: dict[str, np.ndarray]
     points: dict[str, np.ndarray]
-    z_prox: float
-    z_dist: float
+    stack: ZStackModel
     dimensions: AssemblyDimensions
+
+    @property
+    def z_prox(self) -> float:
+        return self.stack.z_prox
+
+    @property
+    def z_dist_left(self) -> float:
+        return self.stack.z_dist_left
+
+    @property
+    def z_dist_right(self) -> float:
+        return self.stack.z_dist_right
+
+    @property
+    def z_dist(self) -> float:
+        """Compatibility alias for overlays: the highest distal layer."""
+        return self.stack.z_dist_right
 
     @property
     def triangles(self) -> np.ndarray:
         return np.concatenate(tuple(self.components.values()), axis=0)
+
+    def pose(self) -> AssemblyPose:
+        return AssemblyPose(
+            self.points["motor_a"],
+            self.points["motor_b"],
+            self.points["knee_left"],
+            self.points["knee_right"],
+            self.points["foot"],
+        )
 
 
 def motor_dimensions_mm(motor: MotorSelection | None) -> tuple[float, float]:
@@ -79,19 +250,27 @@ def dimensions_from_context(manufacturing, structural_report=None, motor=None) -
     )
     width = manufacturing.link_width_mm if manufacturing is not None else 20.0
     bore = manufacturing.bore_diameter_mm if manufacturing is not None else 5.0
-    spacer = 5.0
-    plate = 3.0
+    stack = ZStackModel(link_thickness_mm=thickness)
     bearing = max(11.0, bore + 6.0)
     if structural_report is not None:
+        stack = structural_report.bom.stack
         for item in structural_report.bom.items:
-            if item.category == "spacers":
-                spacer = float(item.specifications.get("length_mm", spacer))
-            elif item.category == "plates":
-                plate = float(item.specifications.get("thickness_mm", plate))
-            elif item.category == "bearings":
+            if item.category == "bearings":
                 bearing = float(item.specifications.get("outer_diameter_mm", bearing))
     diameter, length = motor_dimensions_mm(motor)
-    return AssemblyDimensions(width, thickness, spacer, plate, bore, diameter, length, bearing)
+    return AssemblyDimensions(
+        link_width_mm=width,
+        link_thickness_mm=thickness,
+        spacer_gap_mm=stack.spacer_gap_mm,
+        plate_thickness_mm=stack.plate_thickness_mm,
+        bore_diameter_mm=bore,
+        motor_diameter_mm=diameter,
+        motor_length_mm=length,
+        bearing_outer_diameter_mm=bearing,
+        joint_clearance_mm=stack.joint_clearance_mm,
+        bearing_width_mm=stack.bearing_width_mm,
+        nut_thickness_mm=stack.nut_thickness_mm,
+    )
 
 
 def pose_from_report(params: MechanismParams, report, index: int) -> AssemblyPose:
@@ -129,6 +308,86 @@ def pose_from_profile(params: MechanismParams, profile, index: int) -> AssemblyP
     return _sanitize_pose(params, AssemblyPose(params.base_left, params.base_right, left[0], right[0], _nan2(foot)))
 
 
+def capsule_xy_clearance_mm(
+    first_start,
+    first_end,
+    second_start,
+    second_end,
+    first_width_mm: float,
+    second_width_mm: float | None = None,
+) -> float:
+    """Exact outer-capsule XY clearance; negative values mean solid overlap."""
+    a = np.asarray(first_start, dtype=float)
+    b = np.asarray(first_end, dtype=float)
+    c = np.asarray(second_start, dtype=float)
+    d = np.asarray(second_end, dtype=float)
+    if any(point.shape != (2,) or not np.all(np.isfinite(point)) for point in (a, b, c, d)):
+        raise ValueError("capsule endpoints must be finite XY points")
+
+    def point_segment_distance(point, start, end) -> float:
+        direction = end - start
+        denominator = float(np.dot(direction, direction))
+        fraction = (
+            float(np.dot(point - start, direction)) / denominator
+            if denominator > 1e-15 else 0.0
+        )
+        closest = start + float(np.clip(fraction, 0.0, 1.0)) * direction
+        return float(np.linalg.norm(point - closest))
+
+    first_direction = b - a
+    second_direction = d - c
+    denominator = float(
+        first_direction[0] * second_direction[1]
+        - first_direction[1] * second_direction[0]
+    )
+    distance = min(
+        point_segment_distance(a, c, d),
+        point_segment_distance(b, c, d),
+        point_segment_distance(c, a, b),
+        point_segment_distance(d, a, b),
+    )
+    if abs(denominator) > 1e-12:
+        relative = c - a
+        first_fraction = float(
+            (relative[0] * second_direction[1] - relative[1] * second_direction[0])
+            / denominator
+        )
+        second_fraction = float(
+            (relative[0] * first_direction[1] - relative[1] * first_direction[0])
+            / denominator
+        )
+        if 0.0 <= first_fraction <= 1.0 and 0.0 <= second_fraction <= 1.0:
+            distance = 0.0
+    second_width = first_width_mm if second_width_mm is None else second_width_mm
+    return distance - 0.5 * (float(first_width_mm) + float(second_width))
+
+
+def same_layer_xy_clearances(
+    params: MechanismParams,
+    report,
+    index: int,
+    link_width_mm: float = 20.0,
+) -> dict[str, float]:
+    """Return every same-layer outer-capsule clearance at one valid report sample."""
+    index = int(index)
+    if not bool(report.valid[index]):
+        raise ValueError("same-layer clearance requires a valid report sample")
+    endpoints = {
+        "a_L": (params.base_left, report.knee_left[index]),
+        "a_R": (params.base_right, report.knee_right[index]),
+        "b_L": (report.knee_left[index], report.p_target[index]),
+        "b_R": (report.knee_right[index], report.p_target[index]),
+    }
+    clearances = {}
+    for layer in ZStackModel().link_layers:
+        for first_index, first in enumerate(layer.parts):
+            for second in layer.parts[first_index + 1:]:
+                clearances[f"{first}/{second}"] = capsule_xy_clearance_mm(
+                    *endpoints[first], *endpoints[second], link_width_mm,
+                )
+    return clearances
+
+
 def build_assembly_geometry(
     params: MechanismParams,
     pose: AssemblyPose | None = None,
@@ -138,12 +397,9 @@ def build_assembly_geometry(
     """Build separate watertight parts; invalid poses still produce finite hardware."""
     dimensions = dimensions or AssemblyDimensions()
     pose = _sanitize_pose(params, pose or _fallback_pose(params))
+    stack = dimensions.z_stack()
     t = dimensions.link_thickness_mm
-    gap = dimensions.spacer_gap_mm
     plate = dimensions.plate_thickness_mm
-    z_prox = 0.0
-    z_dist = t + gap
-    z_front = z_dist + t + gap
     a = np.asarray(pose.motor_a, dtype=float)
     b = np.asarray(pose.motor_b, dtype=float)
     e = np.asarray(pose.knee_left, dtype=float)
@@ -155,40 +411,50 @@ def build_assembly_geometry(
     x0, x1 = min(a[0], b[0]) - pad, max(a[0], b[0]) + pad
     y0, y1 = min(a[1], b[1]) - pad * 0.55, max(a[1], b[1]) + pad * 0.55
     components["hip_back_plate"] = _box(x0, x1, y0, y1, -plate, 0.0)
-    components["hip_front_plate"] = _box(x0, x1, y0, y1, z_front, z_front + plate)
+    components["hip_front_plate"] = _box(
+        x0, x1, y0, y1, stack.z_front, stack.z_front + plate
+    )
     motor_radius = dimensions.motor_diameter_mm / 2.0
     for name, center in (("motor_a", a), ("motor_b", b)):
         components[name] = _cylinder(center, motor_radius, -plate - dimensions.motor_length_mm, -plate)
 
     for name, start, end, length, z in (
-        ("a_L", a, e, params.a, z_prox),
-        ("a_R", b, f, params.a, z_prox),
-        ("b_L", e, p, params.b, z_dist),
-        ("b_R", f, p, params.b, z_dist),
+        ("a_L", a, e, params.a, stack.z_prox),
+        ("a_R", b, f, params.a, stack.z_prox),
+        ("b_L", e, p, params.b, stack.z_dist_left),
+        ("b_R", f, p, params.b, stack.z_dist_right),
     ):
         components[name] = _dogbone(start, end, length, z, dimensions, segments_per_half)
 
-    joints = (a, b, e, f, p)
+    joint_points = (a, b, e, f, p)
     pin_radius = dimensions.bore_diameter_mm / 2.0
-    components["joint_pins"] = np.concatenate(
-        tuple(_cylinder(point, pin_radius, -plate, z_front + plate, segments=16) for point in joints),
-        axis=0,
-    )
     bearing_radius = dimensions.bearing_outer_diameter_mm / 2.0
-    bearing_width = min(t, 3.0)
+    pins = []
     bearings = []
     spacers = []
-    for point in joints:
-        bearings.append(_cylinder(point, bearing_radius, z_prox, z_prox + bearing_width, segments=16))
-        bearings.append(_cylinder(point, bearing_radius, z_dist, z_dist + bearing_width, segments=16))
-        spacers.append(_cylinder(point, bearing_radius * 0.60, z_prox + t, z_dist, segments=16))
+    washers = []
+    for point, joint in zip(joint_points, stack.joints):
+        pins.append(
+            _cylinder(point, pin_radius, joint.pin_z_min, joint.pin_z_max, segments=16)
+        )
+        for z0, z1 in joint.bearing_ranges:
+            bearings.append(_cylinder(point, bearing_radius, z0, z1, segments=16))
+        for z0, z1 in joint.spacer_ranges:
+            spacers.append(
+                _cylinder(point, bearing_radius * 0.60, z0, z1, segments=16)
+            )
+        if joint.washer_range is not None:
+            washers.append(
+                _cylinder(point, bearing_radius * 0.60, *joint.washer_range, segments=16)
+            )
+    components["joint_pins"] = np.concatenate(tuple(pins), axis=0)
     components["joint_bearings"] = np.concatenate(tuple(bearings), axis=0)
     components["joint_spacers"] = np.concatenate(tuple(spacers), axis=0)
+    components["joint_washers"] = np.concatenate(tuple(washers), axis=0)
     return AssemblyGeometry(
         components,
         {"motor_a": a, "motor_b": b, "knee_left": e, "knee_right": f, "foot": p},
-        z_prox,
-        z_dist,
+        stack,
         dimensions,
     )
 

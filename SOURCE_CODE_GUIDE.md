@@ -233,7 +233,7 @@ All loaders accept an optional path override; otherwise they read [`data/`](leg_
 
 `analyze_structure(params,paths,config,material_name,material,load,manufacturing,hardware=None) -> StructuralReport` dense-verifies paths, evaluates stance and landing loads, and calculates tension/compression yield, pin shear, hole bearing, tear-out, Euler buckling, overall safety factor, load capacity, link mass, and BOM. Auto-sizing searches thickness in `0.5 mm` increments from `0.5` through `200 mm`. It raises if no thickness meets the target.
 
-`recommend_bom(thickness_mm,bore_mm,hardware) -> AssemblyBOM` selects six screws/nuts/bearings/spacers and two plates, using the smallest adequate bearing/plate where possible. `AssemblyBOM` contains `BOMItem` tuples and a human-readable Z-stack string.
+`recommend_bom(thickness_mm,bore_mm,hardware) -> AssemblyBOM` selects the bearing/plate and derives five joint-specific pins, five nuts, ten bearings, five spacers (including separate right-knee base/extra parts), one foot washer, and two plates from the shared `ZStackModel`. `AssemblyBOM` contains `BOMItem` tuples, the model, and a human-readable three-layer Z-stack string. Pin lengths include exactly the traversed plates, links, spacers, washer, and nut; the catalog screw length is retained only as `catalog_length_mm` metadata.
 
 `StructuralReport` is the UI/export contract. Its dictionaries hold per-link/per-motor values; `assumptions` records engineering limits. These are quasi-static two-force-link calculations, not fatigue, dynamic-impact, bearing-life, or safety certification.
 
@@ -260,7 +260,7 @@ All loaders accept an optional path override; otherwise they read [`data/`](leg_
 
 ### `engineering/assembly.py`
 
-`AssemblyPose` stores five XY arrays: motor A/B, left/right knees, and foot. `AssemblyDimensions` validates width, link thickness, spacer gap, plate thickness, bore, motor dimensions, and bearing diameter. `AssemblyGeometry` maps component names to triangle arrays, stores points/Z-layer values, and concatenates all arrays through `triangles`.
+`AssemblyPose` stores five XY arrays: motor A/B, left/right knees, and foot. `AssemblyDimensions` validates width, link thickness, spacer gap, plate thickness, bore, motor dimensions, bearing size, joint clearance, and nut thickness. `ZStackModel` is the single physical source for layer ranges, joint bearing/spacer ranges, and pin lengths: layer 1 contains both proximals, layer 2 the left distal, and layer 3 the right distal after a 0.5 mm foot washer. `AssemblyGeometry` stores that model alongside component triangle arrays and points; `z_dist_left`/`z_dist_right` expose the two distal levels, while the compatibility `z_dist` alias means the highest distal for overlays.
 
 | Function | Output and purpose |
 | --- | --- |
@@ -268,8 +268,9 @@ All loaders accept an optional path override; otherwise they read [`data/`](leg_
 | `dimensions_from_context(manufacturing,structural_report=None,motor=None)` | Derive display/export dimensions from manufacturing, BOM, and motor selection |
 | `pose_from_report(params,report,index)` | Finite `AssemblyPose` from a `PathEvalReport`-like object, sanitized on missing samples |
 | `pose_from_profile(params,profile,index)` | Finite pose from `MotorControlProfile`, with FK foot fallback |
-| `build_assembly_geometry(params,pose=None,dimensions=None,segments_per_half=16)` | Separate plates, motors, four links, pins, bearings, spacers; `z_prox=0`, `z_dist=thickness+gap` |
-| `export_assembly_preview(geometry,directory,*,binary=True)` | Validate finite nonempty geometry and write `assembly_preview.stl` |
+| `capsule_xy_clearance_mm(first_start,first_end,second_start,second_end,first_width_mm,second_width_mm=None)` | Signed outer-capsule XY clearance for same-layer solid-collision checks; negative means overlap |
+| `build_assembly_geometry(params,pose=None,dimensions=None,segments_per_half=16)` | Separate plates, motors, four links, and joint-specific pins/bearings/spacers entirely from `dimensions.z_stack()` |
+| `export_assembly_preview(geometry,directory,*,binary=True)` | Validate finite nonempty geometry and write `assembly_preview.stl` with the same three-layer coordinates |
 
 The engineering geometry is also used by STL export. The OpenGL module performs finer display-only cylinder tessellation and never mutates these source arrays.
 
@@ -424,7 +425,7 @@ Theme state is explicit and independent of native OS dark mode.
 | `reset_view(geometry,path_points)` | Fit at current orbit without resetting angles/FOV |
 | `update_count` | Number of changed dynamic mesh uploads |
 
-Display motors are rebuilt as 48-segment closed center-fan cylinders; pins/bearings/spacers use 24 segments. Identical hardware cylinders at coincident knees are deduplicated only for display, and topology can shrink or restore as joints coincide/separate. Depth ties between coplanar physical contacts use `GL_POLYGON_OFFSET_FILL`, not physical coordinate changes. The helper plane is below the lowest motor, and the foot-path overlay is `0.12 mm` above the distal top.
+Display motors are rebuilt as 48-segment closed center-fan cylinders; pins/bearings/spacers/washers use 24 segments. Identical hardware and nested/overlapping coaxial cylinders are deduplicated only for display; contiguous coaxial spacer stacks are merged into their outer union to remove internal cap ties (including the right-knee base + extra spacer). Topology can shrink or restore as joints coincide/separate. Engineering and STL arrays retain every separate physical component. Depth ties between coplanar physical contacts use `GL_POLYGON_OFFSET_FILL`, not physical coordinate changes. The helper plane is below the lowest motor, and the foot-path overlay is `0.12 mm` above the highest distal top.
 
 `create_default_backend()` lazily imports pyqtgraph/PyOpenGL, refuses known headless Qt platforms, installs per-context shader handling, creates the native view, and returns the backend.
 

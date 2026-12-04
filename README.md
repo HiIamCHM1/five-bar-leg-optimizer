@@ -4,7 +4,7 @@ _Standalone desktop software for designing, optimizing, simulating, and exportin
 
 Five-Bar Leg Studio V2 combines closed-path kinematic design, three-goal optimization, structural sizing, motor selection, real-dimension 3D assembly playback, synchronized motor telemetry, and fabrication exports in one PySide6 application. The `v2-only` branch is self-contained: **no V1 source files are required at runtime**.
 
-Team references: [Source code guide](SOURCE_CODE_GUIDE.md) · [Complete API reference](API_REFERENCE.md) · [OpenGL occlusion diagnosis and native verification](OPENGL_OCCLUSION_FIX.md)
+Team references: [Source code guide](SOURCE_CODE_GUIDE.md) · [Complete API reference](API_REFERENCE.md) · [OpenGL occlusion diagnosis and native verification](OPENGL_OCCLUSION_FIX.md) · [Three-layer Z-stack, BOM, collision tests, and native joint captures](Z_STACK_LAYERING_FIX.md)
 
 ---
 
@@ -64,8 +64,8 @@ The **Load Capacity, Assembly BOM & Exports** tab contains a real-dimension, dep
 - Front and rear hip mounting plates
 - Motor cylinders sized from the selected catalog or custom motor dimensions
 - Extruded dog-bone proximal and distal links with their actual width, thickness, and bores
-- Visually separated proximal and distal Z-layers that expose assembly clearance
-- Joint pins, bearings, spacers, and a moving foot pin
+- Three physical link layers: both proximals, the left distal, then the right distal with a 0.5 mm foot washer gap
+- Joint-specific pins, 685 bearings, knee spacers, and a shared moving foot pin derived from the same Z-stack as the BOM
 - Finite preview geometry even when the current design or pose is infeasible
 
 | Control | Behavior |

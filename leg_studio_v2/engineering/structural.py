@@ -13,6 +13,7 @@ from leg_studio_v2.core.io_project import LoadSpec, ManufacturingSpec
 from leg_studio_v2.core.kinematics import differential_matrices
 from leg_studio_v2.core.types import EvalConfig, MechanismParams, PathEvalReport, TaskPath
 
+from .assembly import ZStackModel
 from .libraries import load_hardware_library
 
 
@@ -38,6 +39,7 @@ class BOMItem:
 class AssemblyBOM:
     items: tuple[BOMItem, ...]
     z_stack: str
+    stack: ZStackModel
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,18 +214,122 @@ def recommend_bom(thickness_mm: float, bore_mm: float, hardware: Mapping[str, An
     nut = next(item for item in hardware["nuts"] if item["size"] == screw["size"])
     spacer = next(item for item in hardware["spacers"] if item["size"] == screw["size"])
     plate = next((item for item in hardware["plates"] if item["thickness_mm"] >= thickness_mm), hardware["plates"][-1])
+    stack = ZStackModel(
+        link_thickness_mm=thickness_mm,
+        spacer_gap_mm=float(spacer["length_mm"]),
+        plate_thickness_mm=float(plate["thickness_mm"]),
+        bearing_width_mm=float(bearing["width_mm"]),
+        nut_thickness_mm=float(nut["thickness_mm"]),
+    )
+    joints = stack.joints
+    joint_rows = (
+        (stack.joint("motor_a"), 2, "motor_a/b", "motor_pair"),
+        (stack.joint("knee_left"), 1, "knee_left", "knee_left"),
+        (stack.joint("knee_right"), 1, "knee_right", "knee_right"),
+        (stack.joint("foot"), 1, "foot", "foot"),
+    )
+    screw_items = []
+    for joint, quantity, joint_label, part_key in joint_rows:
+        specifications = dict(screw)
+        specifications.update(
+            length_mm=joint.pin_length_mm,
+            catalog_length_mm=float(screw["length_mm"]),
+            joint=joint_label,
+            pin_z_min_mm=joint.pin_z_min,
+            pin_z_max_mm=joint.pin_z_max,
+            includes_nut_mm=stack.nut_thickness_mm,
+        )
+        screw_items.append(
+            BOMItem(
+                "screws",
+                f"{screw['size'].lower()}_{part_key}_computed_pin",
+                f"{screw['size']} {joint_label} pin/screw, "
+                f"{joint.pin_length_mm:.1f} mm including {stack.nut_thickness_mm:.1f} mm nut",
+                quantity,
+                specifications,
+            )
+        )
+
+    def hardware_spacer(
+        joint_name: str,
+        z_range: tuple[float, float],
+        quantity: int,
+        role: str,
+        part_key: str,
+        *,
+        category: str = "spacers",
+        extra: bool = False,
+    ) -> BOMItem:
+        z0, z1 = z_range
+        length = z1 - z0
+        specifications = dict(spacer)
+        specifications.update(
+            length_mm=length,
+            catalog_length_mm=float(spacer["length_mm"]),
+            joint=joint_name,
+            z_min_mm=z0,
+            z_max_mm=z1,
+        )
+        if extra:
+            specifications["extra_spacer_mm"] = stack.right_knee_extra_spacer_mm
+        return BOMItem(
+            category,
+            f"{spacer['id']}_{part_key}",
+            f"{spacer['size']} {role}, {length:.1f} mm",
+            quantity,
+            specifications,
+        )
+
+    right_knee = stack.joint("knee_right")
+    foot = stack.joint("foot")
+    spacer_items = (
+        hardware_spacer(
+            "motor_a/b", stack.joint("motor_a").spacer_ranges[0], 2,
+            "motor stand-off", "motor_pair",
+        ),
+        hardware_spacer(
+            "knee_left", stack.joint("knee_left").spacer_ranges[0], 1,
+            "left-knee base spacer", "knee_left_base",
+        ),
+        hardware_spacer(
+            "knee_right", right_knee.spacer_ranges[0], 1,
+            "right-knee base spacer", "knee_right_base",
+        ),
+        hardware_spacer(
+            "knee_right", right_knee.spacer_ranges[1], 1,
+            "right-knee extra spacer (link thickness + washer gap)",
+            "knee_right_extra", extra=True,
+        ),
+    )
+    washer_item = hardware_spacer(
+        "foot", foot.washer_range, 1, "foot washer", "foot_washer",
+        category="washers",
+    )
+
     items = (
-        BOMItem("screws", screw["id"], f"{screw['size']} x {screw['length_mm']} mm screw", 6, dict(screw)),
-        BOMItem("nuts", nut["id"], f"{nut['size']} nut", 6, dict(nut)),
-        BOMItem("bearings", bearing["id"], f"{bearing['designation']} bearing, {bearing['bore_mm']} mm bore", 6, dict(bearing)),
-        BOMItem("spacers", spacer["id"], f"{spacer['size']} spacer, {spacer['length_mm']} mm", 6, dict(spacer)),
+        *screw_items,
+        BOMItem("nuts", nut["id"], f"{nut['size']} nut", len(joints), dict(nut)),
+        BOMItem(
+            "bearings", bearing["id"],
+            f"{bearing['designation']} bearing, {bearing['bore_mm']} mm bore",
+            sum(len(joint.bearing_ranges) for joint in joints), dict(bearing),
+        ),
+        *spacer_items,
+        washer_item,
         BOMItem("plates", plate["id"], plate["description"], 2, dict(plate)),
     )
+    t = stack.link_thickness_mm
     z_stack = (
-        f"Plate / motor shoulder / {spacer['length_mm']:.1f} mm spacer / "
-        f"{thickness_mm:.1f} mm link on {bearing['designation']} / spacer / plate / {nut['size']} nut"
+        f"+Z from back motor plate — L1 proximal A/B: {stack.z_prox:.1f}–{stack.z_prox + t:.1f} mm; "
+        f"L2 left distal: {stack.z_dist_left:.1f}–{stack.z_dist_left + t:.1f} mm on {bearing['designation']}; "
+        f"foot washer: {stack.joint_clearance_mm:.1f} mm; "
+        f"L3 right distal: {stack.z_dist_right:.1f}–{stack.z_dist_right + t:.1f} mm on {bearing['designation']}; "
+        f"left/right knee spacer totals: {stack.spacer_gap_mm:.1f}/"
+        f"{stack.joint('knee_right').spacer_length_mm:.1f} mm "
+        f"(right = {stack.spacer_gap_mm:.1f} base + {stack.right_knee_extra_spacer_mm:.1f} extra); "
+        "joint-specific pins include traversed plates, links, spacers, washers, and nut."
     )
-    return AssemblyBOM(items, z_stack)
+    return AssemblyBOM(items, z_stack, stack)
 
 
 def _link_mass(

@@ -232,11 +232,14 @@ def test_mesh_and_item_identity_survive_vertex_only_updates(assembly, backend):
         assert item.opts["shader"] == "shaded"
         assert item.opts["computeNormals"] is True
         assert item.opts["drawEdges"] is False
-    assert backend.mesh_update_count == 7  # four links + three joint meshes
+    assert backend.mesh_update_count == 8  # four links + four joint hardware meshes
     assert backend.static_mesh_update_count == 0
     for name in ("hip_back_plate", "hip_front_plate", "motor_a", "motor_b"):
         assert original_items[name].upload_count == 0
-    for name in ("a_L", "a_R", "b_L", "b_R", "joint_pins", "joint_bearings", "joint_spacers"):
+    for name in (
+        "a_L", "a_R", "b_L", "b_R", "joint_pins", "joint_bearings",
+        "joint_spacers", "joint_washers",
+    ):
         assert original_items[name].upload_count == 1
     np.testing.assert_allclose(
         backend.mesh_data["a_L"].vertexes(indexed="faces"), second.components["a_L"]
@@ -244,7 +247,7 @@ def test_mesh_and_item_identity_survive_vertex_only_updates(assembly, backend):
 
     # Repeating an identical frame performs no vertex upload at all.
     assembly.update_geometry(second)
-    assert backend.mesh_update_count == 7
+    assert backend.mesh_update_count == 8
 
 
 def test_display_cylinders_have_closed_outward_high_segment_caps(assembly, backend):
@@ -255,7 +258,8 @@ def test_display_cylinders_have_closed_outward_high_segment_caps(assembly, backe
         "motor_b": 48 * 4,
         "joint_pins": 5 * 24 * 4,
         "joint_bearings": 10 * 24 * 4,
-        "joint_spacers": 5 * 24 * 4,
+        "joint_spacers": 4 * 24 * 4,  # Right base + extra merge for display only.
+        "joint_washers": 1 * 24 * 4,
     }
     for name, expected in expected_triangle_counts.items():
         vertices = backend.mesh_data[name].vertexes(indexed="faces")
@@ -291,7 +295,13 @@ def test_coincident_knees_deduplicate_display_hardware_only(assembly, backend):
 
     assembly.set_geometry(geometry, np.array([[80.0, 35.0], [140.0, 20.0], [200.0, 35.0]]))
 
-    expected = {"joint_pins": 4, "joint_bearings": 8, "joint_spacers": 4}
+    # The left/right knee pins and spacers now have different physical stack
+    # lengths. In this degenerate pose the longer coaxial display cylinder
+    # contains the shorter one; engineering/export arrays remain untouched.
+    expected = {
+        "joint_pins": 4, "joint_bearings": 9,
+        "joint_spacers": 3, "joint_washers": 1,
+    }
     for name, cylinder_count in expected.items():
         vertices = backend.mesh_data[name].vertexes(indexed="faces")
         assert len(vertices) == cylinder_count * 24 * 4
@@ -313,6 +323,7 @@ def test_coplanar_display_ties_use_offsets_without_moving_geometry(assembly, bac
         "a_R": (0.0, -1.0),
         "b_R": (0.0, -1.0),
         "joint_spacers": (0.0, 1.0),
+        "joint_washers": (0.0, 1.0),
         "joint_bearings": (0.0, -2.0),
         "joint_pins": (0.0, -3.0),
     }
@@ -951,7 +962,7 @@ def test_native_depth_format_and_opaque_mesh_options(qapp):
         assert view.startup_draw_states[name]["depth_write"] is False, name
     for name in (
         "a_L", "a_R", "b_L", "b_R", "motor_a", "motor_b",
-        "joint_pins", "joint_bearings", "joint_spacers",
+        "joint_pins", "joint_bearings", "joint_spacers", "joint_washers",
     ):
         assert view.startup_draw_states[name]["depth_test"] is True, name
         assert view.startup_draw_states[name]["depth_write"] is True, name
@@ -1010,6 +1021,14 @@ def test_native_overlap_pixels_reverse_from_top_and_bottom(qapp):
                 float(geometry.components[distal][..., 2].max()),
             )
             _assert_pair_reverses_with_camera(qapp, widget, distal, proximal, point)
+
+        foot = geometry.points["foot"]
+        foot_overlap = (
+            float(foot[0]),
+            float(foot[1] + 7.0),
+            float(geometry.components["b_R"][..., 2].max()),
+        )
+        _assert_pair_reverses_with_camera(qapp, widget, "b_R", "b_L", foot_overlap)
 
         motor = geometry.points["motor_b"]
         motor_overlap = (

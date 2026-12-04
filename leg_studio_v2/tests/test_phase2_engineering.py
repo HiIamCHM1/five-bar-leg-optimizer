@@ -13,6 +13,10 @@ from leg_studio_v2.core.io_project import LoadSpec, ManufacturingSpec
 from leg_studio_v2.core.packaging import MotorMount
 from leg_studio_v2.core.paths import flat_walk, stair_up
 from leg_studio_v2.core.types import EvalConfig, MechanismParams
+from leg_studio_v2.engineering.assembly import (
+    build_assembly_geometry,
+    dimensions_from_context,
+)
 from leg_studio_v2.engineering.libraries import (
     custom_motor,
     load_hardware_library,
@@ -113,11 +117,60 @@ def test_manual_thickness_and_impossible_pin_load_are_explicit() -> None:
 
 def test_structured_bom_selection_and_z_stack() -> None:
     bom = recommend_bom(4.0, 5.0, load_hardware_library())
-    assert {item.category for item in bom.items} == {"screws", "nuts", "bearings", "spacers", "plates"}
+    assert {item.category for item in bom.items} == {
+        "screws", "nuts", "bearings", "spacers", "washers", "plates",
+    }
     bearing = next(item for item in bom.items if item.category == "bearings")
     assert bearing.item_id == "bearing_685"
+    assert bearing.quantity == 10
     assert all(item.quantity > 0 for item in bom.items)
-    assert "4.0 mm link" in bom.z_stack and "685" in bom.z_stack
+    assert bom.stack.z_dist_left == pytest.approx(9.0)
+    assert bom.stack.z_dist_right == pytest.approx(13.5)
+    assert bom.stack.joint("foot").washer_length_mm == pytest.approx(0.5)
+    assert bom.stack.joint("knee_right").spacer_length_mm == pytest.approx(9.5)
+    assert bom.stack.right_knee_extra_spacer_mm == pytest.approx(4.5)
+    assert "L2 left distal" in bom.z_stack and "L3 right distal" in bom.z_stack
+    assert "685" in bom.z_stack and "0.5 mm" in bom.z_stack
+
+    screw_items = [item for item in bom.items if item.category == "screws"]
+    assert sum(item.quantity for item in screw_items) == 5
+    for item in screw_items:
+        joint_name = "motor_a" if item.specifications["joint"] == "motor_a/b" else item.specifications["joint"]
+        joint = bom.stack.joint(joint_name)
+        assert item.specifications["length_mm"] == pytest.approx(joint.pin_length_mm)
+        assert item.specifications["includes_nut_mm"] == pytest.approx(bom.stack.nut_thickness_mm)
+    assert sum(item.quantity for item in bom.items if item.category == "nuts") == 5
+    assert sum(item.quantity for item in bom.items if item.category == "spacers") == 5
+    assert sum(item.quantity for item in bom.items if item.category == "washers") == 1
+    extra = next(item for item in bom.items if "extra_spacer_mm" in item.specifications)
+    assert extra.quantity == 1
+    assert extra.specifications["length_mm"] == pytest.approx(4.5)
+    assert extra.specifications["extra_spacer_mm"] == pytest.approx(4.5)
+
+    manufacturing = ManufacturingSpec(auto_thickness=False, thickness_mm=4.0)
+    structural = type("Structural", (), {"thickness_mm": 4.0, "bom": bom})()
+    dimensions = dimensions_from_context(manufacturing, structural)
+    geometry = build_assembly_geometry(reference(), dimensions=dimensions)
+    assert geometry.stack == bom.stack
+    for index, joint in enumerate(bom.stack.joints):
+        pin = geometry.components["joint_pins"][index * 64:(index + 1) * 64]
+        assert np.min(pin[..., 2]) == pytest.approx(joint.pin_z_min)
+        assert np.max(pin[..., 2]) == pytest.approx(joint.pin_z_max)
+        assert np.ptp(pin[..., 2]) == pytest.approx(joint.pin_length_mm)
+    spacer_ranges = [
+        z_range
+        for joint in bom.stack.joints
+        for z_range in joint.spacer_ranges
+    ]
+    spacers = geometry.components["joint_spacers"].reshape(-1, 64, 3, 3)
+    assert len(spacers) == len(spacer_ranges) == 5
+    for spacer, (z0, z1) in zip(spacers, spacer_ranges):
+        assert np.min(spacer[..., 2]) == pytest.approx(z0)
+        assert np.max(spacer[..., 2]) == pytest.approx(z1)
+    washer = geometry.components["joint_washers"]
+    assert washer.shape == (64, 3, 3)
+    assert np.min(washer[..., 2]) == pytest.approx(13.0)
+    assert np.max(washer[..., 2]) == pytest.approx(13.5)
 
 
 def test_multi_speed_profile_has_time_speed_direction_and_required_torque() -> None:

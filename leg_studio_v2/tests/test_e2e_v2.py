@@ -69,6 +69,7 @@ def test_two_path_end_to_end_unlocked_and_lock_a(tmp_path: Path) -> None:
         "nuts",
         "bearings",
         "spacers",
+        "washers",
         "plates",
     }
 

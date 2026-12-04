@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import struct
 from dataclasses import replace
@@ -12,12 +13,17 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from leg_studio_v2.core.paths import flat_walk
-from leg_studio_v2.core.types import MechanismParams
+from leg_studio_v2.core.evaluator import verify_paths
+from leg_studio_v2.core.io_project import SCHEMA, load_project, project_to_dict
+from leg_studio_v2.core.paths import flat_walk, stair_up
+from leg_studio_v2.core.types import EvalConfig, MechanismParams
 from leg_studio_v2.engineering.assembly import (
     AssemblyDimensions,
     AssemblyPose,
     build_assembly_geometry,
+    capsule_xy_clearance_mm,
+    dimensions_from_context,
+    same_layer_xy_clearances,
 )
 from leg_studio_v2.engineering.motor_control import generate_multi_speed
 from leg_studio_v2.engineering.structural import analyze_structure
@@ -110,17 +116,61 @@ def test_assembly_geometry_has_real_parts_and_distinct_z_layers() -> None:
         geometry = build_assembly_geometry(params, pose, dimensions)
         assert {
             "hip_back_plate", "hip_front_plate", "motor_a", "motor_b",
-            "a_L", "a_R", "b_L", "b_R", "joint_pins", "joint_bearings", "joint_spacers",
+            "a_L", "a_R", "b_L", "b_R", "joint_pins", "joint_bearings",
+            "joint_spacers", "joint_washers",
         } <= set(geometry.components)
         assert geometry.z_prox == pytest.approx(0.0)
-        assert geometry.z_dist == pytest.approx(9.0)
+        assert geometry.z_dist_left == pytest.approx(9.0)
+        assert geometry.z_dist_right == pytest.approx(13.5)
         for name, triangles in geometry.components.items():
             assert triangles.ndim == 3 and triangles.shape[1:] == (3, 3), name
             assert len(triangles) > 0 and np.all(np.isfinite(triangles)), name
         assert np.min(geometry.components["a_L"][..., 2]) == pytest.approx(0.0)
         assert np.max(geometry.components["a_R"][..., 2]) == pytest.approx(4.0)
         assert np.min(geometry.components["b_L"][..., 2]) == pytest.approx(9.0)
-        assert np.max(geometry.components["b_R"][..., 2]) == pytest.approx(13.0)
+        assert np.max(geometry.components["b_R"][..., 2]) == pytest.approx(17.5)
+
+
+def test_distal_links_occupy_separate_layers_with_real_clearance() -> None:
+    params = MechanismParams(120.0, 70.0, 160.0, (80.0, 180.0), (200.0, 180.0))
+    geometry = build_assembly_geometry(
+        params,
+        dimensions=AssemblyDimensions(link_thickness_mm=4.0, spacer_gap_mm=5.0),
+    )
+
+    left = geometry.components["b_L"][..., 2]
+    right = geometry.components["b_R"][..., 2]
+    assert np.min(left) == pytest.approx(9.0)
+    assert np.max(left) == pytest.approx(13.0)
+    assert np.min(right) == pytest.approx(13.5)
+    assert np.max(right) == pytest.approx(17.5)
+    assert np.min(right) - np.max(left) >= geometry.dimensions.joint_clearance_mm
+
+
+def test_capsule_clearance_catches_noncrossing_solid_overlap() -> None:
+    clearance = capsule_xy_clearance_mm(
+        (0.0, 0.0), (70.0, 0.0), (20.0, 10.0), (90.0, 10.0), 20.0,
+    )
+    assert clearance == pytest.approx(-10.0)
+    assert capsule_xy_clearance_mm(
+        (0.0, 0.0), (70.0, 0.0), (20.0, 30.0), (90.0, 30.0), 20.0,
+    ) == pytest.approx(10.0)
+
+
+def test_preset_animations_have_no_same_layer_xy_collisions() -> None:
+    params = MechanismParams(120.0, 70.0, 160.0, (80.0, 180.0), (200.0, 180.0))
+    paths = (flat_walk(), stair_up())
+    reports = verify_paths(params, paths, EvalConfig()).reports
+    assert tuple(report.path_name for report in reports) == ("Flat Walk", "Stair Up")
+    for report in reports:
+        assert report.strictly_feasible
+        clearances = []
+        for index in np.flatnonzero(report.valid):
+            clearances.extend(
+                same_layer_xy_clearances(params, report, index).values()
+            )
+        assert clearances
+        assert min(clearances) > 0.0, f"{report.path_name} same-layer solid overlap"
 
 
 def test_speed_profile_switch_updates_time_axis_peaks_and_telemetry(window: LegStudioWindow) -> None:
@@ -184,15 +234,57 @@ def test_pose_slider_timer_geometry_telemetry_cursor_and_camera_stay_synced(wind
         assert (camera["elevation"], camera["azimuth"]) == expected
 
 
-def test_stl_export_writes_flat_links_and_assembled_preview(window: LegStudioWindow, tmp_path: Path) -> None:
+def test_stl_export_writes_flat_links_and_current_pose_with_latest_stack(
+    window: LegStudioWindow, tmp_path: Path,
+) -> None:
     simulator = active_simulator(window)
     simulator.pose_slider.setValue(2)
+    displayed = simulator.assembly_view.current_geometry
+    pose = displayed.pose()
+    stale_dimensions = AssemblyDimensions()
+    simulator.assembly_view.current_geometry = build_assembly_geometry(
+        simulator.params, pose, stale_dimensions,
+    )
+    project = window.current_project()
+    expected_dimensions = dimensions_from_context(
+        project.manufacturing, window.structural_report, project.motor,
+    )
+    assert stale_dimensions != expected_dimensions
+    expected_geometry = build_assembly_geometry(
+        simulator.params, pose, expected_dimensions,
+    )
     outputs = window.export_printable_links(tmp_path)
     assert set(outputs) == {"link_a", "link_b", "assembly_preview"}
+    record_type = np.dtype([
+        ("normal", "<f4", 3), ("vertices", "<f4", (3, 3)), ("attribute", "<u2"),
+    ])
     for name in ("link_a", "link_b", "assembly_preview"):
         data = outputs[name].read_bytes()
         assert len(data) > 84
         count = struct.unpack("<I", data[80:84])[0]
         assert count > 0
         assert len(data) == 84 + 50 * count
+        records = np.frombuffer(data[84:], dtype=record_type)
+        if name == "assembly_preview":
+            np.testing.assert_allclose(
+                records["vertices"],
+                expected_geometry.triangles.astype(np.float32),
+            )
+        else:
+            assert np.min(records["vertices"][..., 2]) == pytest.approx(0.0)
+            assert np.max(records["vertices"][..., 2]) == pytest.approx(
+                window.structural_report.thickness_mm
+            )
     assert outputs["assembly_preview"].name == "assembly_preview.stl"
+
+
+def test_project_export_keeps_schema_and_round_trip(
+    window: LegStudioWindow, tmp_path: Path,
+) -> None:
+    active_simulator(window)
+    project_path = window.export_project(tmp_path / "project.json")
+    payload = json.loads(project_path.read_text(encoding="utf-8"))
+    assert payload["schema"] == SCHEMA == "five-bar-leg-studio/project/2.0"
+    assert project_to_dict(load_project(project_path)) == project_to_dict(
+        window.current_project()
+    )

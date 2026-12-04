@@ -127,6 +127,7 @@ ASSEMBLY_PART_COLORS = {
     "joint_pins": "#334155",
     "joint_bearings": "#a7f3d0",
     "joint_spacers": "#d1d5db",
+    "joint_washers": "#d1d5db",
 }
 
 _THEME_PROPERTY = "legStudioThemeApplied"

@@ -1430,9 +1430,13 @@ class LegStudioWindow(QMainWindow):
         )
         simulator = self.export_panel.simulator
         geometry = self.export_panel.assembly_view.current_geometry
-        if geometry is None or simulator.params is not params:
-            dimensions = dimensions_from_context(project.manufacturing, report, project.motor)
-            geometry = build_assembly_geometry(params, None, dimensions)
+        dimensions = dimensions_from_context(project.manufacturing, report, project.motor)
+        same_params = simulator.params == params
+        if geometry is None or not same_params or geometry.dimensions != dimensions:
+            pose = None
+            if geometry is not None and same_params:
+                pose = geometry.pose()
+            geometry = build_assembly_geometry(params, pose, dimensions)
         outputs["assembly_preview"] = export_assembly_preview(geometry, directory)
         return outputs
 

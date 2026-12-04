@@ -217,8 +217,11 @@ def main() -> int:
                 "gl_diagnostics": native_view.gl_diagnostics,
                 "first_frame_draw_states": native_view.startup_draw_states,
                 "z_prox_mm": geometry.z_prox,
+                "z_dist_left_mm": geometry.z_dist_left,
+                "z_dist_right_mm": geometry.z_dist_right,
                 "z_dist_mm": geometry.z_dist,
                 "spacer_gap_mm": geometry.dimensions.spacer_gap_mm,
+                "joint_clearance_mm": geometry.dimensions.joint_clearance_mm,
                 "link_thickness_mm": geometry.dimensions.link_thickness_mm,
                 "meshes": mesh_report,
             }
