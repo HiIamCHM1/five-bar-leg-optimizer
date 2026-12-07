@@ -1,0 +1,1245 @@
+{
+  "mode": "pilot",
+  "seeds": [
+    0
+  ],
+  "cases_run": [
+    1,
+    2,
+    3
+  ],
+  "case1": {
+    "overall_passed": true,
+    "case1a": {
+      "first_sample_xy": [
+        120.0,
+        0.0
+      ],
+      "first_sample_is_120_0": true,
+      "fixture_checks": [
+        {
+          "metric": "foot_x",
+          "unit": "mm",
+          "expected": 120.0,
+          "observed": 120.0,
+          "abs_error": 0.0,
+          "tolerance": 1e-06,
+          "passed": true
+        },
+        {
+          "metric": "foot_y",
+          "unit": "mm",
+          "expected": 0.0,
+          "observed": -7.105427357601002e-15,
+          "abs_error": 7.105427357601002e-15,
+          "tolerance": 1e-06,
+          "passed": true
+        },
+        {
+          "metric": "knee_left_x",
+          "unit": "mm",
+          "expected": 90.0,
+          "observed": 90.00000000000001,
+          "abs_error": 1.4210854715202004e-14,
+          "tolerance": 1e-06,
+          "passed": true
+        },
+        {
+          "metric": "knee_left_y",
+          "unit": "mm",
+          "expected": 40.0,
+          "observed": 40.00000000000001,
+          "abs_error": 7.105427357601002e-15,
+          "tolerance": 1e-06,
+          "passed": true
+        },
+        {
+          "metric": "knee_right_x",
+          "unit": "mm",
+          "expected": 150.0,
+          "observed": 150.0,
+          "abs_error": 0.0,
+          "tolerance": 1e-06,
+          "passed": true
+        },
+        {
+          "metric": "knee_right_y",
+          "unit": "mm",
+          "expected": 40.0,
+          "observed": 40.00000000000001,
+          "abs_error": 7.105427357601002e-15,
+          "tolerance": 1e-06,
+          "passed": true
+        },
+        {
+          "metric": "motor_angle_q1_mod360",
+          "unit": "deg",
+          "expected": -90.0,
+          "observed": -89.99999999999997,
+          "abs_error": 2.5444437451708134e-14,
+          "tolerance": 1e-06,
+          "passed": true
+        },
+        {
+          "metric": "motor_angle_q2_mod360",
+          "unit": "deg",
+          "expected": -90.0,
+          "observed": -90.0,
+          "abs_error": 0.0,
+          "tolerance": 1e-06,
+          "passed": true
+        },
+        {
+          "metric": "mu1_sample0",
+          "unit": "dimless",
+          "expected": 0.6,
+          "observed": 0.5999999999999994,
+          "abs_error": 5.551115123125783e-16,
+          "tolerance": 1e-06,
+          "passed": true
+        },
+        {
+          "metric": "mu2_sample0",
+          "unit": "dimless",
+          "expected": 0.96,
+          "observed": 0.96,
+          "abs_error": 0.0,
+          "tolerance": 1e-06,
+          "passed": true
+        },
+        {
+          "metric": "total_length_L",
+          "unit": "mm",
+          "expected": 160.0,
+          "observed": 160.0,
+          "abs_error": 0.0,
+          "tolerance": 1e-06,
+          "passed": true
+        }
+      ],
+      "fixture_all_passed": true,
+      "dense_triangle": {
+        "feasible": true,
+        "n_samples": 17,
+        "n_valid": 17,
+        "max_fk_residual_mm": 2.1390168887322673e-14,
+        "obs_mu1_min": 0.5999999999999994,
+        "obs_mu2_min": 0.96,
+        "max_interior_angle_step_deg": 2.3984104867139355,
+        "last_to_first_angle_step_deg": 0.4480498059958174
+      },
+      "minimize_size_seed0": {
+        "a_mm": 25.004210749002596,
+        "b_mm": 51.1745381458861,
+        "L_mm": 152.3574977897774,
+        "coarse_feasible": true,
+        "dense_feasible": true,
+        "search_evals": 1470,
+        "runtime_s": 0.3982197089935653
+      },
+      "project_roundtrip": {
+        "project_json_path": "leg_studio_v2/benchmark_results/pilot_300mm/case1a_project.json",
+        "checks": {
+          "a_match": true,
+          "b_match": true,
+          "coarse_feasible_match": true,
+          "dense_feasible_match": true,
+          "dense_samples_match": true,
+          "dense_mu1_match": true,
+          "dense_mu2_match": true
+        },
+        "passed": true
+      }
+    },
+    "case1b": {
+      "independent_reference": {
+        "poses_file": "leg_studio_v2/benchmark_results/pilot_300mm/case1b_poses.json",
+        "n_poses": 18,
+        "pose_failures": 0,
+        "max_foot_diff_mm": 4.7664655742347644e-14,
+        "max_angle_diff_deg": 1.1449996853268662e-13,
+        "passed": true
+      },
+      "singularity_sweeps": {
+        "type1_limit_x_mm": 128.72983346207417,
+        "type1_sweep": [
+          {
+            "x_mm": 124.0,
+            "y_mm": 0.0,
+            "valid_pose": true,
+            "mu1": 0.4649568677725814,
+            "mu2": 0.954573581277949,
+            "eval_feasible": true,
+            "rejection_reasons": []
+          },
+          {
+            "x_mm": 126.0,
+            "y_mm": 0.0,
+            "valid_pose": true,
+            "mu1": 0.36245827346054577,
+            "mu2": 0.9460763384035944,
+            "eval_feasible": true,
+            "rejection_reasons": []
+          },
+          {
+            "x_mm": 127.5,
+            "y_mm": 0.0,
+            "valid_pose": true,
+            "mu1": 0.24803918541230655,
+            "mu2": 0.9337880747549547,
+            "eval_feasible": true,
+            "rejection_reasons": []
+          },
+          {
+            "x_mm": 128.2,
+            "y_mm": 0.0,
+            "valid_pose": true,
+            "mu1": 0.16428248787446387,
+            "mu2": 0.9232150204409884,
+            "eval_feasible": true,
+            "rejection_reasons": []
+          },
+          {
+            "x_mm": 128.5,
+            "y_mm": 0.0,
+            "valid_pose": true,
+            "mu1": 0.10862010121929287,
+            "mu2": 0.915488901506654,
+            "eval_feasible": true,
+            "rejection_reasons": []
+          },
+          {
+            "x_mm": 128.65,
+            "y_mm": 0.0,
+            "valid_pose": true,
+            "mu1": 0.0641411971042985,
+            "mu2": 0.9089107330052364,
+            "eval_feasible": true,
+            "rejection_reasons": []
+          },
+          {
+            "x_mm": 128.7,
+            "y_mm": 0.0,
+            "valid_pose": true,
+            "mu1": 0.03923527876796833,
+            "mu2": 0.9050664913525208,
+            "eval_feasible": false,
+            "rejection_reasons": [
+              "margin"
+            ]
+          },
+          {
+            "x_mm": 128.72,
+            "y_mm": 0.0,
+            "valid_pose": true,
+            "mu1": 0.02253150871664296,
+            "mu2": 0.9024218704197142,
+            "eval_feasible": false,
+            "rejection_reasons": [
+              "margin"
+            ]
+          },
+          {
+            "x_mm": 128.729,
+            "y_mm": 0.0,
+            "valid_pose": true,
+            "mu1": 0.006560401682569973,
+            "mu2": 0.8998423041354823,
+            "eval_feasible": false,
+            "rejection_reasons": [
+              "margin"
+            ]
+          },
+          {
+            "x_mm": 128.75,
+            "y_mm": 0.0,
+            "valid_pose": false,
+            "mu1": "N/A",
+            "mu2": "N/A",
+            "eval_feasible": false,
+            "rejection_reasons": [
+              "reach"
+            ]
+          }
+        ],
+        "type2_limit_y_mm": 47.6393202250021,
+        "type2_sweep": [
+          {
+            "x_mm": 120.0,
+            "y_mm": 35.0,
+            "valid_pose": true,
+            "mu1": 0.9051933495115837,
+            "mu2": 0.4479495793498083,
+            "eval_feasible": true,
+            "rejection_reasons": []
+          },
+          {
+            "x_mm": 120.0,
+            "y_mm": 40.0,
+            "valid_pose": true,
+            "mu1": 0.845905169363301,
+            "mu2": 0.2844444444444427,
+            "eval_feasible": true,
+            "rejection_reasons": []
+          },
+          {
+            "x_mm": 120.0,
+            "y_mm": 44.0,
+            "valid_pose": true,
+            "mu1": 0.7939370252104377,
+            "mu2": 0.14078604490340896,
+            "eval_feasible": true,
+            "rejection_reasons": []
+          },
+          {
+            "x_mm": 120.0,
+            "y_mm": 46.0,
+            "valid_pose": true,
+            "mu1": 0.7672623772579669,
+            "mu2": 0.06460560857943487,
+            "eval_feasible": true,
+            "rejection_reasons": []
+          },
+          {
+            "x_mm": 120.0,
+            "y_mm": 47.0,
+            "valid_pose": true,
+            "mu1": 0.7538905756142581,
+            "mu2": 0.02542619094472962,
+            "eval_feasible": false,
+            "rejection_reasons": [
+              "margin"
+            ]
+          },
+          {
+            "x_mm": 120.0,
+            "y_mm": 47.4,
+            "valid_pose": true,
+            "mu1": 0.7485485379051873,
+            "mu2": 0.009552296676975075,
+            "eval_feasible": false,
+            "rejection_reasons": [
+              "margin"
+            ]
+          },
+          {
+            "x_mm": 120.0,
+            "y_mm": 47.55,
+            "valid_pose": true,
+            "mu1": 0.7465471615670838,
+            "mu2": 0.0035699535398674696,
+            "eval_feasible": false,
+            "rejection_reasons": [
+              "margin"
+            ]
+          },
+          {
+            "x_mm": 120.0,
+            "y_mm": 47.62,
+            "valid_pose": true,
+            "mu1": 0.7456136065773211,
+            "mu2": 0.0007726754445038981,
+            "eval_feasible": false,
+            "rejection_reasons": [
+              "margin"
+            ]
+          },
+          {
+            "x_mm": 120.0,
+            "y_mm": 47.638,
+            "valid_pose": true,
+            "mu1": 0.7453735955520322,
+            "mu2": 5.280837686235339e-05,
+            "eval_feasible": false,
+            "rejection_reasons": [
+              "margin"
+            ]
+          },
+          {
+            "x_mm": 120.0,
+            "y_mm": 48.0,
+            "valid_pose": true,
+            "mu1": 0.740551146106732,
+            "mu2": 0.014473654914367048,
+            "eval_feasible": false,
+            "rejection_reasons": [
+              "knee_above_foot",
+              "margin"
+            ]
+          }
+        ]
+      },
+      "unreachable_control": {
+        "coarse_feasible": false,
+        "dense_feasible": false,
+        "coarse_reasons": [
+          "reach"
+        ],
+        "dense_reasons": [
+          "reach"
+        ],
+        "passed": true
+      },
+      "quasi_static_torque_check": {
+        "sample_xy_mm": [
+          120.0,
+          0.0
+        ],
+        "foot_load_n": 100.0,
+        "expected_magnitude_nm": 1.125,
+        "observed_tau_a_nm": -1.124999999999999,
+        "observed_tau_b_nm": 1.1249999999999993,
+        "max_abs_error_nm": 1.1102230246251565e-15,
+        "tolerance_nm": 1e-06,
+        "sign_convention": "Foot applies [0, -100] N (downward ground/load force convention in engineering/structural.py: tau = -J^T * F, where q is CCW-positive from +x; at (120,0) Motor A=-1.125 N*m, Motor B=+1.125 N*m).",
+        "passed": true
+      }
+    }
+  },
+  "case2": {
+    "initial_geometry": {
+      "a_mm": 70.0,
+      "b_mm": 160.0,
+      "L_mm": 460.0,
+      "coarse_feasible": true,
+      "dense_feasible": true,
+      "coarse_rejection_reasons": [],
+      "dense_rejection_reasons": [],
+      "savings_pct": 0.0
+    },
+    "feasible_baseline_reference": {
+      "source": "initial_default",
+      "a_mm": 70.0,
+      "b_mm": 160.0,
+      "L_mm": 460.0,
+      "obs_mu1_min": 0.43910142176238715,
+      "obs_mu2_min": 0.8882264378143017,
+      "min_box_clearance_mm": 0.0
+    },
+    "broad_grid": {
+      "csv_path": "leg_studio_v2/benchmark_results/pilot_300mm/case2_broad_grid.csv",
+      "n_points": 675,
+      "coarse_evals": 675,
+      "dense_evals": 12,
+      "verified_count": 12,
+      "wall_clock_s": 0.1830304169561714
+    },
+    "refine_grid": {
+      "csv_path": "leg_studio_v2/benchmark_results/pilot_300mm/case2_refine_grid.csv",
+      "center_broad_shortest": {
+        "a_mm": 60.0,
+        "b_mm": 170.0,
+        "L_mm": 460.0
+      },
+      "a_range_mm": [
+        60.0,
+        65.0
+      ],
+      "b_range_mm": [
+        165.0,
+        175.0
+      ],
+      "coarse_evals": 66,
+      "dense_evals": 65,
+      "verified_count": 65,
+      "wall_clock_s": 0.04491504101315513,
+      "best_point_tested_on_grid": {
+        "a_mm": 60.0,
+        "b_mm": 166.0,
+        "L_mm": 452.0,
+        "dist_to_init_mm": 11.661903789690601,
+        "coarse_feasible": true,
+        "dense_evaluated": true,
+        "dense_feasible": true,
+        "coarse_pass_dense_fail": false,
+        "coarse_rejection_reasons": "none",
+        "dense_rejection_reasons": "none",
+        "obs_mu1_min": 0.21158574961239957,
+        "obs_mu2_min": 0.816007411506305,
+        "min_knee_clearance_mm": 94.92476359326115,
+        "min_box_clearance_mm": 0.0,
+        "max_interior_angle_step_deg": 2.396642219798906,
+        "last_to_first_angle_step_deg": 1.820243882361752
+      }
+    },
+    "optimizer_goals": {
+      "minimize_size": {
+        "n_runs": 1,
+        "n_both_pass": 1,
+        "success_rate_pct": 100.0,
+        "L_mm_min": 450.11016413202833,
+        "L_mm_median": 450.11016413202833,
+        "L_mm_max": 450.11016413202833,
+        "savings_vs_feasible_baseline_pct": 2.149964319124276,
+        "runs": [
+          {
+            "run_id": "case2_minimize_size_s0",
+            "case_id": "case2",
+            "label": "flat_walk_minimize_size",
+            "goal": "minimize_size",
+            "seed": 0,
+            "n_paths": 1,
+            "a_mm": 60.05188610904655,
+            "b_mm": 165.0031959569676,
+            "L_mm": 450.11016413202833,
+            "search_evals": 1680,
+            "final_coarse_evals": 1,
+            "final_dense_evals": 1,
+            "runtime_s": 0.5116553749539889,
+            "coarse_feasible": true,
+            "dense_feasible": true,
+            "both_pass": true,
+            "coarse_pass_dense_fail": false,
+            "solver_success_flag": true,
+            "anomaly_count": 0,
+            "coarse_objective": 450.11016413202833,
+            "dense_objective": 450.11016413202833,
+            "dense_obs_mu1_min": 0.05000259952904709,
+            "dense_obs_mu2_min": 0.7902282255459258,
+            "dense_min_knee_clearance_mm": 94.45697969724559,
+            "dense_min_box_clearance_mm": 0.0,
+            "coarse_rejection_reasons": "none",
+            "dense_rejection_reasons": "none",
+            "max_interior_angle_step_deg": 4.611482370694845,
+            "last_to_first_angle_step_deg": 4.2642290590886445
+          }
+        ]
+      },
+      "balanced": {
+        "n_runs": 1,
+        "n_both_pass": 1,
+        "success_rate_pct": 100.0,
+        "L_mm_min": 462.58841546664723,
+        "L_mm_median": 462.58841546664723,
+        "L_mm_max": 462.58841546664723,
+        "savings_vs_feasible_baseline_pct": -0.5626990144885291,
+        "runs": [
+          {
+            "run_id": "case2_balanced_s0",
+            "case_id": "case2",
+            "label": "flat_walk_balanced",
+            "goal": "balanced",
+            "seed": 0,
+            "n_paths": 1,
+            "a_mm": 70.623420268281,
+            "b_mm": 160.67078746504262,
+            "L_mm": 462.58841546664723,
+            "search_evals": 1140,
+            "final_coarse_evals": 1,
+            "final_dense_evals": 1,
+            "runtime_s": 0.3578685840475373,
+            "coarse_feasible": true,
+            "dense_feasible": true,
+            "both_pass": true,
+            "coarse_pass_dense_fail": false,
+            "solver_success_flag": true,
+            "anomaly_count": 0,
+            "coarse_objective": 388.3659270837567,
+            "dense_objective": 388.3659270837567,
+            "dense_obs_mu1_min": 0.4869181438646541,
+            "dense_obs_mu2_min": 0.8975316237931573,
+            "dense_min_knee_clearance_mm": 83.70315353857777,
+            "dense_min_box_clearance_mm": 0.0,
+            "coarse_rejection_reasons": "none",
+            "dense_rejection_reasons": "none",
+            "max_interior_angle_step_deg": 1.063353495830917,
+            "last_to_first_angle_step_deg": 0.6911325382284811
+          }
+        ]
+      },
+      "maximize_robustness": {
+        "n_runs": 1,
+        "n_both_pass": 0,
+        "success_rate_pct": 0.0,
+        "L_mm_min": "N/A",
+        "L_mm_median": "N/A",
+        "L_mm_max": "N/A",
+        "savings_vs_feasible_baseline_pct": "N/A",
+        "runs": [
+          {
+            "run_id": "case2_maximize_robustness_s0",
+            "case_id": "case2",
+            "label": "flat_walk_maximize_robustness",
+            "goal": "maximize_robustness",
+            "seed": 0,
+            "n_paths": 1,
+            "a_mm": 70.00191489777012,
+            "b_mm": 176.70529176756722,
+            "L_mm": 493.4144133306747,
+            "search_evals": 1440,
+            "final_coarse_evals": 1,
+            "final_dense_evals": 1,
+            "runtime_s": 0.4293492920114659,
+            "coarse_feasible": true,
+            "dense_feasible": false,
+            "both_pass": false,
+            "coarse_pass_dense_fail": true,
+            "solver_success_flag": false,
+            "anomaly_count": 0,
+            "coarse_objective": -275.7413239875364,
+            "dense_objective": 1729.9486627335832,
+            "dense_obs_mu1_min": 0.8102047479666423,
+            "dense_obs_mu2_min": 0.9352421537117059,
+            "dense_min_knee_clearance_mm": 91.56349266750877,
+            "dense_min_box_clearance_mm": -0.0018690914565553385,
+            "coarse_rejection_reasons": "none",
+            "dense_rejection_reasons": "box_wall",
+            "max_interior_angle_step_deg": 0.6964251797543844,
+            "last_to_first_angle_step_deg": 0.39575196014045905
+          }
+        ]
+      }
+    },
+    "case2c_engineering": [
+      {
+        "design_label": "minimize_size (seed 0)",
+        "a_mm": 60.05188610904655,
+        "b_mm": 165.0031959569676,
+        "L_mm": 450.11016413202833,
+        "motor_control": {
+          "motor_a_peak_rpm": 34.10146059902224,
+          "motor_a_peak_torque_nm": 4.9179122540794085,
+          "motor_a_rms_torque_nm": 4.237471318967334,
+          "motor_b_peak_rpm": 129.34720547060985,
+          "motor_b_peak_torque_nm": 4.099284744984227,
+          "motor_b_rms_torque_nm": 2.963657678041684
+        },
+        "structural_pla": {
+          "status": "ok",
+          "material": "PLA",
+          "stance_load_n": 100.0,
+          "landing_multiplier": 2.0,
+          "target_sf": 2.0,
+          "thickness_mm": 1.5,
+          "min_sf": 2.6867075239101395,
+          "governing_failure_mode": "hole_bearing_sf",
+          "link_mass_g": 18.78927492319841,
+          "safety_factors": {
+            "tension_sf": 8.955691746367132,
+            "compression_yield_sf": 1800000000000000.0,
+            "pin_shear_sf": 3.5168919247752157,
+            "hole_bearing_sf": 2.6867075239101395,
+            "tear_out_sf": 6.716768809775349,
+            "buckling_a_sf": 53881169300601.04,
+            "buckling_b_sf": 7136834145038.09
+          }
+        }
+      },
+      {
+        "design_label": "balanced (seed 0)",
+        "a_mm": 70.623420268281,
+        "b_mm": 160.67078746504262,
+        "L_mm": 462.58841546664723,
+        "motor_control": {
+          "motor_a_peak_rpm": 29.066644619443636,
+          "motor_a_peak_torque_nm": 5.822193848235908,
+          "motor_a_rms_torque_nm": 5.199736624159583,
+          "motor_b_peak_rpm": 44.609689921427595,
+          "motor_b_peak_torque_nm": 5.081462238767162,
+          "motor_b_rms_torque_nm": 3.834137882617565
+        },
+        "structural_pla": {
+          "status": "ok",
+          "material": "PLA",
+          "stance_load_n": 100.0,
+          "landing_multiplier": 2.0,
+          "target_sf": 2.0,
+          "thickness_mm": 1.5,
+          "min_sf": 2.635063784433269,
+          "governing_failure_mode": "hole_bearing_sf",
+          "link_mass_g": 19.253465872846235,
+          "safety_factors": {
+            "tension_sf": 8.783545948110898,
+            "compression_yield_sf": 1800000000000000.0,
+            "pin_shear_sf": 3.449290427881699,
+            "hole_bearing_sf": 2.635063784433269,
+            "tear_out_sf": 6.587659461083173,
+            "buckling_a_sf": 38957656463832.11,
+            "buckling_b_sf": 7526905648606.756
+          }
+        }
+      }
+    ]
+  },
+  "case3": {
+    "case3a_transfer": [
+      {
+        "scale": 0.75,
+        "vertical_span_mm": 34.5,
+        "transfer_evaluated": true,
+        "source_a_mm": 60.05188610904655,
+        "source_b_mm": 165.0031959569676,
+        "source_L_mm": 450.11016413202833,
+        "combined_dense_feasible": true,
+        "flat_dense_feasible": true,
+        "stair_dense_feasible": true,
+        "limiting_path": "none",
+        "limiting_constraint": "none",
+        "stair_obs_mu1_min": 0.42211384052001094,
+        "stair_obs_mu2_min": 0.8588912134369754,
+        "stair_min_box_clearance_mm": 0.0
+      },
+      {
+        "scale": 1.0,
+        "vertical_span_mm": 46.0,
+        "transfer_evaluated": true,
+        "source_a_mm": 60.05188610904655,
+        "source_b_mm": 165.0031959569676,
+        "source_L_mm": 450.11016413202833,
+        "combined_dense_feasible": true,
+        "flat_dense_feasible": true,
+        "stair_dense_feasible": true,
+        "limiting_path": "none",
+        "limiting_constraint": "none",
+        "stair_obs_mu1_min": 0.4592948891477194,
+        "stair_obs_mu2_min": 0.8657806004790094,
+        "stair_min_box_clearance_mm": 0.0
+      },
+      {
+        "scale": 1.25,
+        "vertical_span_mm": 57.5,
+        "transfer_evaluated": true,
+        "source_a_mm": 60.05188610904655,
+        "source_b_mm": 165.0031959569676,
+        "source_L_mm": 450.11016413202833,
+        "combined_dense_feasible": true,
+        "flat_dense_feasible": true,
+        "stair_dense_feasible": true,
+        "limiting_path": "none",
+        "limiting_constraint": "none",
+        "stair_obs_mu1_min": 0.4814328210513952,
+        "stair_obs_mu2_min": 0.8687542000612852,
+        "stair_min_box_clearance_mm": 0.0
+      },
+      {
+        "scale": 1.5,
+        "vertical_span_mm": 69.0,
+        "transfer_evaluated": true,
+        "source_a_mm": 60.05188610904655,
+        "source_b_mm": 165.0031959569676,
+        "source_L_mm": 450.11016413202833,
+        "combined_dense_feasible": true,
+        "flat_dense_feasible": true,
+        "stair_dense_feasible": true,
+        "limiting_path": "none",
+        "limiting_constraint": "none",
+        "stair_obs_mu1_min": 0.4414132728707909,
+        "stair_obs_mu2_min": 0.8713213425899997,
+        "stair_min_box_clearance_mm": 0.0
+      },
+      {
+        "scale": 1.75,
+        "vertical_span_mm": 80.5,
+        "transfer_evaluated": true,
+        "source_a_mm": 60.05188610904655,
+        "source_b_mm": 165.0031959569676,
+        "source_L_mm": 450.11016413202833,
+        "combined_dense_feasible": false,
+        "flat_dense_feasible": true,
+        "stair_dense_feasible": false,
+        "limiting_path": "Stair Up 1.75x",
+        "limiting_constraint": "margin;reach",
+        "stair_obs_mu1_min": 0.03855983743080507,
+        "stair_obs_mu2_min": 0.87408489929755,
+        "stair_min_box_clearance_mm": 0.0
+      }
+    ],
+    "case3a_stair_sweep_minimize_size": [
+      {
+        "scale": 0.75,
+        "vertical_span_mm": 34.5,
+        "n_runs": 1,
+        "n_both_pass": 1,
+        "success_rate_pct": 100.0,
+        "best_a_mm": 60.02248630652765,
+        "best_b_mm": 165.0326075088376,
+        "best_L_mm": 450.1101876307305,
+        "best_mu1_min": 0.0500157129765638,
+        "best_mu2_min": 0.790126632294051,
+        "best_box_clearance_mm": 0.0,
+        "failure_reasons": [],
+        "runs": [
+          {
+            "run_id": "case3a_min_scale_0.75_s0",
+            "case_id": "case3a",
+            "label": "dual_scale_0.75_minimize_size",
+            "goal": "minimize_size",
+            "seed": 0,
+            "n_paths": 2,
+            "a_mm": 60.02248630652765,
+            "b_mm": 165.0326075088376,
+            "L_mm": 450.1101876307305,
+            "search_evals": 1290,
+            "final_coarse_evals": 1,
+            "final_dense_evals": 1,
+            "runtime_s": 0.7279037089901976,
+            "coarse_feasible": true,
+            "dense_feasible": true,
+            "both_pass": true,
+            "coarse_pass_dense_fail": false,
+            "solver_success_flag": true,
+            "anomaly_count": 0,
+            "coarse_objective": 450.1101876307305,
+            "dense_objective": 450.1101876307305,
+            "dense_obs_mu1_min": 0.0500157129765638,
+            "dense_obs_mu2_min": 0.790126632294051,
+            "dense_min_knee_clearance_mm": 93.24206522037007,
+            "dense_min_box_clearance_mm": 0.0,
+            "coarse_rejection_reasons": "none",
+            "dense_rejection_reasons": "none",
+            "max_interior_angle_step_deg": 4.612819201078809,
+            "last_to_first_angle_step_deg": 4.265522340050981
+          }
+        ]
+      },
+      {
+        "scale": 1.0,
+        "vertical_span_mm": 46.0,
+        "n_runs": 1,
+        "n_both_pass": 1,
+        "success_rate_pct": 100.0,
+        "best_a_mm": 60.000642802573054,
+        "best_b_mm": 165.0544134918803,
+        "best_L_mm": 450.1101125889067,
+        "best_mu1_min": 0.050004480581296945,
+        "best_mu2_min": 0.7900476831259053,
+        "best_box_clearance_mm": 0.0,
+        "failure_reasons": [],
+        "runs": [
+          {
+            "run_id": "case3a_min_scale_1.00_s0",
+            "case_id": "case3a",
+            "label": "dual_scale_1.00_minimize_size",
+            "goal": "minimize_size",
+            "seed": 0,
+            "n_paths": 2,
+            "a_mm": 60.000642802573054,
+            "b_mm": 165.0544134918803,
+            "L_mm": 450.1101125889067,
+            "search_evals": 1650,
+            "final_coarse_evals": 1,
+            "final_dense_evals": 1,
+            "runtime_s": 0.9250464579672553,
+            "coarse_feasible": true,
+            "dense_feasible": true,
+            "both_pass": true,
+            "coarse_pass_dense_fail": false,
+            "solver_success_flag": true,
+            "anomaly_count": 0,
+            "coarse_objective": 450.1101125889067,
+            "dense_objective": 450.1101125889067,
+            "dense_obs_mu1_min": 0.050004480581296945,
+            "dense_obs_mu2_min": 0.7900476831259053,
+            "dense_min_knee_clearance_mm": 85.26507243206177,
+            "dense_min_box_clearance_mm": 0.0,
+            "coarse_rejection_reasons": "none",
+            "dense_rejection_reasons": "none",
+            "max_interior_angle_step_deg": 4.614411577198951,
+            "last_to_first_angle_step_deg": 4.26707644064924
+          }
+        ]
+      },
+      {
+        "scale": 1.25,
+        "vertical_span_mm": 57.5,
+        "n_runs": 1,
+        "n_both_pass": 1,
+        "success_rate_pct": 100.0,
+        "best_a_mm": 60.00448057939268,
+        "best_b_mm": 165.05057006115027,
+        "best_L_mm": 450.1101012810859,
+        "best_mu1_min": 0.050000898002016674,
+        "best_mu2_min": 0.7900606427852711,
+        "best_box_clearance_mm": 0.0,
+        "failure_reasons": [],
+        "runs": [
+          {
+            "run_id": "case3a_min_scale_1.25_s0",
+            "case_id": "case3a",
+            "label": "dual_scale_1.25_minimize_size",
+            "goal": "minimize_size",
+            "seed": 0,
+            "n_paths": 2,
+            "a_mm": 60.00448057939268,
+            "b_mm": 165.05057006115027,
+            "L_mm": 450.1101012810859,
+            "search_evals": 1620,
+            "final_coarse_evals": 1,
+            "final_dense_evals": 1,
+            "runtime_s": 0.9040483750286512,
+            "coarse_feasible": true,
+            "dense_feasible": true,
+            "both_pass": true,
+            "coarse_pass_dense_fail": false,
+            "solver_success_flag": true,
+            "anomaly_count": 0,
+            "coarse_objective": 450.1101012810859,
+            "dense_objective": 450.1101012810859,
+            "dense_obs_mu1_min": 0.050000898002016674,
+            "dense_obs_mu2_min": 0.7900606427852711,
+            "dense_min_knee_clearance_mm": 77.43129006427748,
+            "dense_min_box_clearance_mm": 0.0,
+            "coarse_rejection_reasons": "none",
+            "dense_rejection_reasons": "none",
+            "max_interior_angle_step_deg": 4.614290258948737,
+            "last_to_first_angle_step_deg": 4.2669602861234655
+          }
+        ]
+      },
+      {
+        "scale": 1.5,
+        "vertical_span_mm": 69.0,
+        "n_runs": 1,
+        "n_both_pass": 1,
+        "success_rate_pct": 100.0,
+        "best_a_mm": 60.00910159918953,
+        "best_b_mm": 165.04595842704592,
+        "best_L_mm": 450.1101200524709,
+        "best_mu1_min": 0.05000393202720431,
+        "best_mu2_min": 0.790077453394865,
+        "best_box_clearance_mm": 0.0,
+        "failure_reasons": [],
+        "runs": [
+          {
+            "run_id": "case3a_min_scale_1.50_s0",
+            "case_id": "case3a",
+            "label": "dual_scale_1.50_minimize_size",
+            "goal": "minimize_size",
+            "seed": 0,
+            "n_paths": 2,
+            "a_mm": 60.00910159918953,
+            "b_mm": 165.04595842704592,
+            "L_mm": 450.1101200524709,
+            "search_evals": 1470,
+            "final_coarse_evals": 1,
+            "final_dense_evals": 1,
+            "runtime_s": 0.8259136250126176,
+            "coarse_feasible": true,
+            "dense_feasible": true,
+            "both_pass": true,
+            "coarse_pass_dense_fail": false,
+            "solver_success_flag": true,
+            "anomaly_count": 0,
+            "coarse_objective": 450.1101200524709,
+            "dense_objective": 450.1101200524709,
+            "dense_obs_mu1_min": 0.05000393202720431,
+            "dense_obs_mu2_min": 0.790077453394865,
+            "dense_min_knee_clearance_mm": 69.68921776508206,
+            "dense_min_box_clearance_mm": 0.0,
+            "coarse_rejection_reasons": "none",
+            "dense_rejection_reasons": "none",
+            "max_interior_angle_step_deg": 4.6139345745798765,
+            "last_to_first_angle_step_deg": 4.266612884731412
+          }
+        ]
+      },
+      {
+        "scale": 1.75,
+        "vertical_span_mm": 80.5,
+        "n_runs": 1,
+        "n_both_pass": 1,
+        "success_rate_pct": 100.0,
+        "best_a_mm": 61.00509486139685,
+        "best_b_mm": 164.05053722654236,
+        "best_L_mm": 450.11126417587843,
+        "best_mu1_min": 0.05000207679703985,
+        "best_mu2_min": 0.7935740415519787,
+        "best_box_clearance_mm": 0.0,
+        "failure_reasons": [],
+        "runs": [
+          {
+            "run_id": "case3a_min_scale_1.75_s0",
+            "case_id": "case3a",
+            "label": "dual_scale_1.75_minimize_size",
+            "goal": "minimize_size",
+            "seed": 0,
+            "n_paths": 2,
+            "a_mm": 61.00509486139685,
+            "b_mm": 164.05053722654236,
+            "L_mm": 450.11126417587843,
+            "search_evals": 1380,
+            "final_coarse_evals": 1,
+            "final_dense_evals": 1,
+            "runtime_s": 0.7570802500122227,
+            "coarse_feasible": true,
+            "dense_feasible": true,
+            "both_pass": true,
+            "coarse_pass_dense_fail": false,
+            "solver_success_flag": true,
+            "anomaly_count": 0,
+            "coarse_objective": 450.11126417587843,
+            "dense_objective": 450.11126417587843,
+            "dense_obs_mu1_min": 0.05000207679703985,
+            "dense_obs_mu2_min": 0.7935740415519787,
+            "dense_min_knee_clearance_mm": 60.33186457376439,
+            "dense_min_box_clearance_mm": 0.0,
+            "coarse_rejection_reasons": "none",
+            "dense_rejection_reasons": "none",
+            "max_interior_angle_step_deg": 4.5567129912246225,
+            "last_to_first_angle_step_deg": 4.210973957474103
+          }
+        ]
+      }
+    ],
+    "case3a_balanced_nominal": [
+      {
+        "run_id": "case3a_bal_scale_1.00_s0",
+        "case_id": "case3a",
+        "label": "dual_scale_1.00_balanced",
+        "goal": "balanced",
+        "seed": 0,
+        "n_paths": 2,
+        "a_mm": 69.99906324355908,
+        "b_mm": 161.38341838271668,
+        "L_mm": 462.7649632525515,
+        "search_evals": 960,
+        "final_coarse_evals": 1,
+        "final_dense_evals": 1,
+        "runtime_s": 0.5029311669641174,
+        "coarse_feasible": true,
+        "dense_feasible": true,
+        "both_pass": true,
+        "coarse_pass_dense_fail": false,
+        "solver_success_flag": true,
+        "anomaly_count": 0,
+        "coarse_objective": 388.4101051295655,
+        "dense_objective": 388.4101051295655,
+        "dense_obs_mu1_min": 0.49115016155756064,
+        "dense_obs_mu2_min": 0.8959470009021592,
+        "dense_min_knee_clearance_mm": 74.89908029989886,
+        "dense_min_box_clearance_mm": 0.0,
+        "coarse_rejection_reasons": "none",
+        "dense_rejection_reasons": "none",
+        "max_interior_angle_step_deg": 1.0645821795156445,
+        "last_to_first_angle_step_deg": 0.691490606132131
+      }
+    ],
+    "case3b_sensitivity": {
+      "design_source": "dual_scale_1.00_minimize_size",
+      "a_mm": 60.000642802573054,
+      "b_mm": 165.0544134918803,
+      "L_mm": 450.1101125889067,
+      "paths_evaluated": [
+        "Flat Walk",
+        "Stair Up 1.00x"
+      ],
+      "spacing_checks": [
+        {
+          "spacing_mm": 0.8,
+          "combined_feasible": true,
+          "paths": [
+            {
+              "path_name": "Flat Walk",
+              "n_samples": 268,
+              "n_valid": 268,
+              "feasible": true,
+              "obs_mu1_min": 0.050004480581296945,
+              "obs_mu2_min": 0.7900476831259053,
+              "min_box_clearance_mm": 0.0,
+              "min_knee_clearance_mm": 94.5214585703585,
+              "rejection_reasons": []
+            },
+            {
+              "path_name": "Stair Up 1.00x",
+              "n_samples": 254,
+              "n_valid": 254,
+              "feasible": true,
+              "obs_mu1_min": 0.45941116126997367,
+              "obs_mu2_min": 0.8655944426122658,
+              "min_box_clearance_mm": 0.0,
+              "min_knee_clearance_mm": 85.26507243206177,
+              "rejection_reasons": []
+            }
+          ]
+        },
+        {
+          "spacing_mm": 0.4,
+          "combined_feasible": true,
+          "paths": [
+            {
+              "path_name": "Flat Walk",
+              "n_samples": 536,
+              "n_valid": 536,
+              "feasible": true,
+              "obs_mu1_min": 0.050004480581296945,
+              "obs_mu2_min": 0.7900476831259053,
+              "min_box_clearance_mm": 0.0,
+              "min_knee_clearance_mm": 94.5214585703585,
+              "rejection_reasons": []
+            },
+            {
+              "path_name": "Stair Up 1.00x",
+              "n_samples": 508,
+              "n_valid": 508,
+              "feasible": true,
+              "obs_mu1_min": 0.45941116126997367,
+              "obs_mu2_min": 0.8655944426122658,
+              "min_box_clearance_mm": 0.0,
+              "min_knee_clearance_mm": 85.26507243206177,
+              "rejection_reasons": []
+            }
+          ]
+        }
+      ],
+      "fabrication_tolerance": [
+        {
+          "delta_mm": 0.5,
+          "verdict": "Partial",
+          "corners_passed": 1,
+          "pass_rate_pct": 25.0,
+          "worst_corner_margin": 0.0,
+          "corners": [
+            {
+              "a_mm": 60.500642802573054,
+              "b_mm": 165.5544134918803,
+              "L_mm": 452.1101125889067,
+              "feasible": true,
+              "worst_margin": 0.2166743467232105,
+              "rejection_reasons": [],
+              "failure_category": "none"
+            },
+            {
+              "a_mm": 60.500642802573054,
+              "b_mm": 164.5544134918803,
+              "L_mm": 450.1101125889067,
+              "feasible": false,
+              "worst_margin": 0.0,
+              "rejection_reasons": [
+                "margin"
+              ],
+              "failure_category": "kinematic_or_wall"
+            },
+            {
+              "a_mm": 59.500642802573054,
+              "b_mm": 165.5544134918803,
+              "L_mm": 450.1101125889067,
+              "feasible": false,
+              "worst_margin": 0.0,
+              "rejection_reasons": [
+                "bounds"
+              ],
+              "failure_category": "search_bound_only"
+            },
+            {
+              "a_mm": 59.500642802573054,
+              "b_mm": 164.5544134918803,
+              "L_mm": 448.1101125889067,
+              "feasible": false,
+              "worst_margin": 0.0,
+              "rejection_reasons": [
+                "bounds",
+                "margin",
+                "reach"
+              ],
+              "failure_category": "both_bound_and_kinematic_wall"
+            }
+          ]
+        },
+        {
+          "delta_mm": 1.0,
+          "verdict": "Partial",
+          "corners_passed": 1,
+          "pass_rate_pct": 25.0,
+          "worst_corner_margin": 0.0,
+          "corners": [
+            {
+              "a_mm": 61.000642802573054,
+              "b_mm": 166.0544134918803,
+              "L_mm": 454.1101125889067,
+              "feasible": true,
+              "worst_margin": 0.2993493684678152,
+              "rejection_reasons": [],
+              "failure_category": "none"
+            },
+            {
+              "a_mm": 61.000642802573054,
+              "b_mm": 164.0544134918803,
+              "L_mm": 450.1101125889067,
+              "feasible": false,
+              "worst_margin": 0.0,
+              "rejection_reasons": [
+                "margin"
+              ],
+              "failure_category": "kinematic_or_wall"
+            },
+            {
+              "a_mm": 59.000642802573054,
+              "b_mm": 166.0544134918803,
+              "L_mm": 450.1101125889067,
+              "feasible": false,
+              "worst_margin": 0.0,
+              "rejection_reasons": [
+                "bounds"
+              ],
+              "failure_category": "search_bound_only"
+            },
+            {
+              "a_mm": 59.000642802573054,
+              "b_mm": 164.0544134918803,
+              "L_mm": 446.1101125889067,
+              "feasible": false,
+              "worst_margin": 0.0,
+              "rejection_reasons": [
+                "bounds",
+                "reach"
+              ],
+              "failure_category": "both_bound_and_kinematic_wall"
+            }
+          ]
+        }
+      ]
+    },
+    "case3b_impossible_control": {
+      "max_bound_eval": {
+        "a_mm": 65.0,
+        "b_mm": 55.0,
+        "combined_dense_feasible": false,
+        "impossible_path_reasons": [
+          "reach"
+        ]
+      },
+      "a_mm": 64.99999475761643,
+      "b_mm": 54.999999081240645,
+      "L_mm": 239.99998767771416,
+      "combined_dense_feasible": false,
+      "combined_reasons": [
+        "reach"
+      ],
+      "impossible_path_reasons": [
+        "reach"
+      ],
+      "passed": true
+    }
+  },
+  "timings_s": {
+    "total_wall_s": 7.019560541957617,
+    "case1_s": 0.41281895799329504,
+    "case2": {
+      "grids_s": 0.22794545796932653,
+      "opt_total_s": 1.2988732510129921,
+      "case2c_s": 0.005423999973572791
+    },
+    "case3": {
+      "transfer_s": 0.004516041022725403,
+      "opt_total_s": 4.642923583975062,
+      "case3b_s": 0.4192121659871191
+    },
+    "estimated_formal_10seed_s": 60.48788497282658
+  },
+  "coarse_pass_dense_fail_summary": {
+    "total_count": 1,
+    "events": [
+      {
+        "source": "case2_maximize_robustness_s0",
+        "a_mm": 70.00191489777012,
+        "b_mm": 176.70529176756722,
+        "L_mm": 493.4144133306747,
+        "dense_rejection_reasons": "box_wall"
+      }
+    ]
+  },
+  "anomalies": {
+    "total_count": 0,
+    "events": []
+  }
+}

@@ -1,0 +1,195 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.6, pytest-9.0.3, pluggy-1.6.0 -- /opt/anaconda3/bin/python3
+cachedir: .pytest_cache
+rootdir: /Users/chm/Desktop/MECH project 2/five-bar-leg-optimizer
+plugins: anyio-4.12.1
+collecting ... collected 148 items / 1 skipped
+
+leg_studio_v2/tests/test_assembly_simulator.py::test_buckling_sf_has_no_float_noise_without_compression PASSED [  0%]
+leg_studio_v2/tests/test_assembly_simulator.py::test_assembly_geometry_has_real_parts_and_distinct_z_layers PASSED [  1%]
+leg_studio_v2/tests/test_assembly_simulator.py::test_distal_links_occupy_separate_layers_with_real_clearance PASSED [  2%]
+leg_studio_v2/tests/test_assembly_simulator.py::test_capsule_clearance_catches_noncrossing_solid_overlap PASSED [  2%]
+leg_studio_v2/tests/test_assembly_simulator.py::test_preset_animations_have_no_same_layer_xy_collisions PASSED [  3%]
+leg_studio_v2/tests/test_assembly_simulator.py::test_speed_profile_switch_updates_time_axis_peaks_and_telemetry PASSED [  4%]
+leg_studio_v2/tests/test_assembly_simulator.py::test_pose_slider_timer_geometry_telemetry_cursor_and_camera_stay_synced PASSED [  4%]
+leg_studio_v2/tests/test_assembly_simulator.py::test_stl_export_writes_flat_links_and_current_pose_with_latest_stack PASSED [  5%]
+leg_studio_v2/tests/test_assembly_simulator.py::test_project_export_keeps_schema_and_round_trip PASSED [  6%]
+leg_studio_v2/tests/test_canvas_followup.py::test_automatic_fit_has_five_percent_margin_and_equal_scale[size0] PASSED [  6%]
+leg_studio_v2/tests/test_canvas_followup.py::test_automatic_fit_has_five_percent_margin_and_equal_scale[size1] PASSED [  7%]
+leg_studio_v2/tests/test_canvas_followup.py::test_reset_view_restores_the_automatic_fit_after_manual_zoom PASSED [  8%]
+leg_studio_v2/tests/test_canvas_followup.py::test_existing_toolbar_home_action_returns_to_current_packaging_fit PASSED [  8%]
+leg_studio_v2/tests/test_canvas_followup.py::test_legend_toggle_is_inside_and_does_not_move_axes PASSED [  9%]
+leg_studio_v2/tests/test_canvas_followup.py::test_dense_legend_and_summary_cards_stay_inside_axes PASSED [ 10%]
+leg_studio_v2/tests/test_canvas_followup.py::test_long_overlay_cards_are_excluded_from_constrained_layout PASSED [ 10%]
+leg_studio_v2/tests/test_canvas_followup.py::test_resize_refits_only_automatic_view_and_refresh_preserves_manual_view PASSED [ 11%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_fusion_palette_font_and_all_semantic_text_colors[light] PASSED [ 12%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_fusion_palette_font_and_all_semantic_text_colors[dark] PASSED [ 12%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_theme_overrides_preexisting_light_or_dark_os_palettes PASSED [ 13%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_file_dialogs_opt_out_of_os_controlled_appearance PASSED [ 14%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_no_local_stylesheets_or_pixel_font_rules_remain PASSED [ 14%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_tabs_have_separate_padded_titles_scroll_fallback_and_tooltips PASSED [ 15%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_sidebar_is_font_metric_sized_without_horizontal_scrolling PASSED [ 16%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_small_and_large_windows_do_not_force_horizontal_overflow PASSED [ 16%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_group_box_titles_stay_above_their_contents PASSED [ 17%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_disabled_controls_and_status_properties_use_the_shared_theme PASSED [ 18%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_every_matplotlib_figure_uses_the_current_theme PASSED [ 18%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_theme_menu_defaults_to_light_switches_live_and_persists PASSED [ 19%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_measurement_tables_stretch_and_combo_values_have_full_tooltips PASSED [ 20%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_compact_legend_stays_inside_axes_and_toggles_without_moving_them PASSED [ 20%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_direct_window_construction_installs_fusion_before_qmainwindow PASSED [ 21%]
+leg_studio_v2/tests/test_cross_platform_theme.py::test_invalid_saved_theme_falls_back_to_light PASSED [ 22%]
+leg_studio_v2/tests/test_e2e_v2.py::test_two_path_end_to_end_unlocked_and_lock_a PASSED [ 22%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_mesh_and_item_identity_survive_vertex_only_updates PASSED [ 23%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_display_cylinders_have_closed_outward_high_segment_caps PASSED [ 24%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_coincident_knees_deduplicate_display_hardware_only PASSED [ 25%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_coplanar_display_ties_use_offsets_without_moving_geometry PASSED [ 25%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_missing_joint_item_is_rebuilt_from_raw_not_refined_triangles PASSED [ 26%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_only_changed_topology_is_rebuilt PASSED [ 27%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_depth_write_configuration_and_opaque_first_draw_order PASSED [ 27%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_paint_exception_restores_depth_and_stops_without_crossing_qt PASSED [ 28%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_path_grid_triad_and_marker_are_persistent_features PASSED [ 29%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_presets_fit_and_resize_do_not_reset_user_camera PASSED [ 29%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_camera_survives_many_advance_frame_calls_and_playback PASSED [ 30%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_update_pose_matches_engineering_builder_for_every_component PASSED [ 31%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_ordinary_simulator_frames_bypass_engineering_builder PASSED [ 31%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_fallback_presets_geometry_and_retry_never_need_a_context PASSED [ 32%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_close_suspends_native_updates_and_watchdog PASSED [ 33%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_new_path_while_hidden_is_rebuilt_on_resume PASSED [ 33%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_visible_context_watchdog_handles_initialize_gl_never_running PASSED [ 34%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_live_retheme_recolors_without_rebuild_or_camera_reset PASSED [ 35%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_telemetry_cursor_and_labels_update_without_waveform_repaint PASSED [ 35%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_simulator_throttles_waveform_repaints_but_not_slider_updates PASSED [ 36%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_native_depth_buffer_and_camera_smoke SKIPPED [ 37%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_native_sequential_light_dark_views_close_cleanly SKIPPED [ 37%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_native_depth_format_and_opaque_mesh_options SKIPPED [ 38%]
+leg_studio_v2/tests/test_opengl_assembly.py::test_native_overlap_pixels_reverse_from_top_and_bottom SKIPPED [ 39%]
+leg_studio_v2/tests/test_optimization_control.py::test_three_goal_optimization_honors_cancellation_during_evaluation PASSED [ 39%]
+leg_studio_v2/tests/test_optimization_control.py::test_three_goal_optimization_enforces_overall_time_limit PASSED [ 40%]
+leg_studio_v2/tests/test_optimization_control.py::test_preset_three_goal_optimization_completes_within_time_budget[flat] PASSED [ 41%]
+leg_studio_v2/tests/test_optimization_control.py::test_preset_three_goal_optimization_completes_within_time_budget[stair] PASSED [ 41%]
+leg_studio_v2/tests/test_optimization_control.py::test_preset_three_goal_optimization_completes_within_time_budget[both] PASSED [ 42%]
+leg_studio_v2/tests/test_optimization_control.py::test_stair_up_default_settings_return_infeasible_with_reasons PASSED [ 43%]
+leg_studio_v2/tests/test_phase1_core.py::test_paths_are_strictly_closed_and_smoothable PASSED [ 43%]
+leg_studio_v2/tests/test_phase1_core.py::test_path_csv_round_trip PASSED [ 44%]
+leg_studio_v2/tests/test_phase1_core.py::test_multi_path_engine_uses_one_symmetrical_linkage[1] PASSED [ 45%]
+leg_studio_v2/tests/test_phase1_core.py::test_multi_path_engine_uses_one_symmetrical_linkage[2] PASSED [ 45%]
+leg_studio_v2/tests/test_phase1_core.py::test_multi_path_engine_uses_one_symmetrical_linkage[3] PASSED [ 46%]
+leg_studio_v2/tests/test_phase1_core.py::test_knee_above_foot_is_a_hard_violation PASSED [ 47%]
+leg_studio_v2/tests/test_phase1_core.py::test_singularity_thresholds_are_enforced PASSED [ 47%]
+leg_studio_v2/tests/test_phase1_core.py::test_ground_snap_keeps_box_at_zero_without_moving_motors PASSED [ 48%]
+leg_studio_v2/tests/test_phase1_core.py::test_top_wall_and_horizontal_guards_are_structured_and_nonblocking PASSED [ 49%]
+leg_studio_v2/tests/test_phase1_core.py::test_both_locked_skips_search_and_runs_dense_verification PASSED [ 50%]
+leg_studio_v2/tests/test_phase1_core.py::test_independent_link_locks[False-False] PASSED [ 50%]
+leg_studio_v2/tests/test_phase1_core.py::test_independent_link_locks[True-False] PASSED [ 51%]
+leg_studio_v2/tests/test_phase1_core.py::test_independent_link_locks[False-True] PASSED [ 52%]
+leg_studio_v2/tests/test_phase1_core.py::test_three_goals_keep_dual_verdict_contract PASSED [ 52%]
+leg_studio_v2/tests/test_phase1_core.py::test_full_project_json_round_trip PASSED [ 53%]
+leg_studio_v2/tests/test_phase1_core.py::test_project_rejects_nonfinite_values PASSED [ 54%]
+leg_studio_v2/tests/test_phase1_core.py::test_core_is_qt_free PASSED     [ 54%]
+leg_studio_v2/tests/test_phase2_engineering.py::test_editable_libraries_and_all_66_motors PASSED [ 55%]
+leg_studio_v2/tests/test_phase2_engineering.py::test_quasi_static_jacobian_forces_and_pla_auto_thickness PASSED [ 56%]
+leg_studio_v2/tests/test_phase2_engineering.py::test_manual_thickness_and_impossible_pin_load_are_explicit PASSED [ 56%]
+leg_studio_v2/tests/test_phase2_engineering.py::test_structured_bom_selection_and_z_stack PASSED [ 57%]
+leg_studio_v2/tests/test_phase2_engineering.py::test_multi_speed_profile_has_time_speed_direction_and_required_torque PASSED [ 58%]
+leg_studio_v2/tests/test_phase2_engineering.py::test_custom_cycle_periods PASSED [ 58%]
+leg_studio_v2/tests/test_phase2_engineering.py::test_motor_control_csv_json_export PASSED [ 59%]
+leg_studio_v2/tests/test_phase2_engineering.py::test_dogbone_mesh_is_watertight_outward_and_exactly_dimensioned PASSED [ 60%]
+leg_studio_v2/tests/test_phase2_engineering.py::test_binary_and_ascii_stl_exports PASSED [ 60%]
+leg_studio_v2/tests/test_phase3_ui.py::test_offscreen_launch_has_three_levels_and_five_workspace_tabs PASSED [ 61%]
+leg_studio_v2/tests/test_phase3_ui.py::test_progressive_inputs_propagate_to_project PASSED [ 62%]
+leg_studio_v2/tests/test_phase3_ui.py::test_static_dimensions_and_clean_animation_mode PASSED [ 62%]
+leg_studio_v2/tests/test_phase3_ui.py::test_ground_snap_in_ui_keeps_motors_fixed PASSED [ 63%]
+leg_studio_v2/tests/test_phase3_ui.py::test_canvas_drawing_creates_another_closed_path PASSED [ 64%]
+leg_studio_v2/tests/test_phase3_ui.py::test_export_triggers_write_real_files_and_project_reloads PASSED [ 64%]
+leg_studio_v2/tests/test_prompt5.py::test_packaging_wall_violations_reject_coarse_dense_and_optimizer[left-knee] PASSED [ 65%]
+leg_studio_v2/tests/test_prompt5.py::test_packaging_wall_violations_reject_coarse_dense_and_optimizer[right-knee] PASSED [ 66%]
+leg_studio_v2/tests/test_prompt5.py::test_packaging_wall_violations_reject_coarse_dense_and_optimizer[top-wall] PASSED [ 66%]
+leg_studio_v2/tests/test_prompt5.py::test_tolerance_corner_order_count_verdict_and_v1_worst_margin PASSED [ 67%]
+leg_studio_v2/tests/test_prompt5.py::test_actual_tolerance_robust_and_infeasible_verdicts PASSED [ 68%]
+leg_studio_v2/tests/test_prompt5.py::test_empty_startup_path_only_and_failed_default_still_renders_linkage PASSED [ 68%]
+leg_studio_v2/tests/test_prompt5.py::test_v1_styles_badge_overlays_and_optimization_hides_default PASSED [ 69%]
+leg_studio_v2/tests/test_prompt6_ui.py::test_canvas_editor_modes_and_live_freehand_preview PASSED [ 70%]
+leg_studio_v2/tests/test_prompt6_ui.py::test_click_waypoints_has_immediate_closed_preview_and_undo PASSED [ 70%]
+leg_studio_v2/tests/test_prompt6_ui.py::test_move_path_live_preview_and_ground_snap_preserve_motors PASSED [ 71%]
+leg_studio_v2/tests/test_prompt6_ui.py::test_add_and_switch_paths_never_modify_motors PASSED [ 72%]
+leg_studio_v2/tests/test_prompt6_ui.py::test_two_click_motor_preview_and_live_drag_sync_spinboxes PASSED [ 72%]
+leg_studio_v2/tests/test_prompt6_ui.py::test_separate_full_height_diagnostic_tabs_and_goal_summary PASSED [ 73%]
+leg_studio_v2/tests/test_prompt6_ui.py::test_invalid_design_renders_red_crosses_without_modal PASSED [ 74%]
+leg_studio_v2/tests/test_prompt6_ui.py::test_view_pan_uses_stable_pixel_delta_and_survives_refresh PASSED [ 75%]
+leg_studio_v2/tests/test_prompt6_ui.py::test_input_edit_invalidates_stale_optimized_results PASSED [ 75%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_background_progress_sequence_and_completion_state PASSED [ 76%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_optimization_results_are_presented_on_the_gui_thread PASSED [ 77%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_canvas_redraw_does_not_toggle_native_wait_cursor PASSED [ 77%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_numerical_postprocessing_runs_off_the_gui_thread PASSED [ 78%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_readding_preset_clears_cached_state_and_activates_the_new_path PASSED [ 79%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_loading_project_resets_cached_state_and_preview_selection PASSED [ 79%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_qt_event_loop_processes_events_while_optimization_is_blocked PASSED [ 80%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_adding_a_preset_during_a_run_cancels_the_old_path_search PASSED [ 81%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_cancel_mid_run_returns_control_and_allows_a_successful_rerun PASSED [ 81%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_optimization_time_limit_has_a_clear_completion_state PASSED [ 82%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_hard_box_wall_has_zero_summary_contradiction_and_exact_params PASSED [ 83%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_dense_only_wall_violation_overrides_coarse_feasible PASSED [ 83%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_only_checked_paths_are_optimized_and_preview_auto_switches PASSED [ 84%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_infeasible_single_and_multi_goal_rendering_parity PASSED [ 85%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_all_three_goal_overlays_advance_on_play_and_pose_slider PASSED [ 85%]
+leg_studio_v2/tests/test_reported_bug_regressions.py::test_canvas_zoom_is_clamped_in_both_directions PASSED [ 86%]
+leg_studio_v2/tests/test_telemetry_playback.py::test_stair_up_playback_is_cursor_only_blit_with_stable_figure PASSED [ 87%]
+leg_studio_v2/tests/test_telemetry_playback.py::test_telemetry_text_and_badges_have_stable_geometry PASSED [ 87%]
+leg_studio_v2/tests/test_telemetry_playback.py::test_play_pause_button_does_not_resize_telemetry PASSED [ 88%]
+leg_studio_v2/tests/test_telemetry_playback.py::test_narrow_labels_keep_live_values_visible PASSED [ 89%]
+leg_studio_v2/tests/test_telemetry_playback.py::test_resize_relayouts_once_and_keeps_axis_labels_visible PASSED [ 89%]
+leg_studio_v2/tests/test_telemetry_playback.py::test_blit_preserves_cursor_below_legend_stacking PASSED [ 90%]
+leg_studio_v2/tests/test_telemetry_playback.py::test_short_profile_tick_labels_remain_unique PASSED [ 91%]
+leg_studio_v2/tests/test_telemetry_playback.py::test_resize_invalidates_and_recaptures_background PASSED [ 91%]
+leg_studio_v2/tests/test_telemetry_playback.py::test_theme_switch_recolors_and_recaptures_background PASSED [ 92%]
+leg_studio_v2/tests/test_ui_followup.py::test_workspace_tabs_render_literal_ampersands_not_mnemonic_underscores PASSED [ 93%]
+leg_studio_v2/tests/test_ui_followup.py::test_all_other_button_tab_and_group_labels_escape_literal_ampersands PASSED [ 93%]
+leg_studio_v2/tests/test_ui_followup.py::test_toolbox_headers_include_macos_font_padding_and_full_tooltips PASSED [ 94%]
+leg_studio_v2/tests/test_ui_followup.py::test_narrow_toolbox_headers_elide_with_lossless_tooltips PASSED [ 95%]
+leg_studio_v2/tests/test_ui_followup.py::test_design_axes_use_at_least_three_quarters_of_canvas PASSED [ 95%]
+leg_studio_v2/tests/test_ui_followup.py::test_assembly_view_uses_depth_buffer_natively_and_falls_back_offscreen PASSED [ 96%]
+leg_studio_v2/tests/test_ux_refinements.py::test_box_is_origin_locked_and_motor_wall_violations_are_visible PASSED [ 97%]
+leg_studio_v2/tests/test_ux_refinements.py::test_goal_checkboxes_are_the_single_source_of_canvas_truth PASSED [ 97%]
+leg_studio_v2/tests/test_ux_refinements.py::test_three_path_cap_checked_optimization_and_unchecked_walk_preview PASSED [ 98%]
+leg_studio_v2/tests/test_ux_refinements.py::test_animation_play_pause_and_fractional_speed_steps PASSED [ 99%]
+leg_studio_v2/tests/test_ux_refinements.py::test_inside_legend_and_summary_use_otherwise_dead_canvas_space PASSED [100%]
+
+=============================== warnings summary ===============================
+leg_studio_v2/tests/test_opengl_assembly.py: 16 warnings
+  /Users/chm/Desktop/MECH project 2/five-bar-leg-optimizer/leg_studio_v2/ui/opengl_assembly.py:247: RuntimeWarning: divide by zero encountered in matmul
+    toward_camera = relative @ radial
+
+leg_studio_v2/tests/test_opengl_assembly.py: 16 warnings
+  /Users/chm/Desktop/MECH project 2/five-bar-leg-optimizer/leg_studio_v2/ui/opengl_assembly.py:247: RuntimeWarning: overflow encountered in matmul
+    toward_camera = relative @ radial
+
+leg_studio_v2/tests/test_opengl_assembly.py: 16 warnings
+  /Users/chm/Desktop/MECH project 2/five-bar-leg-optimizer/leg_studio_v2/ui/opengl_assembly.py:247: RuntimeWarning: invalid value encountered in matmul
+    toward_camera = relative @ radial
+
+leg_studio_v2/tests/test_opengl_assembly.py: 16 warnings
+  /Users/chm/Desktop/MECH project 2/five-bar-leg-optimizer/leg_studio_v2/ui/opengl_assembly.py:248: RuntimeWarning: divide by zero encountered in matmul
+    horizontal = np.abs(relative @ right)
+
+leg_studio_v2/tests/test_opengl_assembly.py: 16 warnings
+  /Users/chm/Desktop/MECH project 2/five-bar-leg-optimizer/leg_studio_v2/ui/opengl_assembly.py:248: RuntimeWarning: overflow encountered in matmul
+    horizontal = np.abs(relative @ right)
+
+leg_studio_v2/tests/test_opengl_assembly.py: 16 warnings
+  /Users/chm/Desktop/MECH project 2/five-bar-leg-optimizer/leg_studio_v2/ui/opengl_assembly.py:248: RuntimeWarning: invalid value encountered in matmul
+    horizontal = np.abs(relative @ right)
+
+leg_studio_v2/tests/test_opengl_assembly.py: 16 warnings
+  /Users/chm/Desktop/MECH project 2/five-bar-leg-optimizer/leg_studio_v2/ui/opengl_assembly.py:249: RuntimeWarning: divide by zero encountered in matmul
+    vertical = np.abs(relative @ up)
+
+leg_studio_v2/tests/test_opengl_assembly.py: 16 warnings
+  /Users/chm/Desktop/MECH project 2/five-bar-leg-optimizer/leg_studio_v2/ui/opengl_assembly.py:249: RuntimeWarning: overflow encountered in matmul
+    vertical = np.abs(relative @ up)
+
+leg_studio_v2/tests/test_opengl_assembly.py: 16 warnings
+  /Users/chm/Desktop/MECH project 2/five-bar-leg-optimizer/leg_studio_v2/ui/opengl_assembly.py:249: RuntimeWarning: invalid value encountered in matmul
+    vertical = np.abs(relative @ up)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========== 144 passed, 5 skipped, 144 warnings in 65.41s (0:01:05) ============

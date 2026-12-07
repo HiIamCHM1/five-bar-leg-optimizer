@@ -1,0 +1,73 @@
+{
+  "timestamp_utc": "2026-12-07T09:49:23.040435+00:00",
+  "cli_command": "/opt/anaconda3/bin/python3 /Users/chm/Desktop/MECH project 2/five-bar-leg-optimizer/leg_studio_v2/benchmarks/run_benchmarks.py --mode formal --box-width 300.0 --box-height 300.0 --stair-scales 0.75 1.00 1.25 1.50 1.75 2.00 2.25 2.50 --out-dir leg_studio_v2/benchmark_results/formal",
+  "argv": [
+    "/Users/chm/Desktop/MECH project 2/five-bar-leg-optimizer/leg_studio_v2/benchmarks/run_benchmarks.py",
+    "--mode",
+    "formal",
+    "--box-width",
+    "300.0",
+    "--box-height",
+    "300.0",
+    "--stair-scales",
+    "0.75",
+    "1.00",
+    "1.25",
+    "1.50",
+    "1.75",
+    "2.00",
+    "2.25",
+    "2.50",
+    "--out-dir",
+    "leg_studio_v2/benchmark_results/formal"
+  ],
+  "git_commit": "6449d012ab5f148a457c9c9c0935d73f0d5b4b21",
+  "git_dirty": true,
+  "python_version": "3.14.6 | packaged by Anaconda, Inc. | (main, Jul  9 2026, 14:30:20) [Clang 20.1.8 ]",
+  "numpy_version": "1.26.4",
+  "scipy_version": "1.17.1",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "system": "Darwin",
+  "release": "27.2.0",
+  "machine": "arm64",
+  "processor": "arm",
+  "cpu_count": 18,
+  "mode": "formal",
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "cases": [
+    1,
+    2,
+    3
+  ],
+  "stair_scales": [
+    0.75,
+    1.0,
+    1.25,
+    1.5,
+    1.75,
+    2.0,
+    2.25,
+    2.5
+  ],
+  "box_width_mm": 300.0,
+  "box_height_mm": 300.0,
+  "follow_up_transfer_scales": [
+    1.625
+  ],
+  "follow_up_opt_scales": [
+    2.125
+  ],
+  "grid_check_scale": 2.25,
+  "out_dir": "leg_studio_v2/benchmark_results/formal"
+}
