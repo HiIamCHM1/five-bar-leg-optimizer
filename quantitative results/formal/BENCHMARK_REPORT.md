@@ -13,7 +13,7 @@
 
 ### Pilot-to-Formal Configuration Note
 
-The initial seed-0 pilot (`leg_studio_v2/benchmark_results/pilot/`) used a `240.0 x 240.0 mm` packaging box with motors at `A=(80, 180) mm`, `B=(200, 180) mm` (`10 mm` side/top wall margin, yielding `x in [10, 230] mm`). Because `flat_walk()` reaches `(65, 0) mm`, reaching that point from `B=(200, 180) mm` requires `a + b >= hypot(135, 180) = 225.0 mm`, which forces the outward left knee past `x = 10 mm` (`box_wall`) across the entire `675`-point broad grid (`0/675` feasible). Following the `300.0 x 300.0 mm` re-pilot (`pilot_300mm/`), formal Cases 2 & 3 were frozen at `300.0 x 300.0 mm` (`x in [10, 290] mm`) with stair scales `0.75..2.50` plus follow-up refinement scales `1.625` (transfer) and `2.125` (dual-path optimization) and a `675`-point grid check at `2.25x`. Case 1A remains strictly `240.0 x 240.0 mm`, and Case 3B impossible control remains unchanged.
+The initial seed-0 pilot (`leg_studio_v2/benchmark_results/pilot/`) used a `240.0 x 240.0 mm` packaging box with motors at `A=(80, 180) mm`, `B=(200, 180) mm` (`10 mm` side/top wall margin, yielding `x in [10, 230] mm`). Under that configuration, 0 of 675 tested 5 mm grid points passed (and 0 of 3 seed-0 DE runs passed), as reaching `(65, 0) mm` on `flat_walk()` from `B=(200, 180) mm` (`a + b >= hypot(135, 180) = 225.0 mm`) pushed the outward left knee past `x = 10 mm` (`box_wall`) or collided with `reach`/`knee_above_foot` on the tested grid. Following the `300.0 x 300.0 mm` re-pilot (`pilot_300mm/`), formal Cases 2 & 3 were frozen at `300.0 x 300.0 mm` (`x in [10, 290] mm`) with stair scales `0.75..2.50` plus follow-up refinement scales `1.625` (transfer) and `2.125` (dual-path optimization) and a `675`-point grid check at `2.25x`. Case 1A remains strictly `240.0 x 240.0 mm`, and Case 3B impossible control remains unchanged.
 
 ## 2. Deliverable Tables
 
@@ -69,13 +69,15 @@ The initial seed-0 pilot (`leg_studio_v2/benchmark_results/pilot/`) used a `240.
 
 ### Table 3 — Flat-Walk Design Comparison (Case 2A / 2B, `300 x 300 mm` Box)
 
-| Design | d (mm) | a (mm) | b (mm) | L (mm) | Coarse | Dense | Min `mu1` | Min `mu2` | Min Wall Clr (mm) | Max Interior Step (deg) | Last-to-First Step (deg) | ΔL vs Baseline (mm) | ΔL vs Baseline (%) | ΔL vs Best Grid (mm) |
+| Design | d (mm) | a (mm) | b (mm) | L (mm) | Coarse | Dense | Min `mu1` | Min `mu2` | Min Side/Top Wall Clr (mm)* | Max Interior Step (deg) | Last-to-First Step (deg) | ΔL vs Baseline (mm) | ΔL vs Baseline (%) | ΔL vs Best Grid (mm) |
 | --- | ---: | ---: | ---: | ---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Initial Baseline | 120.0 | 70.000 | 160.000 | 460.000 | True | True | 0.4391 | 0.8882 | 0.0000 | 1.184 | 0.777 | 0.000 | 0.00% | 8.000 |
-| Best Verified Grid (1 mm) | 120.0 | 60.000 | 166.000 | 452.000 | True | True | 0.2116 | 0.8160 | 0.0000 | 2.397 | 1.820 | -8.000 | -1.74% | 0.000 |
-| Optimizer: `minimize_size` (seed 4) | 120.0 | 60.007 | 165.048 | 450.110 | True | True | 0.0500 | 0.7901 | 0.0000 | 4.614 | 4.267 | -9.890 | -2.15% | -1.890 |
-| Optimizer: `balanced` (seed 9) | 120.0 | 70.622 | 160.679 | 462.602 | True | True | 0.4872 | 0.8976 | 0.0000 | 1.063 | 0.691 | +2.602 | +0.57% | +10.602 |
+| Initial Baseline | 120.0 | 70.000 | 160.000 | 460.000 | True | True | 0.4391 | 0.8882 | 0.6838 (left) | 1.184 | 0.777 | 0.000 | 0.00% | 8.000 |
+| Best Verified Grid (1 mm) | 120.0 | 60.000 | 166.000 | 452.000 | True | True | 0.2116 | 0.8160 | 10.0000 (left) | 2.397 | 1.820 | -8.000 | -1.74% | 0.000 |
+| Optimizer: `minimize_size` (seed 4) | 120.0 | 60.007 | 165.048 | 450.110 | True | True | 0.0500 | 0.7901 | 9.9934 (left) | 4.614 | 4.267 | -9.890 | -2.15% | -1.890 |
+| Optimizer: `balanced` (seed 9) | 120.0 | 70.622 | 160.679 | 462.602 | True | True | 0.4872 | 0.8976 | 0.0003 (left) | 1.063 | 0.691 | +2.602 | +0.57% | +10.602 |
 | Optimizer: `maximize_robustness` (0/10 verified) | 120.0 | N/A | N/A | N/A | N/A | False | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+
+> *\*Wall-clearance note*: `measure_packaging().min_clearance_mm` includes the bottom ground datum (`y_min = 0.0 mm`, bottom margin `0.0 mm`). Because `flat_walk()` is ground-aligned (`min y = 0.0000 mm`), the raw all-sides minimum is `0.0000 mm` for every feasible design. Table 3 therefore reports the unrounded minimum clearance to the **side and top** walls (`left`, `right`, `top`); `balanced (seed 9)` sits `0.00027 mm` inside the left wall (`x = 10 mm`), whereas `minimize_size (seed 4)` has `+9.9934 mm` left-wall clearance.
 
 ### Table 4 — Search Repeatability & Computational Cost (Seeds 0–9)
 
@@ -118,7 +120,7 @@ The initial seed-0 pilot (`leg_studio_v2/benchmark_results/pilot/`) used a `240.
 | 2.25x | 103.50 | False | PASS / FAIL / **FAIL** (`reach`) | 0/10 | no verified design found under the tested search (`box_wall;reach`) |
 | 2.5x | 115.00 | False | PASS / FAIL / **FAIL** (`margin;reach`) | 0/10 | no verified design found under the tested search (`box_wall;margin;reach`) |
 | 1x (`balanced`) | 46.00 | False | N/A | 9/10 | `(69.999, 161.386, L=462.770)` |
-| 2.25x (5 mm Grid Check) | 103.50 | False | N/A | 0/675 | no verified design found on 675-pt 5 mm grid (coarse pass=0; top fails: `box_wall;knee_above_foot;margin:251, box_wall;knee_above_foot;margin;reach:127, reach:85`) |
+| 2.25x (5 mm Grid Check) | 103.50 | False | N/A | 0/675 coarse (0 dense) | none of the 675 grid points passed the coarse screen (0 dense evaluations triggered; top coarse fails: `box_wall;knee_above_foot;margin:251, box_wall;knee_above_foot;margin;reach:127, reach:85`) |
 | Case 3B Impossible Control | 4.00 | False | N/A | 0/1 (seed 0) | **PASS** — max-bound `(65, 55)` & seed-0 failed with `reach` |
 
 ### Table 6 — Spacing & Fabrication Tolerance Sensitivity (Case 3B)
@@ -127,16 +129,16 @@ The initial seed-0 pilot (`leg_studio_v2/benchmark_results/pilot/`) used a `240.
 
 #### 6A. Sampling Spacing Sensitivity (`0.8 mm` vs. `0.4 mm`)
 
-| Design | Path | Spacing (mm) | Actual Samples | Valid Samples | Verdict | Min `mu1` | Min `mu2` | Min Box Clr (mm) | Min Knee Clr (mm) |
-| --- | --- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: |
-| `dual_scale_1_minimize_size` | Flat Walk | 0.8 | 268 | 268 | PASS | 0.05000 | 0.79006 | 0.0000 | 94.517 |
-| `dual_scale_1_minimize_size` | Stair Up 1x | 0.8 | 254 | 254 | PASS | 0.45940 | 0.86561 | 0.0000 | 85.261 |
-| `dual_scale_1_minimize_size` | Flat Walk | 0.4 | 536 | 536 | PASS | 0.05000 | 0.79006 | 0.0000 | 94.517 |
-| `dual_scale_1_minimize_size` | Stair Up 1x | 0.4 | 508 | 508 | PASS | 0.45940 | 0.86561 | 0.0000 | 85.261 |
-| `dual_scale_1.00_balanced_s8` | Flat Walk | 0.8 | 268 | 268 | PASS | 0.49123 | 0.89596 | 0.0000 | 84.527 |
-| `dual_scale_1.00_balanced_s8` | Stair Up 1x | 0.8 | 254 | 254 | PASS | 0.63302 | 0.92580 | 0.0000 | 74.900 |
-| `dual_scale_1.00_balanced_s8` | Flat Walk | 0.4 | 536 | 536 | PASS | 0.49123 | 0.89596 | 0.0000 | 84.527 |
-| `dual_scale_1.00_balanced_s8` | Stair Up 1x | 0.4 | 508 | 508 | PASS | 0.63302 | 0.92578 | 0.0000 | 74.900 |
+| Design | Path | Spacing (mm) | Actual Samples | Valid Samples | Verdict | Min `mu1` | Min `mu2` | Min Box Clr (all, mm) | Min Side/Top Clr (mm) | Min Knee Clr (mm) |
+| --- | --- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: |
+| `dual_scale_1_minimize_size` | Flat Walk | 0.8 | 268 | 268 | PASS | 0.05000 | 0.79006 | 0.0000 | 9.9962 (left) | 94.517 |
+| `dual_scale_1_minimize_size` | Stair Up 1x | 0.8 | 254 | 254 | PASS | 0.45940 | 0.86561 | 0.0000 | 9.9964 (left) | 85.261 |
+| `dual_scale_1_minimize_size` | Flat Walk | 0.4 | 536 | 536 | PASS | 0.05000 | 0.79006 | 0.0000 | 9.9962 (left) | 94.517 |
+| `dual_scale_1_minimize_size` | Stair Up 1x | 0.4 | 508 | 508 | PASS | 0.45940 | 0.86561 | 0.0000 | 9.9962 (left) | 85.261 |
+| `dual_scale_1.00_balanced_s8` | Flat Walk | 0.8 | 268 | 268 | PASS | 0.49123 | 0.89596 | 0.0000 | 0.4936 (left) | 84.527 |
+| `dual_scale_1.00_balanced_s8` | Stair Up 1x | 0.8 | 254 | 254 | PASS | 0.63302 | 0.92580 | 0.0000 | 0.0008 (left) | 74.900 |
+| `dual_scale_1.00_balanced_s8` | Flat Walk | 0.4 | 536 | 536 | PASS | 0.49123 | 0.89596 | 0.0000 | 0.4935 (left) | 84.527 |
+| `dual_scale_1.00_balanced_s8` | Stair Up 1x | 0.4 | 508 | 508 | PASS | 0.63302 | 0.92578 | 0.0000 | 0.0008 (left) | 74.900 |
 
 #### 6B. Fabrication Tolerance (`delta = 0.5 mm` and `1.0 mm`, Dense 4-Corner Check)
 
@@ -174,7 +176,7 @@ The initial seed-0 pilot (`leg_studio_v2/benchmark_results/pilot/`) used a `240.
 
 ## 4. Key Engineering Conclusions
 
-1. **Actuator Speed vs. Link-Length Trade-off (`minimize_size` vs. `balanced`)**: On `flat_walk()`, `minimize_size` achieves `L = 450.11 mm` (`2.15%` shorter than baseline `460.00 mm`) by riding the singularity floor (`mu1_min = 0.0500`), which drives Motor B to `129.42 RPM`. Trading `+12.49 mm` of link length (`balanced`: `L = 462.60 mm`) lifts `mu1_min` nearly 10x (`0.487`) and cuts Motor B peak speed by **`65.5%`** to `44.59 RPM`, at the cost of a modest `+19–24%` increase in peak quasi-static torque (`4.92 -> 5.82 N·m` Motor A, `4.10 -> 5.08 N·m` Motor B) and essentially identical PLA link mass (`~18.8–19.3 g` at `1.5 mm` thickness, hole-bearing governed).
-2. **`maximize_robustness` Coarse-vs-Dense Boundary Behavior**: Across seeds `0–9`, `maximize_robustness` had `0/10` verified passes and **`10/10` coarse-pass / dense-fail** outcomes (plus `0` coarse fails). Because maximizing `mu1 + mu2 + knee_clearance` pushes `a` and `b` toward the upper box wall, `WALL_SAFETY_EPSILON_MM = 1e-3 mm` at `4.0 mm` coarse sampling was insufficient to prevent `0.8 mm` dense samples from overshooting the exact `box_wall` boundary by `~0.001–0.003 mm`.
-3. **Flat-to-Stair Transfer Ceiling vs. Dual-Path Re-Optimization**: The Case 2 flat-walk `minimize_size` leg transfers unchanged up to `1.625x` (`74.75 mm` span) and fails at `1.75x` (`80.50 mm`, `margin; reach`). Dual-path re-optimization extends verified feasibility through `2.00x` (`92.00 mm`, `10/10` seeds) and `2.125x` (`97.75 mm`, `8/10` seeds), while `2.25x` (`103.50 mm`) and `2.50x` (`115.00 mm`) find no verified design under the tested search (`0/10` seeds and `0/675` points on the 5 mm `2.25x` grid check).
+1. **Actuator Speed vs. Link-Length Trade-off (`minimize_size` vs. `balanced`)**: On `flat_walk()`, `minimize_size` achieves `L = 450.11 mm` (`2.15%` shorter than baseline `460.00 mm`) by riding the singularity floor (`mu1_min = 0.0500`), which drives Motor B to `129.42 RPM` (verified at `t = 0.99 s`, `idx = 99/99`, `foot = (65.51, 2.08) mm` right before ground touch; a wrap-aware central-difference check agrees to `1.42e-14 RPM`, confirming a genuine near-singularity speed spike rather than a seam artefact). Trading `+12.49 mm` of link length (`balanced`: `L = 462.60 mm`) lifts `mu1_min` nearly 10x (`0.487`) and cuts Motor B peak speed by **`65.5%`** to `44.59 RPM`, at the cost of a modest `+19–24%` increase in peak quasi-static torque (`4.91 -> 5.82 N·m` Motor A, `4.10 -> 5.08 N·m` Motor B) and essentially identical PLA link mass (`~18.8–19.3 g` at `1.5 mm` thickness, hole-bearing governed).
+2. **`maximize_robustness` Coarse-vs-Dense Boundary Behavior**: Across seeds `0–9`, `maximize_robustness` had `0/10` verified passes and **`10/10` coarse-pass / dense-fail** outcomes (plus `0` coarse fails). Because maximizing `mu1 + mu2 + knee_clearance` pushes `a` and `b` toward the **left box wall (`x = 10 mm`, `Flat Walk:knee_l`)**, `WALL_SAFETY_EPSILON_MM = 1e-3 mm` at `4.0 mm` coarse sampling was insufficient to prevent `0.8 mm` dense samples from overshooting the left wall by `0.00185–0.00187 mm`.
+3. **Flat-to-Stair Transfer Ceiling vs. Dual-Path Re-Optimization**: The Case 2 flat-walk `minimize_size` leg transfers unchanged up to `1.625x` (`74.75 mm` span) and fails at `1.75x` (`80.50 mm`) strictly on `reach` (`Stair Up 1.75x` `obs_mu1_min = 0.0602 > 0.05`, `violations['margin'] = 0.0`). Dual-path re-optimization extends verified feasibility through `2.00x` (`92.00 mm`, `10/10` seeds) and `2.125x` (`97.75 mm`, `8/10` seeds), while at `2.25x` (`103.50 mm`) and `2.50x` (`115.00 mm`) no verified design was found under the tested search (`0/10` seeds, and none of the `675` points on the `2.25x` 5 mm grid check passed the coarse screen).
 4. **Tolerance Sensitivity Near Search Bounds**: The nominal `1.00x` dual-path `minimize_size` design (`a = 60.00 mm`) passes only `1/4` (`25%`) tolerance corners at `delta = 0.5 mm` because it sits directly on `a_bounds[0] = 60.0 mm` (`search_bound_only` on `-delta_a`) and `mu1_min = 0.05` (`margin` on `-delta_b`). In contrast, nominal `1.00x` `balanced` (`a = 70.00 mm`) passes `2/4` (`50%`) at `0.5 mm`.
