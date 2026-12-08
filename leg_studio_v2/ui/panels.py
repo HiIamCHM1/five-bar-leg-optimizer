@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
 from matplotlib.figure import Figure
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -31,6 +30,7 @@ from .theme import (
     apply_figure_theme,
     configure_tab_widget,
     create_canvas,
+    StudioNavigationToolbar,
     theme_navigation_toolbar,
 )
 
@@ -95,7 +95,7 @@ class MarginsPanel(_ResultPlotPanel):
         super().__init__()
         self.figure = Figure(figsize=(8, 7), tight_layout=True)
         self.canvas = create_canvas(self.figure)
-        self.toolbar = NavigationToolbar2QT(self.canvas, self)
+        self.toolbar = StudioNavigationToolbar(self.canvas, self)
         theme_navigation_toolbar(self.toolbar)
         self.mu1_ax = self.figure.add_subplot(211)
         self.mu2_ax = self.figure.add_subplot(212)
@@ -143,7 +143,7 @@ class ViolationsPanel(_ResultPlotPanel):
         super().__init__()
         self.figure = Figure(figsize=(9, 6), tight_layout=True)
         self.canvas = create_canvas(self.figure)
-        self.toolbar = NavigationToolbar2QT(self.canvas, self)
+        self.toolbar = StudioNavigationToolbar(self.canvas, self)
         theme_navigation_toolbar(self.toolbar)
         self.axis = self.figure.add_subplot(111)
         self.packaging_summary = QLabel("Box-wall violations: not evaluated")

@@ -1,0 +1,772 @@
+{
+  "schema": "five-bar-leg-studio/project/2.0",
+  "paths": [
+    {
+      "name": "Flat Walk",
+      "closed": true,
+      "points": [
+        [
+          65.0,
+          0.0
+        ],
+        [
+          68.6,
+          0.0
+        ],
+        [
+          72.2,
+          0.0
+        ],
+        [
+          75.8,
+          0.0
+        ],
+        [
+          79.4,
+          0.0
+        ],
+        [
+          83.0,
+          0.0
+        ],
+        [
+          86.6,
+          0.0
+        ],
+        [
+          90.2,
+          0.0
+        ],
+        [
+          93.8,
+          0.0
+        ],
+        [
+          97.4,
+          0.0
+        ],
+        [
+          101.0,
+          0.0
+        ],
+        [
+          104.6,
+          0.0
+        ],
+        [
+          108.2,
+          0.0
+        ],
+        [
+          111.80000000000001,
+          0.0
+        ],
+        [
+          115.4,
+          0.0
+        ],
+        [
+          119.0,
+          0.0
+        ],
+        [
+          122.6,
+          0.0
+        ],
+        [
+          126.2,
+          0.0
+        ],
+        [
+          129.8,
+          0.0
+        ],
+        [
+          133.4,
+          0.0
+        ],
+        [
+          137.0,
+          0.0
+        ],
+        [
+          140.60000000000002,
+          0.0
+        ],
+        [
+          144.2,
+          0.0
+        ],
+        [
+          147.8,
+          0.0
+        ],
+        [
+          151.4,
+          0.0
+        ],
+        [
+          155.0,
+          0.0
+        ],
+        [
+          154.24576131687243,
+          3.063703703703702
+        ],
+        [
+          153.32164609053498,
+          5.988148148148156
+        ],
+        [
+          152.23555555555558,
+          8.77333333333334
+        ],
+        [
+          150.99539094650208,
+          11.419259259259256
+        ],
+        [
+          149.6090534979424,
+          13.925925925925917
+        ],
+        [
+          148.08444444444447,
+          16.293333333333344
+        ],
+        [
+          146.42946502057612,
+          18.521481481481487
+        ],
+        [
+          144.65201646090532,
+          20.61037037037036
+        ],
+        [
+          142.76000000000002,
+          22.560000000000016
+        ],
+        [
+          140.761316872428,
+          24.37037037037038
+        ],
+        [
+          138.6638683127572,
+          26.041481481481483
+        ],
+        [
+          136.47555555555562,
+          27.573333333333352
+        ],
+        [
+          134.20427983539093,
+          28.965925925925916
+        ],
+        [
+          131.8579423868313,
+          30.21925925925926
+        ],
+        [
+          129.44444444444443,
+          31.333333333333343
+        ],
+        [
+          126.97168724279832,
+          32.308148148148135
+        ],
+        [
+          124.44757201646092,
+          33.14370370370371
+        ],
+        [
+          121.88,
+          33.84
+        ],
+        [
+          119.27687242798352,
+          34.39703703703704
+        ],
+        [
+          116.64609053497945,
+          34.814814814814824
+        ],
+        [
+          113.99555555555555,
+          35.09333333333335
+        ],
+        [
+          111.33316872427982,
+          35.232592592592596
+        ],
+        [
+          108.66683127572016,
+          35.23259259259258
+        ],
+        [
+          106.00444444444443,
+          35.09333333333335
+        ],
+        [
+          103.35390946502058,
+          34.81481481481481
+        ],
+        [
+          100.72312757201645,
+          34.39703703703704
+        ],
+        [
+          98.12,
+          33.84
+        ],
+        [
+          95.55242798353909,
+          33.14370370370371
+        ],
+        [
+          93.02831275720163,
+          32.30814814814815
+        ],
+        [
+          90.55555555555554,
+          31.33333333333333
+        ],
+        [
+          88.14205761316872,
+          30.21925925925926
+        ],
+        [
+          85.79572016460905,
+          28.965925925925916
+        ],
+        [
+          83.52444444444444,
+          27.573333333333338
+        ],
+        [
+          81.3361316872428,
+          26.04148148148147
+        ],
+        [
+          79.23868312757202,
+          24.37037037037038
+        ],
+        [
+          77.24000000000001,
+          22.560000000000002
+        ],
+        [
+          75.34798353909466,
+          20.61037037037036
+        ],
+        [
+          73.57053497942387,
+          18.521481481481487
+        ],
+        [
+          71.91555555555556,
+          16.293333333333337
+        ],
+        [
+          70.3909465020576,
+          13.925925925925917
+        ],
+        [
+          69.00460905349794,
+          11.419259259259263
+        ],
+        [
+          67.76444444444445,
+          8.77333333333334
+        ],
+        [
+          66.67835390946502,
+          5.988148148148142
+        ],
+        [
+          65.75423868312757,
+          3.0637037037036876
+        ]
+      ]
+    },
+    {
+      "name": "Stair Up 2.25x",
+      "closed": true,
+      "points": [
+        [
+          78.125,
+          0.0
+        ],
+        [
+          86.875,
+          0.0
+        ],
+        [
+          93.4375,
+          3.09375
+        ],
+        [
+          97.8125,
+          9.28125
+        ],
+        [
+          100.0,
+          18.5625
+        ],
+        [
+          100.0,
+          30.9375
+        ],
+        [
+          102.625,
+          40.21875
+        ],
+        [
+          107.875,
+          46.40625
+        ],
+        [
+          115.75,
+          49.5
+        ],
+        [
+          126.25,
+          49.5
+        ],
+        [
+          134.125,
+          52.875
+        ],
+        [
+          139.375,
+          59.625
+        ],
+        [
+          142.0,
+          69.75
+        ],
+        [
+          142.0,
+          83.25
+        ],
+        [
+          138.625,
+          93.375
+        ],
+        [
+          131.875,
+          100.125
+        ],
+        [
+          121.75,
+          103.5
+        ],
+        [
+          108.25,
+          103.5
+        ],
+        [
+          96.6875,
+          100.40625
+        ],
+        [
+          87.0625,
+          94.21875
+        ],
+        [
+          79.375,
+          84.9375
+        ],
+        [
+          73.625,
+          72.5625
+        ],
+        [
+          69.3125,
+          59.90625
+        ],
+        [
+          66.4375,
+          46.96875
+        ],
+        [
+          65.0,
+          33.75
+        ],
+        [
+          65.0,
+          20.25
+        ],
+        [
+          67.1875,
+          10.125
+        ],
+        [
+          71.5625,
+          3.375
+        ]
+      ]
+    }
+  ],
+  "box": {
+    "width_mm": 300.0,
+    "height_mm": 300.0,
+    "wall_margin_mm": 10.0,
+    "x_center_mm": 150.0,
+    "y_min_mm": 0.0
+  },
+  "mount": {
+    "motor_a": [
+      80.0,
+      180.0
+    ],
+    "motor_b": [
+      200.0,
+      180.0
+    ]
+  },
+  "links": {
+    "a_mm": 70.0,
+    "b_mm": 160.0,
+    "lock_a": false,
+    "lock_b": false
+  },
+  "motor": {
+    "name": "No motor selected",
+    "motor_id": null,
+    "kv": null,
+    "diameter_mm": null,
+    "size_mm": "N/A",
+    "peak_torque_nm": null,
+    "continuous_torque_nm": null,
+    "max_speed_rpm": null,
+    "custom": false
+  },
+  "load": {
+    "mode": "single",
+    "value_n": 100.0,
+    "minimum_n": 20.0,
+    "maximum_n": 60.0,
+    "landing_multiplier": 2.0,
+    "target_safety_factor": 2.0
+  },
+  "manufacturing": {
+    "material": "PLA",
+    "auto_thickness": true,
+    "thickness_mm": null,
+    "link_width_mm": 20.0,
+    "bore_diameter_mm": 5.0
+  },
+  "eval_config": {
+    "a_bounds": [
+      60.0,
+      180.0
+    ],
+    "b_bounds": [
+      50.0,
+      180.0
+    ],
+    "sample_spacing_mm": 4.0,
+    "mu1_min": 0.05,
+    "mu2_min": 0.05,
+    "max_step_deg": 60.0,
+    "verify_density_factor": 5.0,
+    "joint_limits_rad": null,
+    "fabrication_tolerance_mm": 0.5,
+    "packaging_box": {
+      "width_mm": 300.0,
+      "height_mm": 300.0,
+      "wall_margin_mm": 10.0,
+      "x_center_mm": 150.0,
+      "y_min_mm": 0.0
+    }
+  },
+  "optimization_results": {
+    "minimize_size": {
+      "goal": "minimize_size",
+      "success": false,
+      "found_feasible": false,
+      "verified_feasible": false,
+      "objective": 7696.537092986782,
+      "n_evaluations": 1560,
+      "runtime_s": 0.8581928750500083,
+      "lock_a": false,
+      "lock_b": false,
+      "tolerance": {
+        "delta_mm": 0.5,
+        "corners_passed": 0,
+        "pass_rate_pct": 0.0,
+        "verdict": "Infeasible",
+        "worst_corner_margin": 0.0,
+        "corners": [
+          {
+            "a_mm": 70.94072468716831,
+            "b_mm": 152.46171785362458,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "box_wall",
+              "reach"
+            ]
+          },
+          {
+            "a_mm": 70.94072468716831,
+            "b_mm": 151.46171785362458,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "box_wall",
+              "reach"
+            ]
+          },
+          {
+            "a_mm": 69.94072468716831,
+            "b_mm": 152.46171785362458,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "reach"
+            ]
+          },
+          {
+            "a_mm": 69.94072468716831,
+            "b_mm": 151.46171785362458,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "reach"
+            ]
+          }
+        ]
+      },
+      "params": {
+        "d_mm": 120.0,
+        "a_mm": 70.44072468716831,
+        "b_mm": 151.96171785362458,
+        "motor_a": [
+          80.0,
+          180.0
+        ],
+        "motor_b": [
+          200.0,
+          180.0
+        ]
+      },
+      "paths": [
+        {
+          "name": "Flat Walk",
+          "feasible": false,
+          "rejection_reasons": [
+            "reach"
+          ],
+          "obs_mu1_min": 0.05220761719587825,
+          "obs_mu2_min": 0.8338561804477379,
+          "min_knee_clearance_mm": 80.70477079893186,
+          "n_samples": 268
+        },
+        {
+          "name": "Stair Up 2.25x",
+          "feasible": false,
+          "rejection_reasons": [
+            "box_wall",
+            "reach"
+          ],
+          "obs_mu1_min": 0.054878437878810346,
+          "obs_mu2_min": 0.884707365923222,
+          "min_knee_clearance_mm": 25.718485302560993,
+          "n_samples": 370
+        }
+      ]
+    },
+    "balanced": {
+      "goal": "balanced",
+      "success": false,
+      "found_feasible": false,
+      "verified_feasible": false,
+      "objective": 7696.537092986782,
+      "n_evaluations": 1560,
+      "runtime_s": 0.8568984580342658,
+      "lock_a": false,
+      "lock_b": false,
+      "tolerance": {
+        "delta_mm": 0.5,
+        "corners_passed": 0,
+        "pass_rate_pct": 0.0,
+        "verdict": "Infeasible",
+        "worst_corner_margin": 0.0,
+        "corners": [
+          {
+            "a_mm": 70.94072468716831,
+            "b_mm": 152.46171785362458,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "box_wall",
+              "reach"
+            ]
+          },
+          {
+            "a_mm": 70.94072468716831,
+            "b_mm": 151.46171785362458,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "box_wall",
+              "reach"
+            ]
+          },
+          {
+            "a_mm": 69.94072468716831,
+            "b_mm": 152.46171785362458,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "reach"
+            ]
+          },
+          {
+            "a_mm": 69.94072468716831,
+            "b_mm": 151.46171785362458,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "reach"
+            ]
+          }
+        ]
+      },
+      "params": {
+        "d_mm": 120.0,
+        "a_mm": 70.44072468716831,
+        "b_mm": 151.96171785362458,
+        "motor_a": [
+          80.0,
+          180.0
+        ],
+        "motor_b": [
+          200.0,
+          180.0
+        ]
+      },
+      "paths": [
+        {
+          "name": "Flat Walk",
+          "feasible": false,
+          "rejection_reasons": [
+            "reach"
+          ],
+          "obs_mu1_min": 0.05220761719587825,
+          "obs_mu2_min": 0.8338561804477379,
+          "min_knee_clearance_mm": 80.70477079893186,
+          "n_samples": 268
+        },
+        {
+          "name": "Stair Up 2.25x",
+          "feasible": false,
+          "rejection_reasons": [
+            "box_wall",
+            "reach"
+          ],
+          "obs_mu1_min": 0.054878437878810346,
+          "obs_mu2_min": 0.884707365923222,
+          "min_knee_clearance_mm": 25.718485302560993,
+          "n_samples": 370
+        }
+      ]
+    },
+    "maximize_robustness": {
+      "goal": "maximize_robustness",
+      "success": false,
+      "found_feasible": false,
+      "verified_feasible": false,
+      "objective": 7696.537092986782,
+      "n_evaluations": 1560,
+      "runtime_s": 0.8296380410320126,
+      "lock_a": false,
+      "lock_b": false,
+      "tolerance": {
+        "delta_mm": 0.5,
+        "corners_passed": 0,
+        "pass_rate_pct": 0.0,
+        "verdict": "Infeasible",
+        "worst_corner_margin": 0.0,
+        "corners": [
+          {
+            "a_mm": 70.94072468716831,
+            "b_mm": 152.46171785362458,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "box_wall",
+              "reach"
+            ]
+          },
+          {
+            "a_mm": 70.94072468716831,
+            "b_mm": 151.46171785362458,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "box_wall",
+              "reach"
+            ]
+          },
+          {
+            "a_mm": 69.94072468716831,
+            "b_mm": 152.46171785362458,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "reach"
+            ]
+          },
+          {
+            "a_mm": 69.94072468716831,
+            "b_mm": 151.46171785362458,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "reach"
+            ]
+          }
+        ]
+      },
+      "params": {
+        "d_mm": 120.0,
+        "a_mm": 70.44072468716831,
+        "b_mm": 151.96171785362458,
+        "motor_a": [
+          80.0,
+          180.0
+        ],
+        "motor_b": [
+          200.0,
+          180.0
+        ]
+      },
+      "paths": [
+        {
+          "name": "Flat Walk",
+          "feasible": false,
+          "rejection_reasons": [
+            "reach"
+          ],
+          "obs_mu1_min": 0.05220761719587825,
+          "obs_mu2_min": 0.8338561804477379,
+          "min_knee_clearance_mm": 80.70477079893186,
+          "n_samples": 268
+        },
+        {
+          "name": "Stair Up 2.25x",
+          "feasible": false,
+          "rejection_reasons": [
+            "box_wall",
+            "reach"
+          ],
+          "obs_mu1_min": 0.054878437878810346,
+          "obs_mu2_min": 0.884707365923222,
+          "min_knee_clearance_mm": 25.718485302560993,
+          "n_samples": 370
+        }
+      ]
+    }
+  }
+}

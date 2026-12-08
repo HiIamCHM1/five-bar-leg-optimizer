@@ -2,20 +2,28 @@ from __future__ import annotations
 
 from dataclasses import replace
 import os
+import threading
 import time
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QApplication
 
 from leg_studio_v2.core.evaluator import verify_paths
-from leg_studio_v2.core.optimizer import optimize_design, optimize_three_goals
+from leg_studio_v2.core.io_project import ProjectState, save_project
+from leg_studio_v2.core.optimizer import (
+    OptimizationCancelled,
+    OptimizationTimeout,
+    optimize_design,
+    optimize_three_goals,
+)
 from leg_studio_v2.core.packaging import BoundingBox, MotorMount, measure_packaging
-from leg_studio_v2.core.paths import flat_walk
+from leg_studio_v2.core.paths import flat_walk, stair_up
 from leg_studio_v2.core.types import EvalConfig, MechanismParams, TaskPath
 from leg_studio_v2.ui.app import LegStudioWindow
+import leg_studio_v2.ui.app as app_module
 from leg_studio_v2.ui.canvas import MAX_ZOOM_SPAN_MM, MIN_ZOOM_SPAN_MM
 
 
@@ -93,6 +101,254 @@ def test_background_progress_sequence_and_completion_state(window, qapp, monkeyp
     window.levels.setCurrentIndex(2)
     qapp.processEvents()
     assert window.optimization_status_label.isVisible()
+
+
+def test_optimization_results_are_presented_on_the_gui_thread(window, qapp, monkeypatch) -> None:
+    add_flat(window)
+    window.lock_a.setChecked(True)
+    window.lock_b.setChecked(True)
+    gui_thread = threading.get_ident()
+    presenting_threads: list[int] = []
+    monkeypatch.setattr(
+        window,
+        "present_results",
+        lambda: presenting_threads.append(threading.get_ident()),
+    )
+
+    window.run_optimization()
+    wait_for_optimization(window, qapp)
+
+    assert presenting_threads == [gui_thread]
+
+
+def test_canvas_redraw_does_not_toggle_native_wait_cursor(window, monkeypatch) -> None:
+    add_flat(window)
+    window.design_toolbar._draw_time = float("-inf")
+
+    def forbidden_cursor_change(_cursor) -> None:
+        raise AssertionError("redraw changed the native cursor")
+
+    monkeypatch.setattr(window.design_canvas, "set_cursor", forbidden_cursor_change)
+    window.design_canvas.draw()
+
+
+def test_numerical_postprocessing_runs_off_the_gui_thread(window, qapp, monkeypatch) -> None:
+    add_flat(window)
+    window.lock_a.setChecked(True)
+    window.lock_b.setChecked(True)
+    gui_thread = threading.get_ident()
+    calls: list[tuple[str, int]] = []
+    original_structure = app_module.analyze_structure
+    original_profiles = app_module.generate_multi_speed
+
+    def record_structure(*args, **kwargs):
+        calls.append(("structure", threading.get_ident()))
+        return original_structure(*args, **kwargs)
+
+    def record_profiles(*args, **kwargs):
+        calls.append(("profiles", threading.get_ident()))
+        return original_profiles(*args, **kwargs)
+
+    monkeypatch.setattr(app_module, "analyze_structure", record_structure)
+    monkeypatch.setattr(app_module, "generate_multi_speed", record_profiles)
+    window.run_optimization()
+    wait_for_optimization(window, qapp)
+
+    assert [name for name, _thread in calls] == ["structure", "profiles"]
+    assert all(thread != gui_thread for _name, thread in calls)
+
+
+def test_readding_preset_clears_cached_state_and_activates_the_new_path(window) -> None:
+    window.add_preset_path()
+    stale = object()
+    window.results = {"balanced": stale}
+    window.loaded_optimization_results = {"stale": stale}
+    window.structural_report = stale
+    window.motor_profiles = [stale]
+    window.optimized_path_indices = {0}
+    window._walk_report_cache[("balanced", 0)] = stale
+    window._optimization_engineering = stale
+    expected = stair_up()
+
+    window.preset_combo.setCurrentText("Stair Up")
+    window.add_preset_path()
+
+    assert len(window.paths) == 2
+    assert window.paths[0].n_points == flat_walk().n_points
+    np.testing.assert_array_equal(window.paths[1].points, expected.points)
+    assert window.results == {}
+    assert window.loaded_optimization_results == {}
+    assert window.structural_report is None
+    assert window.motor_profiles == []
+    assert window.optimized_path_indices == set()
+    assert window._walk_report_cache == {}
+    assert window._optimization_engineering is None
+    assert window.walk_path_index == 1
+    assert window.walk_path_selector.currentText() == "Stair Up"
+    assert window.design_canvas.active_path_index == 1
+    assert window.export_panel.simulator.path is None
+    assert window.export_panel.simulator.profiles == []
+
+
+def test_loading_project_resets_cached_state_and_preview_selection(window, tmp_path) -> None:
+    window.add_preset_path()
+    window.preset_combo.setCurrentText("Stair Up")
+    window.add_preset_path()
+    assert window.walk_path_index == 1
+    stale = object()
+    window.results = {"balanced": stale}
+    window.structural_report = stale
+    window.motor_profiles = [stale]
+    window._walk_report_cache[("balanced", 1)] = stale
+    window._optimization_engineering = stale
+    source = tmp_path / "reset.json"
+    save_project(
+        ProjectState(paths=(flat_walk(), stair_up()), box=BoundingBox()),
+        source,
+    )
+
+    window.load_project_file(source)
+
+    assert [path.name for path in window.paths] == ["Flat Walk", "Stair Up"]
+    np.testing.assert_array_equal(window.paths[0].points, flat_walk().points)
+    np.testing.assert_array_equal(window.paths[1].points, stair_up().points)
+    assert window.results == {}
+    assert window.structural_report is None
+    assert window.motor_profiles == []
+    assert window._walk_report_cache == {}
+    assert window._optimization_engineering is None
+    assert window.walk_path_index == 0
+    assert window.walk_path_selector.currentText() == "Flat Walk"
+    assert window.design_canvas.active_path_index == 0
+    assert window.export_panel.simulator.path is None
+    assert window.export_panel.simulator.profiles == []
+
+
+def test_qt_event_loop_processes_events_while_optimization_is_blocked(window, qapp, monkeypatch) -> None:
+    add_flat(window)
+    started = threading.Event()
+
+    def blocked_optimization(paths, config, initial, *, progress_callback, **kwargs):
+        started.set()
+        kwargs["cancel_event"].wait(5.0)
+        raise OptimizationCancelled("Optimization cancelled during Minimize Size.")
+
+    monkeypatch.setattr(app_module, "optimize_three_goals", blocked_optimization)
+    ticks: list[float] = []
+    timer = QTimer(window)
+    timer.setInterval(5)
+    timer.timeout.connect(lambda: ticks.append(time.monotonic()))
+    timer.start()
+    window.run_optimization()
+    deadline = time.monotonic() + 5.0
+    while not started.is_set() and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.001)
+    assert started.is_set()
+    first_tick = len(ticks)
+    deadline = time.monotonic() + 0.10
+    while time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.001)
+
+    assert len(ticks) > first_tick + 3
+    window.cancel_button.click()
+    wait_for_optimization(window, qapp)
+    timer.stop()
+    assert window.run_button.isEnabled()
+
+
+def test_adding_a_preset_during_a_run_cancels_the_old_path_search(window, qapp, monkeypatch) -> None:
+    add_flat(window)
+    started = threading.Event()
+    worker_cancel = None
+
+    def controlled_optimization(paths, config, initial, *, progress_callback, **kwargs):
+        nonlocal worker_cancel
+        worker_cancel = kwargs["cancel_event"]
+        started.set()
+        worker_cancel.wait(5.0)
+        raise OptimizationCancelled("Optimization cancelled during Minimize Size.")
+
+    monkeypatch.setattr(app_module, "optimize_three_goals", controlled_optimization)
+    window.run_optimization()
+    deadline = time.monotonic() + 5.0
+    while not started.is_set() and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.001)
+    assert started.is_set()
+
+    try:
+        window.preset_combo.setCurrentText("Stair Up")
+        window.add_preset_path()
+        assert worker_cancel is not None and worker_cancel.is_set()
+    finally:
+        if window.optimization_running:
+            window.cancel_button.click()
+    wait_for_optimization(window, qapp)
+
+    assert window.results == {}
+    assert [path.name for path in window.paths] == ["Flat Walk", "Stair Up"]
+    assert window.walk_path_index == 1
+    assert window.run_button.isEnabled()
+
+
+def test_cancel_mid_run_returns_control_and_allows_a_successful_rerun(window, qapp, monkeypatch) -> None:
+    if not hasattr(window, "cancel_button"):
+        pytest.fail("optimization has no Cancel button")
+    add_flat(window)
+    window.lock_a.setChecked(True)
+    window.lock_b.setChecked(True)
+    started = threading.Event()
+    original_optimize = app_module.optimize_three_goals
+
+    def controlled_optimization(paths, config, initial, *, progress_callback, **kwargs):
+        started.set()
+        progress_callback("Optimizing 1/3: Minimize Size...")
+        kwargs["cancel_event"].wait(5.0)
+        raise OptimizationCancelled("Optimization cancelled during Minimize Size.")
+
+    monkeypatch.setattr(app_module, "optimize_three_goals", controlled_optimization)
+    window.run_optimization()
+    deadline = time.monotonic() + 5.0
+    while not started.is_set() and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.001)
+    assert started.is_set()
+    assert not window.run_button.isEnabled()
+    assert window.cancel_button.isEnabled()
+
+    window.cancel_button.click()
+    wait_for_optimization(window, qapp)
+
+    assert window.run_button.isEnabled()
+    assert not window.cancel_button.isEnabled()
+    assert window.optimization_status_label.text().startswith("Optimization cancelled")
+    assert window.results == {}
+
+    monkeypatch.setattr(app_module, "optimize_three_goals", original_optimize)
+    window.run_optimization()
+    wait_for_optimization(window, qapp)
+    assert set(window.results) == {"minimize_size", "balanced", "maximize_robustness"}
+
+
+def test_optimization_time_limit_has_a_clear_completion_state(window, qapp, monkeypatch) -> None:
+    add_flat(window)
+
+    def expired_optimization(paths, config, initial, *, progress_callback, **kwargs):
+        assert kwargs["time_limit_s"] == 120.0
+        progress_callback("Optimizing 3/3: Maximize Robustness...")
+        raise OptimizationTimeout("Optimization time limit exceeded during Maximize Robustness.")
+
+    monkeypatch.setattr(app_module, "optimize_three_goals", expired_optimization)
+    window.run_optimization()
+    wait_for_optimization(window, qapp)
+
+    assert window.optimization_status_label.text().startswith("Optimization timed out:")
+    assert "Maximize Robustness" in window.optimization_status_label.text()
+    assert window.run_button.isEnabled()
+    assert not window.cancel_button.isEnabled()
+    assert window.results == {}
 
 
 def test_hard_box_wall_has_zero_summary_contradiction_and_exact_params(window, qapp, monkeypatch) -> None:

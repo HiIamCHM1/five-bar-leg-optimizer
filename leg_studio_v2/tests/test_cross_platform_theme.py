@@ -174,7 +174,7 @@ def test_sidebar_is_font_metric_sized_without_horizontal_scrolling(window):
         qapp = QApplication.instance()
         qapp.processEvents()
         assert scroll.widget().width() <= scroll.viewport().width()
-    assert window.tabs.tabBar().count() == 5
+    assert window.tabs.tabBar().count() == 6
 
 
 def test_small_and_large_windows_do_not_force_horizontal_overflow(window, qapp):

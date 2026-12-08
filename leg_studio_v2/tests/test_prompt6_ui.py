@@ -160,7 +160,7 @@ def _present_locked_results(window: LegStudioWindow) -> None:
 
 
 def test_separate_full_height_diagnostic_tabs_and_goal_summary(window: LegStudioWindow) -> None:
-    assert window.tabs.count() == 5
+    assert window.tabs.count() == 6
     titles = [window.tabs.tabText(index) for index in range(window.tabs.count())]
     assert "Margins" in titles and "Violations" in titles
     assert "Margins & Violations" not in titles

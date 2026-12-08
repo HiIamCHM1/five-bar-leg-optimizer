@@ -56,7 +56,7 @@ def direct_results(window: LegStudioWindow):
 
 def test_offscreen_launch_has_three_levels_and_five_workspace_tabs(window: LegStudioWindow) -> None:
     assert window.levels.count() == 3
-    assert window.tabs.count() == 5
+    assert window.tabs.count() == 6
     assert window.paths == []
     assert window.design_canvas.frame_count == 0
     assert not window.show_default_design.isChecked()

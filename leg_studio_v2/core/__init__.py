@@ -4,7 +4,14 @@ from .evaluator import check_fabrication_tolerance, evaluate_design, evaluate_pa
 from .optimizer import optimize_design, optimize_three_goals
 from .packaging import BoundingBox, MotorMount, snap_box_to_ground, snap_path_to_ground
 from .paths import chaikin_smooth, flat_walk, stair_up
-from .types import EvalConfig, MechanismParams, OptimizationResult, TaskPath
+from .types import (
+    PHYSICAL_MIN_LINK_MM,
+    EvalConfig,
+    MechanismParams,
+    OptimizationResult,
+    TaskPath,
+    compute_adaptive_link_bounds,
+)
 
 __all__ = [
     "BoundingBox",
@@ -12,9 +19,11 @@ __all__ = [
     "MechanismParams",
     "MotorMount",
     "OptimizationResult",
+    "PHYSICAL_MIN_LINK_MM",
     "TaskPath",
     "chaikin_smooth",
     "check_fabrication_tolerance",
+    "compute_adaptive_link_bounds",
     "evaluate_design",
     "evaluate_paths",
     "flat_walk",

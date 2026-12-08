@@ -58,6 +58,7 @@ def test_workspace_tabs_render_literal_ampersands_not_mnemonic_underscores(windo
         "Violations",
         "Measurements & Multi-Speed",
         "Load Capacity, Assembly BOM & Exports",
+        "Design Comparison",
     )
     actual = tuple(_qt_display_text(window.tabs.tabText(index)) for index in range(window.tabs.count()))
     assert actual == expected

@@ -7,6 +7,7 @@ updates when a canvas moves between displays.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -583,6 +584,16 @@ def configure_combo_box(combo: QComboBox, minimum_characters: int = 14) -> None:
     combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
     combo.currentTextChanged.connect(sync_text)
     sync_text(combo.currentText())
+
+
+class StudioNavigationToolbar(NavigationToolbar2QT):
+    """Keep navigation cursors without toggling the native wait cursor on redraw."""
+
+    def _wait_cursor_for_draw_cm(self):
+        # macOS cursor updates can re-enter AppKit during queued result draws.
+        # Optimization status already reports activity; a canvas-wide spinning
+        # cursor is cosmetic and is unsafe to change from this redraw callback.
+        return nullcontext()
 
 
 def theme_navigation_toolbar(toolbar) -> None:

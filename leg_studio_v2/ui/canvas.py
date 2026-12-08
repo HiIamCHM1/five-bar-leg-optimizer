@@ -31,6 +31,16 @@ from .theme import (
 )
 
 
+def _tick_step_for_span(span_mm: float) -> float:
+    if span_mm <= 180.0:
+        return 25.0
+    if span_mm <= 450.0:
+        return 50.0
+    if span_mm <= 900.0:
+        return 100.0
+    if span_mm <= 1800.0:
+        return 200.0
+    return 500.0
 EDITOR_MODES = ("view", "freehand", "waypoints", "move", "motor_pair", "motors")
 MIN_ZOOM_SPAN_MM = 5.0
 MAX_ZOOM_SPAN_MM = 5000.0
@@ -249,6 +259,9 @@ class LegCanvas(FigureCanvasQTAgg):
         center_y = (y_min + y_max) / 2.0
         base_width = base[1] - base[0]
         base_height = base[3] - base[2]
+        tick_step = _tick_step_for_span(max(base_width, base_height))
+        self.ax.xaxis.set_major_locator(MultipleLocator(tick_step))
+        self.ax.yaxis.set_major_locator(MultipleLocator(tick_step))
 
         # Tick labels participate in constrained layout. Start each pass from
         # the sane, unmagnified box so a previous manual zoom cannot create huge
@@ -831,8 +844,13 @@ class LegCanvas(FigureCanvasQTAgg):
         y_min, y_max = self.ax.get_ylim()
         x_span = x_max - x_min
         y_span = y_max - y_min
-        new_x_span = float(np.clip(x_span * factor, MIN_ZOOM_SPAN_MM, MAX_ZOOM_SPAN_MM))
-        new_y_span = float(np.clip(y_span * factor, MIN_ZOOM_SPAN_MM, MAX_ZOOM_SPAN_MM))
+        max_zoom = (
+            max(MAX_ZOOM_SPAN_MM, 5.0 * max(self.box.width_mm, self.box.height_mm))
+            if self.box is not None
+            else MAX_ZOOM_SPAN_MM
+        )
+        new_x_span = float(np.clip(x_span * factor, MIN_ZOOM_SPAN_MM, max_zoom))
+        new_y_span = float(np.clip(y_span * factor, MIN_ZOOM_SPAN_MM, max_zoom))
         # Keep the cursor at the same relative viewport position, including
         # when an axis reaches its zoom limit before the other axis.
         new_x_min = x - new_x_span * (x - x_min) / x_span

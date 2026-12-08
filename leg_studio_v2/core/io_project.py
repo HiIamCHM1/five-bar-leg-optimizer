@@ -88,6 +88,7 @@ class ProjectState:
     manufacturing: ManufacturingSpec = field(default_factory=ManufacturingSpec)
     eval_config: EvalConfig = field(default_factory=EvalConfig)
     optimization_results: dict[str, dict[str, Any]] = field(default_factory=dict)
+    comparison_snapshot: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not self.paths:
@@ -171,6 +172,8 @@ def project_to_dict(project: ProjectState) -> dict[str, Any]:
         },
         "optimization_results": project.optimization_results,
     }
+    if project.comparison_snapshot is not None:
+        payload["comparison_snapshot"] = project.comparison_snapshot
     _reject_nonfinite(payload)
     return payload
 
@@ -209,6 +212,11 @@ def project_from_dict(payload: dict[str, Any]) -> ProjectState:
         manufacturing=ManufacturingSpec(**payload["manufacturing"]),
         eval_config=EvalConfig(**config_data),
         optimization_results=dict(payload.get("optimization_results", {})),
+        comparison_snapshot=(
+            dict(payload["comparison_snapshot"])
+            if isinstance(payload.get("comparison_snapshot"), dict)
+            else None
+        ),
     )
 
 

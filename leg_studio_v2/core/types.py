@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +14,8 @@ import numpy as np
 
 MODE_OUTWARD = (-1, 1)
 GOALS = ("minimize_size", "balanced", "maximize_robustness")
+PHYSICAL_MIN_LINK_MM = 10.0
+MIN_ADAPTIVE_LINK_MM = 5.0
 VIOLATION_KEYS = (
     "bounds",
     "box_wall",
@@ -110,6 +114,46 @@ class TaskPath:
         return len(self.points)
 
 
+def compute_adaptive_link_bounds(
+    box_width_mm: float,
+    box_height_mm: float,
+    motor_a: tuple[float, float] | np.ndarray | None = None,
+    motor_b: tuple[float, float] | np.ndarray | None = None,
+    paths: Sequence[TaskPath] | None = None,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Compute box- and path-aware (a_bounds, b_bounds) without arbitrary 60/80/180 mm limits."""
+    width = float(box_width_mm)
+    height = float(box_height_mm)
+    if not (math.isfinite(width) and math.isfinite(height) and width > 0.0 and height > 0.0):
+        raise ValueError("box_width_mm and box_height_mm must be finite and positive")
+
+    box_diag = math.hypot(width, height)
+    max_reach_needed = 0.0
+    motors: list[np.ndarray] = []
+    if motor_a is not None:
+        motors.append(np.asarray(_point(motor_a, "motor_a"), dtype=float))
+    if motor_b is not None:
+        motors.append(np.asarray(_point(motor_b, "motor_b"), dtype=float))
+    if paths and motors:
+        for path in paths:
+            pts = np.asarray(path.points, dtype=float)
+            if pts.size == 0:
+                continue
+            for motor in motors:
+                dists = np.hypot(pts[:, 0] - motor[0], pts[:, 1] - motor[1])
+                finite = dists[np.isfinite(dists)]
+                if finite.size:
+                    max_reach_needed = max(max_reach_needed, float(np.max(finite)))
+
+    lower = max(
+        MIN_ADAPTIVE_LINK_MM,
+        min(PHYSICAL_MIN_LINK_MM, round(0.05 * min(width, height), 3)),
+    )
+    upper = max(180.0, round(max(box_diag, 1.25 * max_reach_needed), 1))
+    bounds = (float(lower), float(upper))
+    return bounds, bounds
+
+
 def _default_eval_packaging_box() -> "BoundingBox":
     # A roomy headless default keeps general analyses independent of the UI's
     # smaller editable startup box; the UI always supplies its snapped box.
@@ -123,8 +167,8 @@ class EvalConfig:
     """Sampling and hard-constraint settings shared by every path."""
 
     mode: tuple[int, int] = MODE_OUTWARD
-    a_bounds: tuple[float, float] = (60.0, 180.0)
-    b_bounds: tuple[float, float] = (50.0, 180.0)
+    a_bounds: tuple[float, float] | None = None
+    b_bounds: tuple[float, float] | None = None
     sample_spacing_mm: float = 4.0
     mu1_min: float = 0.05
     mu2_min: float = 0.05
@@ -138,10 +182,34 @@ class EvalConfig:
     violation_weights: dict[str, float] = field(
         default_factory=lambda: dict(DEFAULT_VIOLATION_WEIGHTS)
     )
+    a_bounds_adaptive: bool = field(default=False, init=False, repr=False, compare=False)
+    b_bounds_adaptive: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if tuple(self.mode) != MODE_OUTWARD:
             raise ValueError("V2.0 requires outward knee working mode (-1, +1)")
+        from .packaging import BoundingBox
+
+        if not isinstance(self.packaging_box, BoundingBox):
+            raise ValueError("packaging_box must be a BoundingBox")
+
+        adaptive_a, adaptive_b = compute_adaptive_link_bounds(
+            self.packaging_box.width_mm,
+            self.packaging_box.height_mm,
+        )
+        if self.a_bounds is None:
+            object.__setattr__(self, "a_bounds", adaptive_a)
+            object.__setattr__(self, "a_bounds_adaptive", True)
+        else:
+            object.__setattr__(self, "a_bounds", (float(self.a_bounds[0]), float(self.a_bounds[1])))
+            object.__setattr__(self, "a_bounds_adaptive", False)
+        if self.b_bounds is None:
+            object.__setattr__(self, "b_bounds", adaptive_b)
+            object.__setattr__(self, "b_bounds_adaptive", True)
+        else:
+            object.__setattr__(self, "b_bounds", (float(self.b_bounds[0]), float(self.b_bounds[1])))
+            object.__setattr__(self, "b_bounds_adaptive", False)
+
         for name in ("a_bounds", "b_bounds"):
             low, high = getattr(self, name)
             if not (np.isfinite(low) and np.isfinite(high) and 0.0 < low < high):
@@ -163,10 +231,6 @@ class EvalConfig:
             raise ValueError("verify_density_factor must be at least 1")
         if not np.isfinite(self.fabrication_tolerance_mm) or self.fabrication_tolerance_mm < 0.0:
             raise ValueError("fabrication_tolerance_mm must be finite and non-negative")
-        from .packaging import BoundingBox
-
-        if not isinstance(self.packaging_box, BoundingBox):
-            raise ValueError("packaging_box must be a BoundingBox")
         if set(self.violation_weights) != set(VIOLATION_KEYS):
             raise ValueError("violation_weights must match VIOLATION_KEYS")
         if any(not np.isfinite(v) or v < 0.0 for v in self.violation_weights.values()):
