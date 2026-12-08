@@ -131,8 +131,11 @@ def test_empty_startup_path_only_and_failed_default_still_renders_linkage(window
     assert not window.show_default_design.isChecked()
     assert canvas.params is None and canvas.frame_count == 0
     assert not canvas.linkage_visible
-    assert not canvas._box_artist.get_visible()
-    assert not canvas._motor_artist.get_visible()
+    assert canvas._box_artist.get_visible()
+    assert canvas._clearance_artist.get_visible()
+    assert all(artist.get_visible() for artist in canvas._margin_artists)
+    assert canvas._ground_artist.get_visible()
+    assert canvas._motor_artist.get_visible()
     assert all(len(artist.get_xdata()) == 0 for artist in canvas._bar_artists)
 
     window.paths.append(flat_walk())
@@ -144,6 +147,22 @@ def test_empty_startup_path_only_and_failed_default_still_renders_linkage(window
     assert not canvas.linkage_visible
     assert len(canvas._margin_artists) == 3
     assert all(artist.get_visible() for artist in canvas._margin_artists)
+
+    # Removing the selected path removes the target curve while keeping the
+    # packaging box, margins, ground line, and motors visible for drawing.
+    window.path_list.setCurrentRow(0)
+    window.remove_selected_path()
+    assert window.paths == []
+    assert len(canvas._path_artists) == 0
+    assert canvas._box_artist.get_visible()
+    assert canvas._clearance_artist.get_visible()
+    assert all(artist.get_visible() for artist in canvas._margin_artists)
+    assert canvas._ground_artist.get_visible()
+    assert canvas._motor_artist.get_visible()
+
+    window.paths.append(flat_walk())
+    window._refresh_path_list()
+    window.refresh_design()
 
     window.show_default_design.setChecked(True)
     assert window.default_report is not None

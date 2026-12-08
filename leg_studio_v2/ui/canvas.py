@@ -371,7 +371,8 @@ class LegCanvas(FigureCanvasQTAgg):
             )[0]
             self._path_artists.append(artist)
 
-        scene_visible = bool(self.paths)
+        box_visible = box is not None
+        mount_visible = mount is not None
         self._box_artist.set_bounds(0.0, 0.0, box.width_mm, box.height_mm)
         self._clearance_artist.set_bounds(
             box.wall_margin_mm,
@@ -386,13 +387,13 @@ class LegCanvas(FigureCanvasQTAgg):
         )
         self._margin_artists[2].set_bounds(box.width_mm - margin, 0.0, margin, box.height_mm)
         for artist in (*self._margin_artists, self._box_artist, self._clearance_artist):
-            artist.set_visible(scene_visible)
-        self._motor_artist.set_visible(scene_visible)
-        self._chassis_artist.set_visible(scene_visible)
-        self._ground_artist.set_visible(scene_visible)
+            artist.set_visible(box_visible)
+        self._motor_artist.set_visible(mount_visible)
+        self._chassis_artist.set_visible(mount_visible)
+        self._ground_artist.set_visible(box_visible)
         self._ground_artist.set_data([0.0, box.width_mm], [0.0, 0.0])
         self._update_motor_artists()
-        if not scene_visible:
+        if not mount_visible:
             self._motor_artist.set_data([], [])
             self._chassis_artist.set_data([], [])
 
