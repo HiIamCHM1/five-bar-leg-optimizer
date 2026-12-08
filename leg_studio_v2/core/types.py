@@ -412,6 +412,7 @@ class OptimizationResult:
     lock_a: bool
     lock_b: bool
     tolerance: FabricationToleranceReport | None = None
+    n_dense_evaluations: int = 0
 
     @property
     def x(self) -> np.ndarray:

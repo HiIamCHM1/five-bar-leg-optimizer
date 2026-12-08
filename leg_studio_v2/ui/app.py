@@ -1154,7 +1154,7 @@ class LegStudioWindow(QMainWindow):
                 elif self.show_default_design.isChecked():
                     candidate = project.mechanism()
                     selected_path = self.paths[self.walk_path_index]
-                    self.default_report = evaluate_paths(candidate, (selected_path,), project.eval_config)
+                    self.default_report = verify_paths(candidate, (selected_path,), project.eval_config)
                     params = candidate
                     report = self.default_report
                     verdict_feasible = self.default_report.strictly_feasible
@@ -1461,6 +1461,7 @@ class LegStudioWindow(QMainWindow):
         result = self.results.get(self.goal_selector.currentText())
         if result is None:
             return
+        self._refresh_link_spinbox_limits(ensure_values=(result.params.a, result.params.b))
         for widget, value in ((self.a_spin, result.params.a), (self.b_spin, result.params.b)):
             widget.blockSignals(True)
             widget.setValue(value)

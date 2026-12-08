@@ -29,10 +29,284 @@ GOAL_LABELS = {
     "balanced": "Balanced",
     "maximize_robustness": "Maximize Robustness",
 }
-# Optimization-only inward offset. Display and verification always use the
-# unmodified hard wall, so a reported 0.00 mm clearance is never rounded into
-# a false feasible verdict.
+# Legacy optimization-only inward offset kept for backward compatibility.
 WALL_SAFETY_EPSILON_MM = 1e-3
+DEFAULT_COARSE_MARGIN_BUFFER = 0.005
+DEFAULT_COARSE_WALL_BUFFER_MM = 0.25
+DENSE_RECOVERY_MAX_EVALS = 40
+DENSE_POLISH_MAX_EVALS = 12
+DENSE_POLISH_MARGIN_CUSHION = 0.001
+DENSE_RECOVERY_MIN_STEP_MM = 0.25
+DENSE_RECOVERY_SCALES = (0.0025, 0.0075, 0.015, 0.03)
+
+
+def _effective_coarse_wall_buffer_mm(
+    config: EvalConfig,
+    initial: MechanismParams,
+    paths: Sequence[TaskPath],
+    requested_buffer_mm: float,
+) -> float:
+    """Compute a box-scaled inward wall buffer for coarse DE without colliding with fixed points."""
+    buffer_mm = float(requested_buffer_mm)
+    if buffer_mm <= 0.0:
+        return 0.0
+    box = config.packaging_box
+    scaled = max(buffer_mm, 0.001 * min(box.width_mm, box.height_mm))
+    x_low, x_high, _y_low, y_high = box.clearance_bounds
+    interior_cap = 0.25 * min(x_high - x_low, y_high - box.y_min)
+    fixed_points = [np.asarray((initial.motor_a, initial.motor_b), dtype=float)]
+    for path in paths:
+        if len(path.points):
+            fixed_points.append(np.asarray(path.points, dtype=float))
+    all_fixed = np.vstack(fixed_points)
+    fixed_clearance = np.minimum.reduce(
+        (
+            all_fixed[:, 0] - x_low,
+            x_high - all_fixed[:, 0],
+            y_high - all_fixed[:, 1],
+        )
+    )
+    min_fixed_clearance = float(np.min(fixed_clearance))
+    if min_fixed_clearance <= 0.0:
+        return 0.0
+    return float(min(scaled, interior_cap, 0.5 * min_fixed_clearance))
+
+
+def _coarse_search_config(config: EvalConfig, coarse_margin_buffer: float) -> EvalConfig:
+    """Return a coarse-search-only config with buffered singularity margin thresholds."""
+    buffer = float(coarse_margin_buffer)
+    if buffer <= 0.0:
+        return config
+    return replace(
+        config,
+        mu1_min=min(1.0, config.mu1_min + buffer),
+        mu2_min=min(1.0, config.mu2_min + buffer),
+    )
+
+
+def _recovery_directions(
+    lock_a: bool,
+    lock_b: bool,
+    reasons: set[str],
+) -> tuple[tuple[int, int], ...]:
+    """Order local recovery directions according to the dominant failure reason."""
+    wall_dominated = "box_wall" in reasons and "reach" not in reasons
+    expand_dominated = bool(reasons & {"margin", "reach", "knee_above_foot", "mode", "degenerate"})
+    if lock_a:
+        return ((0, -1), (0, 1)) if wall_dominated else ((0, 1), (0, -1))
+    if lock_b:
+        return ((-1, 0), (1, 0)) if wall_dominated else ((1, 0), (-1, 0))
+    if wall_dominated:
+        return (
+            (-1, 0),
+            (0, -1),
+            (-1, -1),
+            (-1, 1),
+            (1, -1),
+            (1, 0),
+            (0, 1),
+            (1, 1),
+        )
+    if expand_dominated:
+        return (
+            (1, 0),
+            (0, 1),
+            (1, 1),
+            (1, -1),
+            (-1, 1),
+            (-1, 0),
+            (0, -1),
+            (-1, -1),
+        )
+    return (
+        (1, 0),
+        (0, 1),
+        (-1, 0),
+        (0, -1),
+        (1, 1),
+        (-1, -1),
+        (1, -1),
+        (-1, 1),
+    )
+
+
+def _dense_feasibility_recovery(
+    params: MechanismParams,
+    report: MultiPathReport,
+    verified: MultiPathReport,
+    paths: Sequence[TaskPath],
+    config: EvalConfig,
+    goal: str,
+    *,
+    lock_a: bool,
+    lock_b: bool,
+    check_control: Callable[[], None],
+    max_evals: int = DENSE_RECOVERY_MAX_EVALS,
+) -> tuple[tuple[MechanismParams, MultiPathReport, MultiPathReport] | None, int]:
+    """Recover a true dense-feasible design near a narrowly-failing coarse winner."""
+    if lock_a and lock_b or max_evals <= 0:
+        return None, 0
+
+    a_min, a_max = config.a_bounds
+    b_min, b_max = config.b_bounds
+    seen: set[tuple[float, float]] = {(round(params.a, 9), round(params.b, 9))}
+    evals = 0
+
+    def try_candidate(
+        a_val: float,
+        b_val: float,
+    ) -> tuple[MechanismParams, MultiPathReport, MultiPathReport] | None:
+        nonlocal evals
+        a_c = params.a if lock_a else float(np.clip(a_val, a_min, a_max))
+        b_c = params.b if lock_b else float(np.clip(b_val, b_min, b_max))
+        key = (round(a_c, 9), round(b_c, 9))
+        if key in seen or evals >= max_evals:
+            return None
+        seen.add(key)
+        check_control()
+        candidate = params.with_links(a_c, b_c)
+        cand_verified = verify_paths(candidate, paths, config, goal)
+        evals += 1
+        check_control()
+        if cand_verified.strictly_feasible:
+            cand_report = evaluate_paths(candidate, paths, config, goal)
+            check_control()
+            if cand_report.strictly_feasible:
+                return candidate, cand_report, cand_verified
+        return None
+
+    reasons = set(verified.rejection_reasons) | set(report.rejection_reasons)
+    directions = _recovery_directions(lock_a, lock_b, reasons)
+    best: tuple[MechanismParams, MultiPathReport, MultiPathReport] | None = None
+
+    for scale in DENSE_RECOVERY_SCALES:
+        da = 0.0 if lock_a else max(DENSE_RECOVERY_MIN_STEP_MM, scale * params.a)
+        db = 0.0 if lock_b else max(DENSE_RECOVERY_MIN_STEP_MM, scale * params.b)
+        for sa, sb in directions:
+            if evals >= max_evals:
+                break
+            res = try_candidate(params.a + sa * da, params.b + sb * db)
+            if res is not None and (best is None or res[2].objective < best[2].objective):
+                best = res
+        if best is not None or evals >= max_evals:
+            break
+
+    if best is None or evals >= max_evals:
+        return best, evals
+
+    mu1_cushion = config.mu1_min + DENSE_POLISH_MARGIN_CUSHION
+    mu2_cushion = config.mu2_min + DENSE_POLISH_MARGIN_CUSHION
+    preserve_cushion = (
+        goal == "minimize_size"
+        and best[2].obs_mu1_min >= mu1_cushion
+        and best[2].obs_mu2_min >= mu2_cushion
+    )
+    if lock_a:
+        refine_dirs: tuple[tuple[int, int], ...] = ((0, -1), (0, 1))
+    elif lock_b:
+        refine_dirs = ((-1, 0), (1, 0))
+    elif goal == "minimize_size":
+        refine_dirs = ((-1, -1), (-1, 0), (0, -1), (-1, 1), (1, -1))
+    else:
+        refine_dirs = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1))
+
+    step_frac = 0.005
+    while evals < max_evals and step_frac >= 0.0005:
+        cur_a, cur_b = best[0].a, best[0].b
+        da = 0.0 if lock_a else max(0.1, step_frac * cur_a)
+        db = 0.0 if lock_b else max(0.1, step_frac * cur_b)
+        improved = False
+        for sa, sb in refine_dirs:
+            if evals >= max_evals:
+                break
+            res = try_candidate(cur_a + sa * da, cur_b + sb * db)
+            if res is None:
+                continue
+            if preserve_cushion and (
+                res[2].obs_mu1_min < mu1_cushion or res[2].obs_mu2_min < mu2_cushion
+            ):
+                continue
+            if res[2].objective < best[2].objective:
+                best = res
+                improved = True
+        if not improved:
+            step_frac *= 0.5
+
+    return best, evals
+
+
+def _dense_minimize_size_polish(
+    params: MechanismParams,
+    report: MultiPathReport,
+    verified: MultiPathReport,
+    paths: Sequence[TaskPath],
+    config: EvalConfig,
+    *,
+    lock_a: bool,
+    lock_b: bool,
+    check_control: Callable[[], None],
+    max_evals: int = DENSE_POLISH_MAX_EVALS,
+) -> tuple[tuple[MechanismParams, MultiPathReport, MultiPathReport], int]:
+    """Tighten a buffered minimize_size winner while preserving dense feasibility + cushion."""
+    best = (params, report, verified)
+    if lock_a and lock_b or max_evals <= 0:
+        return best, 0
+
+    mu1_target = config.mu1_min + DENSE_POLISH_MARGIN_CUSHION
+    mu2_target = config.mu2_min + DENSE_POLISH_MARGIN_CUSHION
+    if verified.obs_mu1_min <= mu1_target or verified.obs_mu2_min <= mu2_target:
+        return best, 0
+
+    a_min, a_max = config.a_bounds
+    b_min, b_max = config.b_bounds
+    seen: set[tuple[float, float]] = {(round(params.a, 9), round(params.b, 9))}
+    evals = 0
+
+    if lock_a:
+        directions: tuple[tuple[int, int], ...] = ((0, -1),)
+    elif lock_b:
+        directions = ((-1, 0),)
+    else:
+        directions = ((-1, -1), (-1, 0), (0, -1))
+
+    step_frac = 0.008
+    while evals < max_evals and step_frac >= 0.0005:
+        cur_a, cur_b = best[0].a, best[0].b
+        da = 0.0 if lock_a else max(0.1, step_frac * cur_a)
+        db = 0.0 if lock_b else max(0.1, step_frac * cur_b)
+        step_best: tuple[MechanismParams, MultiPathReport, MultiPathReport] | None = None
+        for sa, sb in directions:
+            if evals >= max_evals:
+                break
+            a_c = cur_a if lock_a else float(np.clip(cur_a + sa * da, a_min, a_max))
+            b_c = cur_b if lock_b else float(np.clip(cur_b + sb * db, b_min, b_max))
+            key = (round(a_c, 9), round(b_c, 9))
+            if key in seen:
+                continue
+            seen.add(key)
+            check_control()
+            candidate = params.with_links(a_c, b_c)
+            cand_verified = verify_paths(candidate, paths, config, "minimize_size")
+            evals += 1
+            check_control()
+            if (
+                cand_verified.strictly_feasible
+                and cand_verified.obs_mu1_min >= mu1_target
+                and cand_verified.obs_mu2_min >= mu2_target
+                and cand_verified.objective < best[2].objective
+            ):
+                cand_report = evaluate_paths(candidate, paths, config, "minimize_size")
+                check_control()
+                if cand_report.strictly_feasible and (
+                    step_best is None or cand_verified.objective < step_best[2].objective
+                ):
+                    step_best = (candidate, cand_report, cand_verified)
+        if step_best is not None:
+            best = step_best
+        else:
+            step_frac *= 0.5
+
+    return best, evals
 
 
 class OptimizationCancelled(RuntimeError):
@@ -80,6 +354,8 @@ def optimize_design(
     tolerance_delta_mm: float | None = None,
     cancel_event: Event | None = None,
     time_limit_s: float | None = None,
+    coarse_margin_buffer: float = DEFAULT_COARSE_MARGIN_BUFFER,
+    coarse_wall_buffer_mm: float = DEFAULT_COARSE_WALL_BUFFER_MM,
     _deadline_s: float | None = None,
 ) -> OptimizationResult:
     """Optimize only unlocked links. Two locks bypass differential evolution."""
@@ -110,6 +386,10 @@ def optimize_design(
         raise ValueError("tolerance must be finite and non-negative")
     if time_limit_s is not None and (not np.isfinite(time_limit_s) or time_limit_s < 0.0):
         raise ValueError("time_limit_s must be finite and non-negative")
+    if not np.isfinite(coarse_margin_buffer) or coarse_margin_buffer < 0.0:
+        raise ValueError("coarse_margin_buffer must be finite and non-negative")
+    if not np.isfinite(coarse_wall_buffer_mm) or coarse_wall_buffer_mm < 0.0:
+        raise ValueError("coarse_wall_buffer_mm must be finite and non-negative")
     if _deadline_s is not None and not np.isfinite(_deadline_s):
         raise ValueError("_deadline_s must be finite")
     seed_values = tuple(int(seed) for seed in seeds)
@@ -129,15 +409,20 @@ def optimize_design(
 
     check_control()
 
+    search_config = _coarse_search_config(config, coarse_margin_buffer)
+    search_wall_buffer_mm = _effective_coarse_wall_buffer_mm(
+        config, initial, paths, coarse_wall_buffer_mm
+    )
+
     def score(a: float, b: float) -> float:
         check_control()
         params = initial.with_links(float(a), float(b))
         report = evaluate_paths(
             params,
             paths,
-            config,
+            search_config,
             goal,
-            wall_safety_epsilon_mm=WALL_SAFETY_EPSILON_MM,
+            wall_safety_epsilon_mm=search_wall_buffer_mm,
         )
         check_control()
         tracker.observe(params, report)
@@ -168,16 +453,46 @@ def optimize_design(
     if tracker.best_params is None or tracker.best_report is None:
         raise RuntimeError("optimization evaluated no candidate")
     params = tracker.best_params
-    # The inward epsilon is private to scoring. Public coarse/dense reports and
-    # both verdicts always use the exact hard wall shown by the UI.
+    # Coarse buffers are private to DE scoring. Public coarse/dense reports and
+    # both verdicts always use the exact unmodified user thresholds and walls.
     report = evaluate_paths(params, paths, config, goal)
     check_control()
     verified = verify_paths(params, paths, config, goal)
     check_control()
+
+    dense_polish_evals = 0
+    if not (lock_a and lock_b):
+        if not (report.strictly_feasible and verified.strictly_feasible):
+            recovered, dense_polish_evals = _dense_feasibility_recovery(
+                params,
+                report,
+                verified,
+                paths,
+                config,
+                goal,
+                lock_a=bool(lock_a),
+                lock_b=bool(lock_b),
+                check_control=check_control,
+            )
+            if recovered is not None:
+                params, report, verified = recovered
+        elif goal == "minimize_size":
+            polished, dense_polish_evals = _dense_minimize_size_polish(
+                params,
+                report,
+                verified,
+                paths,
+                config,
+                lock_a=bool(lock_a),
+                lock_b=bool(lock_b),
+                check_control=check_control,
+            )
+            params, report, verified = polished
+
     runtime = time.perf_counter() - start
     found = bool(report.strictly_feasible)
     dense = bool(verified.strictly_feasible)
-    tolerance = (
+    tolerance_report = (
         check_fabrication_tolerance(params, paths, config, delta_mm=tolerance_delta_mm)
         if check_tolerance
         else None
@@ -192,11 +507,12 @@ def optimize_design(
         report.objective,
         report,
         verified,
-        tracker.count,
+        tracker.count + dense_polish_evals,
         runtime,
         bool(lock_a),
         bool(lock_b),
-        tolerance,
+        tolerance_report,
+        dense_polish_evals,
     )
 
 
