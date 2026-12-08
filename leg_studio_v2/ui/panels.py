@@ -6,19 +6,30 @@ import numpy as np
 from matplotlib.figure import Figure
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
+    QDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
+    QRadioButton,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
+)
+
+from leg_studio_v2.cad_export import (
+    CAD_FORMAT_STEP,
+    CAD_FORMAT_STL_MERGED,
+    CAD_FORMAT_STL_ZIP,
+    CAD_SCOPE_FULL_ASSEMBLY,
+    CAD_SCOPE_LINKS_ONLY,
 )
 
 from leg_studio_v2.core.types import VIOLATION_KEYS
@@ -298,6 +309,121 @@ def format_buckling_sf(peak_compression_n: float, buckling_sf: float) -> str:
     return f"{float(buckling_sf):.3f}"
 
 
+class CADExportDialog(QDialog):
+    """Modal dialog for choosing CAD export scope and format (STEP or STL)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Export CAD (STL / STEP)")
+        self.setModal(True)
+        self.setMinimumWidth(480)
+
+        scope_group = QGroupBox("Export Scope")
+        scope_layout = QVBoxLayout(scope_group)
+        self.scope_links_radio = QRadioButton("Printable Links Only (Link A && Link B)")
+        self.scope_full_radio = QRadioButton("Full 3D Assembly (current pose, Z-stacked)")
+        self.scope_full_radio.setChecked(True)
+        self.include_fasteners_checkbox = QCheckBox("Include bearings, spacers && fasteners")
+        self.include_fasteners_checkbox.setChecked(True)
+        self.include_fasteners_checkbox.setContentsMargins(20, 0, 0, 0)
+        scope_layout.addWidget(self.scope_links_radio)
+        scope_layout.addWidget(self.scope_full_radio)
+        fastener_row = QHBoxLayout()
+        fastener_row.setContentsMargins(22, 0, 0, 0)
+        fastener_row.addWidget(self.include_fasteners_checkbox)
+        scope_layout.addLayout(fastener_row)
+
+        format_group = QGroupBox("File Format")
+        format_layout = QVBoxLayout(format_group)
+        self.format_step_radio = QRadioButton(
+            "STEP Assembly (.step) — Recommended for SolidWorks (movable separate parts)"
+        )
+        self.format_stl_zip_radio = QRadioButton(
+            "STL Separate Parts (.zip) — Individual .stl per part"
+        )
+        self.format_stl_merged_radio = QRadioButton(
+            "STL Single Merged Mesh (.stl) — Combined mesh"
+        )
+        self.format_step_radio.setChecked(True)
+        format_layout.addWidget(self.format_step_radio)
+        format_layout.addWidget(self.format_stl_zip_radio)
+        format_layout.addWidget(self.format_stl_merged_radio)
+
+        self.hint_label = QLabel(
+            "Use STEP (.step) for SolidWorks so each link imports as a separate "
+            "solid part with true cylindrical holes for mating."
+        )
+        self.hint_label.setWordWrap(True)
+        self.hint_label.setStyleSheet(
+            f"background-color: {COLORS.INFO_BACKGROUND}; color: {COLORS.INFO}; "
+            f"border: 1px solid {COLORS.BORDER}; border-radius: 4px; padding: 8px;"
+        )
+
+        self.export_button = QPushButton("Export...")
+        self.export_button.setDefault(True)
+        self.cancel_button = QPushButton("Cancel")
+        self.export_button.clicked.connect(self.accept)
+        self.cancel_button.clicked.connect(self.reject)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.export_button)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+        layout.addWidget(scope_group)
+        layout.addWidget(format_group)
+        layout.addWidget(self.hint_label)
+        layout.addLayout(buttons)
+
+        self.scope_links_radio.toggled.connect(self._sync_controls)
+        self.scope_full_radio.toggled.connect(self._sync_controls)
+        self._sync_controls()
+
+    def _sync_controls(self) -> None:
+        self.include_fasteners_checkbox.setEnabled(self.scope_full_radio.isChecked())
+
+    def selected_scope(self) -> str:
+        if self.scope_links_radio.isChecked():
+            return CAD_SCOPE_LINKS_ONLY
+        return CAD_SCOPE_FULL_ASSEMBLY
+
+    def selected_format(self) -> str:
+        if self.format_step_radio.isChecked():
+            return CAD_FORMAT_STEP
+        if self.format_stl_zip_radio.isChecked():
+            return CAD_FORMAT_STL_ZIP
+        return CAD_FORMAT_STL_MERGED
+
+    def include_fasteners(self) -> bool:
+        return bool(
+            self.scope_full_radio.isChecked()
+            and self.include_fasteners_checkbox.isChecked()
+        )
+
+    def default_filename(self) -> str:
+        stem = (
+            "five_bar_leg_links"
+            if self.selected_scope() == CAD_SCOPE_LINKS_ONLY
+            else "five_bar_leg_assembly"
+        )
+        fmt = self.selected_format()
+        if fmt == CAD_FORMAT_STEP:
+            return f"{stem}.step"
+        if fmt == CAD_FORMAT_STL_ZIP:
+            return f"{stem}_stl_parts.zip"
+        return f"{stem}.stl"
+
+    def file_filter(self) -> str:
+        fmt = self.selected_format()
+        if fmt == CAD_FORMAT_STEP:
+            return "STEP Assembly (*.step *.stp)"
+        if fmt == CAD_FORMAT_STL_ZIP:
+            return "STL Separate Parts Archive (*.zip)"
+        return "STL Mesh (*.stl)"
+
+
 class ExportPanel(QWidget):
     motor_export_requested = Signal()
     stl_export_requested = Signal()
@@ -331,13 +457,17 @@ class ExportPanel(QWidget):
         self.top_splitter.setSizes((500, 500))
 
         motor_button = QPushButton("Export Motor Control (CSV/JSON)")
-        stl_button = QPushButton("Export Printable Links (.stl)")
+        stl_button = QPushButton("Export CAD (STL / STEP)...")
+        stl_button.setToolTip(
+            "Export printable links or the full Z-stacked 3D assembly as STEP (.step) for SolidWorks or STL (.stl / .zip)."
+        )
         project_button = QPushButton("Export Project (.json)")
         motor_button.clicked.connect(self.motor_export_requested)
         stl_button.clicked.connect(self.stl_export_requested)
         project_button.clicked.connect(self.project_export_requested)
         self.motor_export_button = motor_button
         self.stl_export_button = stl_button
+        self.cad_export_button = stl_button
         self.project_export_button = project_button
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)

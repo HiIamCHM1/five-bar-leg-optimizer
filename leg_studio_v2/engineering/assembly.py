@@ -395,62 +395,51 @@ def build_assembly_geometry(
     segments_per_half: int = 16,
 ) -> AssemblyGeometry:
     """Build separate watertight parts; invalid poses still produce finite hardware."""
+    from leg_studio_v2.cad_export import (
+        CAD_SCOPE_FULL_ASSEMBLY,
+        build_assembly_parts,
+        part_spec_to_triangles,
+    )
+
     dimensions = dimensions or AssemblyDimensions()
     pose = _sanitize_pose(params, pose or _fallback_pose(params))
     stack = dimensions.z_stack()
-    t = dimensions.link_thickness_mm
-    plate = dimensions.plate_thickness_mm
     a = np.asarray(pose.motor_a, dtype=float)
     b = np.asarray(pose.motor_b, dtype=float)
     e = np.asarray(pose.knee_left, dtype=float)
     f = np.asarray(pose.knee_right, dtype=float)
     p = np.asarray(pose.foot, dtype=float)
-    components: dict[str, np.ndarray] = {}
 
-    pad = max(dimensions.motor_diameter_mm * 0.58, dimensions.link_width_mm)
-    x0, x1 = min(a[0], b[0]) - pad, max(a[0], b[0]) + pad
-    y0, y1 = min(a[1], b[1]) - pad * 0.55, max(a[1], b[1]) + pad * 0.55
-    components["hip_back_plate"] = _box(x0, x1, y0, y1, -plate, 0.0)
-    components["hip_front_plate"] = _box(
-        x0, x1, y0, y1, stack.z_front, stack.z_front + plate
+    parts = build_assembly_parts(
+        params,
+        pose,
+        dimensions,
+        scope=CAD_SCOPE_FULL_ASSEMBLY,
+        include_fasteners=True,
     )
-    motor_radius = dimensions.motor_diameter_mm / 2.0
-    for name, center in (("motor_a", a), ("motor_b", b)):
-        components[name] = _cylinder(center, motor_radius, -plate - dimensions.motor_length_mm, -plate)
-
-    for name, start, end, length, z in (
-        ("a_L", a, e, params.a, stack.z_prox),
-        ("a_R", b, f, params.a, stack.z_prox),
-        ("b_L", e, p, params.b, stack.z_dist_left),
-        ("b_R", f, p, params.b, stack.z_dist_right),
-    ):
-        components[name] = _dogbone(start, end, length, z, dimensions, segments_per_half)
-
-    joint_points = (a, b, e, f, p)
-    pin_radius = dimensions.bore_diameter_mm / 2.0
-    bearing_radius = dimensions.bearing_outer_diameter_mm / 2.0
-    pins = []
-    bearings = []
-    spacers = []
-    washers = []
-    for point, joint in zip(joint_points, stack.joints):
-        pins.append(
-            _cylinder(point, pin_radius, joint.pin_z_min, joint.pin_z_max, segments=16)
+    grouped: dict[str, list[np.ndarray]] = {
+        "hip_back_plate": [],
+        "hip_front_plate": [],
+        "motor_a": [],
+        "motor_b": [],
+        "a_L": [],
+        "a_R": [],
+        "b_L": [],
+        "b_R": [],
+        "joint_pins": [],
+        "joint_bearings": [],
+        "joint_spacers": [],
+        "joint_washers": [],
+    }
+    for part in parts:
+        grouped[part.viewer_group].append(
+            part_spec_to_triangles(part, segments_per_half=segments_per_half)
         )
-        for z0, z1 in joint.bearing_ranges:
-            bearings.append(_cylinder(point, bearing_radius, z0, z1, segments=16))
-        for z0, z1 in joint.spacer_ranges:
-            spacers.append(
-                _cylinder(point, bearing_radius * 0.60, z0, z1, segments=16)
-            )
-        if joint.washer_range is not None:
-            washers.append(
-                _cylinder(point, bearing_radius * 0.60, *joint.washer_range, segments=16)
-            )
-    components["joint_pins"] = np.concatenate(tuple(pins), axis=0)
-    components["joint_bearings"] = np.concatenate(tuple(bearings), axis=0)
-    components["joint_spacers"] = np.concatenate(tuple(spacers), axis=0)
-    components["joint_washers"] = np.concatenate(tuple(washers), axis=0)
+    components: dict[str, np.ndarray] = {
+        group: (arrays[0] if len(arrays) == 1 else np.concatenate(tuple(arrays), axis=0))
+        for group, arrays in grouped.items()
+        if arrays
+    }
     return AssemblyGeometry(
         components,
         {"motor_a": a, "motor_b": b, "knee_left": e, "knee_right": f, "foot": p},

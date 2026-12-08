@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -67,6 +68,15 @@ from leg_studio_v2.core.types import (
 )
 from leg_studio_v2.engineering.libraries import load_hardware_library, load_material_library, load_motor_catalog
 from leg_studio_v2.engineering.motor_control import export_motor_control, generate_multi_speed
+from leg_studio_v2.cad_export import (
+    CADExportResult,
+    CAD_FORMAT_STEP,
+    CAD_FORMAT_STL_MERGED,
+    CAD_FORMAT_STL_ZIP,
+    CAD_SCOPE_FULL_ASSEMBLY,
+    CadQueryUnavailableError,
+    export_cad,
+)
 from leg_studio_v2.engineering.assembly import (
     build_assembly_geometry,
     dimensions_from_context,
@@ -76,7 +86,7 @@ from leg_studio_v2.engineering.stl_export import export_link_stls
 from leg_studio_v2.engineering.structural import analyze_structure
 
 from .canvas import LegCanvas
-from .panels import ExportPanel, MarginsPanel, MeasurementsPanel, ViolationsPanel
+from .panels import CADExportDialog, ExportPanel, MarginsPanel, MeasurementsPanel, ViolationsPanel
 from .theme import (
     apply_theme,
     configure_combo_box,
@@ -1798,12 +1808,95 @@ class LegStudioWindow(QMainWindow):
         if directory:
             self.export_motor_profiles(directory)
 
-    def export_stl_dialog(self) -> None:
-        directory = QFileDialog.getExistingDirectory(
-            self, "Export printable links", options=file_dialog_options(directory=True)
+    def export_cad_file(
+        self,
+        destination: str | Path,
+        *,
+        fmt: str = CAD_FORMAT_STEP,
+        scope: str = CAD_SCOPE_FULL_ASSEMBLY,
+        include_fasteners: bool = True,
+    ) -> CADExportResult:
+        self._warn_if_infeasible_export()
+        try:
+            report = self._compute_structural_for_export()
+        except ValueError:
+            report = None
+        result = self.results.get(self.goal_selector.currentText())
+        project = self.current_project()
+        params = result.params if result is not None else project.mechanism()
+        simulator = self.export_panel.simulator
+        geometry = self.export_panel.assembly_view.current_geometry
+        dimensions = dimensions_from_context(project.manufacturing, report, project.motor)
+        pose = geometry.pose() if (geometry is not None and simulator.params == params) else None
+        return export_cad(
+            params,
+            destination,
+            fmt=fmt,
+            scope=scope,
+            pose=pose,
+            dimensions=dimensions,
+            include_fasteners=include_fasteners,
         )
-        if directory:
-            self.export_printable_links(directory)
+
+    def export_stl_dialog(self) -> None:
+        dialog = CADExportDialog(self)
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        scope = dialog.selected_scope()
+        fmt = dialog.selected_format()
+        include_fasteners = dialog.include_fasteners()
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export CAD",
+            dialog.default_filename(),
+            dialog.file_filter(),
+            options=file_dialog_options(),
+        )
+        if not target:
+            return
+        try:
+            export_result = self.export_cad_file(
+                target,
+                fmt=fmt,
+                scope=scope,
+                include_fasteners=include_fasteners,
+            )
+        except CadQueryUnavailableError as exc:
+            QMessageBox.warning(
+                self,
+                "STEP Export Unavailable",
+                f"{exc}",
+            )
+            return
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "CAD Export Failed",
+                f"Could not export CAD file:\n{exc}",
+            )
+            return
+        format_labels = {
+            CAD_FORMAT_STEP: "STEP Assembly (.step)",
+            CAD_FORMAT_STL_ZIP: "STL Separate Parts (.zip)",
+            CAD_FORMAT_STL_MERGED: "STL Single Merged Mesh (.stl)",
+        }
+        scope_label = (
+            "Full 3D Assembly (Z-stacked)"
+            if export_result.scope == CAD_SCOPE_FULL_ASSEMBLY
+            else "Printable Links Only (Link A & Link B)"
+        )
+        QMessageBox.information(
+            self,
+            "CAD Export Complete",
+            (
+                f"Saved: {export_result.path}\n"
+                f"Format: {format_labels.get(export_result.format, export_result.format)}\n"
+                f"Scope: {scope_label}\n"
+                f"Exported components: {export_result.component_count}"
+            ),
+        )
+
+    export_cad_dialog = export_stl_dialog
 
     def save_project_dialog(self) -> None:
         target, _ = QFileDialog.getSaveFileName(
