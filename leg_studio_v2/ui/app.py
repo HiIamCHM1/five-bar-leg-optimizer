@@ -352,9 +352,14 @@ class LegStudioWindow(QMainWindow):
             page_scroll.setWidgetResizable(True)
         splitter.addWidget(scroll)
         self.sidebar_scroll = scroll
+        self.main_splitter = splitter
+        self._sidebar_prev_visible = True
+        self._sidebar_prev_sizes: list[int] | None = None
+        self._on_comparison_tab = False
         splitter.addWidget(self.tabs)
         splitter.setStretchFactor(1, 1)
         self.setCentralWidget(splitter)
+        self.tabs.currentChanged.connect(self._on_main_tab_changed)
         for combo in self.findChildren(QComboBox):
             configure_combo_box(combo)
         self.animation_timer = QTimer(self)
@@ -696,10 +701,38 @@ class LegStudioWindow(QMainWindow):
         self.export_panel.project_export_requested.connect(self.save_project_dialog)
         self.tabs.addTab(self.export_panel, "Load Capacity, Assembly BOM && Exports")
         self.comparison_tab = DesignComparisonTab(
-            lambda: capture_current_design_for_comparison(self)
+            lambda: capture_current_design_for_comparison(self),
+            toggle_sidebar_callback=self.set_main_sidebar_visible,
         )
         self.tabs.addTab(self.comparison_tab, "Design Comparison")
         configure_tab_widget(self.tabs)
+
+    def _on_main_tab_changed(self, index: int) -> None:
+        if not hasattr(self, "sidebar_scroll") or not hasattr(self, "comparison_tab"):
+            return
+        is_comp = self.tabs.widget(index) is self.comparison_tab
+        if is_comp and not self._on_comparison_tab:
+            self._sidebar_prev_visible = not self.sidebar_scroll.isHidden()
+            sizes = self.main_splitter.sizes() if hasattr(self, "main_splitter") else []
+            if sizes and any(s > 0 for s in sizes):
+                self._sidebar_prev_sizes = list(sizes)
+            self.sidebar_scroll.setVisible(False)
+            self.comparison_tab.set_sidebar_toggle_state(False)
+            self._on_comparison_tab = True
+        elif not is_comp and self._on_comparison_tab:
+            self.sidebar_scroll.setVisible(self._sidebar_prev_visible)
+            if self._sidebar_prev_visible and self._sidebar_prev_sizes and hasattr(self, "main_splitter"):
+                self.main_splitter.setSizes(self._sidebar_prev_sizes)
+            self._on_comparison_tab = False
+
+    def set_main_sidebar_visible(self, visible: bool) -> None:
+        if not hasattr(self, "sidebar_scroll"):
+            return
+        self.sidebar_scroll.setVisible(bool(visible))
+        if visible and self._sidebar_prev_sizes and hasattr(self, "main_splitter"):
+            self.main_splitter.setSizes(self._sidebar_prev_sizes)
+        if hasattr(self, "comparison_tab"):
+            self.comparison_tab.set_sidebar_toggle_state(bool(visible))
 
     def _build_goal_comparison_panel(self) -> QGroupBox:
         group = QGroupBox("Compare Optimized Goals")

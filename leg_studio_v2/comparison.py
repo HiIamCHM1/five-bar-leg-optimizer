@@ -123,31 +123,56 @@ def _optional_str(value: Any) -> str | None:
 
 
 @lru_cache(maxsize=1)
-def _motor_catalog_metadata() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    """Return raw motor catalog rows indexed by motor_id and by model name."""
+def _motor_catalog_metadata() -> tuple[
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, Any]],
+]:
+    """Return raw motor catalog rows indexed by motor_id, model, lowercase model, and lowercase part_number."""
     by_id: dict[str, dict[str, Any]] = {}
     by_model: dict[str, dict[str, Any]] = {}
+    by_model_lower: dict[str, dict[str, Any]] = {}
+    by_part_lower: dict[str, dict[str, Any]] = {}
     catalog_path = DATA_DIR / "motor_catalog.csv"
     if not catalog_path.exists():
-        return by_id, by_model
+        return by_id, by_model, by_model_lower, by_part_lower
     with catalog_path.open("r", newline="", encoding="utf-8-sig") as handle:
         for row in csv.DictReader(handle):
             motor_id = (row.get("motor_id") or "").strip()
             model = (row.get("model") or "").strip()
+            part_number = (row.get("part_number") or "").strip()
             if motor_id:
                 by_id[motor_id] = row
             if model:
                 by_model[model] = row
-    return by_id, by_model
+                by_model_lower[model.lower()] = row
+            if part_number:
+                by_part_lower[part_number.lower()] = row
+    return by_id, by_model, by_model_lower, by_part_lower
+
+
+def _lookup_catalog_row(
+    motor_id: str | None = None,
+    model_name: str | None = None,
+) -> dict[str, Any] | None:
+    by_id, by_model, by_model_lower, by_part_lower = _motor_catalog_metadata()
+    if motor_id and motor_id in by_id:
+        return by_id[motor_id]
+    if model_name:
+        cleaned = model_name.strip()
+        if cleaned in by_model:
+            return by_model[cleaned]
+        lowered = cleaned.lower()
+        if lowered in by_model_lower:
+            return by_model_lower[lowered]
+        if lowered in by_part_lower:
+            return by_part_lower[lowered]
+    return None
 
 
 def _catalog_row_for_motor(motor: MotorSelection) -> dict[str, Any] | None:
-    by_id, by_model = _motor_catalog_metadata()
-    if motor.motor_id and motor.motor_id in by_id:
-        return by_id[motor.motor_id]
-    if motor.name and motor.name in by_model:
-        return by_model[motor.name]
-    return None
+    return _lookup_catalog_row(motor.motor_id, motor.name)
 
 
 def _format_actuator_type(raw: str | None) -> str | None:
@@ -209,23 +234,73 @@ def evaluate_motor_limit_status(
     return True, "PASS"
 
 
+def compute_motor_headroom_metrics(
+    *,
+    rated_peak_torque_nm: float | None,
+    max_rpm: float | None,
+    motor_a_peak_torque_nm: float | None,
+    motor_b_peak_torque_nm: float | None,
+    motor_a_peak_rpm: float | None,
+    motor_b_peak_rpm: float | None,
+) -> dict[str, float | None]:
+    """Compute worst-case motor torque/speed utilization and headroom metrics."""
+    torques = [v for v in (motor_a_peak_torque_nm, motor_b_peak_torque_nm) if v is not None]
+    rpms = [v for v in (motor_a_peak_rpm, motor_b_peak_rpm) if v is not None]
+    req_peak_torque = max(torques) if torques else None
+    req_peak_rpm = max(rpms) if rpms else None
+
+    if req_peak_torque is not None and rated_peak_torque_nm is not None and rated_peak_torque_nm > 0.0:
+        peak_torque_utilization_pct: float | None = 100.0 * req_peak_torque / rated_peak_torque_nm
+    else:
+        peak_torque_utilization_pct = None
+
+    if req_peak_torque is not None and req_peak_torque > 0.0 and rated_peak_torque_nm is not None and rated_peak_torque_nm > 0.0:
+        torque_headroom_x: float | None = rated_peak_torque_nm / req_peak_torque
+    else:
+        torque_headroom_x = None
+
+    if req_peak_rpm is not None and max_rpm is not None and max_rpm > 0.0:
+        peak_speed_utilization_pct: float | None = 100.0 * req_peak_rpm / max_rpm
+    else:
+        peak_speed_utilization_pct = None
+
+    if req_peak_rpm is not None and max_rpm is not None:
+        speed_headroom_rpm: float | None = max_rpm - req_peak_rpm
+    else:
+        speed_headroom_rpm = None
+
+    return {
+        "peak_torque_utilization_pct": peak_torque_utilization_pct,
+        "torque_headroom_x": torque_headroom_x,
+        "peak_speed_utilization_pct": peak_speed_utilization_pct,
+        "speed_headroom_rpm": speed_headroom_rpm,
+    }
+
+
 def _build_motor_dict(motor: MotorSelection) -> dict[str, Any]:
     selected = bool(motor.motor_id is not None or motor.custom)
     if not selected:
         return {
             "selected": False,
+            "motor_id": None,
             "brand": None,
             "manufacturer": None,
             "model": None,
             "name": None,
+            "motor_type": None,
             "category": None,
             "type": None,
             "kv": None,
             "dimensions_mm": "N/A",
+            "rated_peak_torque_nm": None,
+            "rated_continuous_torque_nm": None,
             "peak_torque_nm_limit": None,
             "cont_torque_nm_limit": None,
+            "max_rpm": None,
             "max_rpm_limit": None,
             "mass_g": None,
+            "voltage_v": None,
+            "gear_ratio": None,
             "price_usd": None,
         }
     row = _catalog_row_for_motor(motor)
@@ -250,23 +325,32 @@ def _build_motor_dict(motor: MotorSelection) -> dict[str, Any]:
     if rpm_limit is None and row is not None:
         rpm_limit = _finite_float(row.get("max_speed_rpm") or row.get("no_load_speed_rpm"))
     mass_g = _finite_float(row.get("mass_g")) if row else None
+    voltage_v = _finite_float(row.get("rated_voltage_v")) if row else None
+    gear_ratio = _optional_str(row.get("gear_ratio")) if row else None
     price_usd = None
     if row is not None and (row.get("currency") or "").strip().upper() in ("", "USD"):
         price_usd = _finite_float(row.get("price"))
     return {
         "selected": True,
+        "motor_id": _optional_str(motor.motor_id) or (_optional_str(row.get("motor_id")) if row else None),
         "brand": brand,
         "manufacturer": brand,
         "model": model,
         "name": model,
+        "motor_type": category,
         "category": category,
         "type": category,
         "kv": kv,
         "dimensions_mm": dims,
+        "rated_peak_torque_nm": peak_limit,
+        "rated_continuous_torque_nm": cont_limit,
         "peak_torque_nm_limit": peak_limit,
         "cont_torque_nm_limit": cont_limit,
+        "max_rpm": rpm_limit,
         "max_rpm_limit": rpm_limit,
         "mass_g": mass_g,
+        "voltage_v": voltage_v,
+        "gear_ratio": gear_ratio,
         "price_usd": price_usd,
     }
 
@@ -350,8 +434,16 @@ def build_comparison_snapshot(
 
     within_limits, limit_status = evaluate_motor_limit_status(
         motor_selected=bool(motor_dict["selected"]),
-        peak_torque_limit=motor_dict["peak_torque_nm_limit"],
-        max_rpm_limit=motor_dict["max_rpm_limit"],
+        peak_torque_limit=motor_dict["rated_peak_torque_nm"],
+        max_rpm_limit=motor_dict["max_rpm"],
+        motor_a_peak_torque_nm=a_peak_tau,
+        motor_b_peak_torque_nm=b_peak_tau,
+        motor_a_peak_rpm=a_peak_rpm,
+        motor_b_peak_rpm=b_peak_rpm,
+    )
+    headroom = compute_motor_headroom_metrics(
+        rated_peak_torque_nm=motor_dict["rated_peak_torque_nm"],
+        max_rpm=motor_dict["max_rpm"],
         motor_a_peak_torque_nm=a_peak_tau,
         motor_b_peak_torque_nm=b_peak_tau,
         motor_a_peak_rpm=a_peak_rpm,
@@ -425,6 +517,10 @@ def build_comparison_snapshot(
             "motor_b_peak_torque_nm": b_peak_tau,
             "motor_b_rms_torque_nm": b_rms_tau,
             "motor_b_peak_rpm": b_peak_rpm,
+            "peak_torque_utilization_pct": headroom["peak_torque_utilization_pct"],
+            "torque_headroom_x": headroom["torque_headroom_x"],
+            "peak_speed_utilization_pct": headroom["peak_speed_utilization_pct"],
+            "speed_headroom_rpm": headroom["speed_headroom_rpm"],
             "within_motor_limits": within_limits,
             "limit_status_text": limit_status,
         },
@@ -641,21 +737,75 @@ def _normalize_snapshot(raw: Mapping[str, Any], fallback_label: str) -> dict[str
     if l_mm is None and a_mm is not None and b_mm is not None:
         l_mm = 2.0 * (a_mm + b_mm)
 
+    motor_id = _optional_str(mot.get("motor_id"))
     brand = _optional_str(mot.get("brand") or mot.get("manufacturer"))
     model = _optional_str(mot.get("model") or mot.get("name"))
-    category = _optional_str(mot.get("category") or mot.get("type"))
-    selected = bool(mot.get("selected", bool(model)))
+    category = _optional_str(mot.get("motor_type") or mot.get("category") or mot.get("type"))
+    selected = bool(mot.get("selected", bool(model or motor_id)))
+
+    # Graceful catalog backfill for older V2 JSONs that only saved motor name/model
+    row = _lookup_catalog_row(motor_id, model) if selected else None
+    if row is not None:
+        if motor_id is None:
+            motor_id = _optional_str(row.get("motor_id"))
+        if brand is None:
+            brand = _optional_str(row.get("manufacturer"))
+        if model is None:
+            model = _optional_str(row.get("model"))
+        if category is None:
+            category = _format_actuator_type(_optional_str(row.get("actuator_type")))
+
+    kv = _finite_float(mot.get("kv"))
+    if kv is None and row is not None:
+        kv = _finite_float(row.get("kv") or row.get("kv_rpm_per_v"))
+
+    dims = _optional_str(mot.get("dimensions_mm"))
+    if dims is None and row is not None:
+        dims = _optional_str(row.get("size_mm"))
+    dims = dims or "N/A"
+
+    peak_limit = _finite_float(mot.get("rated_peak_torque_nm"))
+    if peak_limit is None:
+        peak_limit = _finite_float(mot.get("peak_torque_nm_limit"))
+    if peak_limit is None and row is not None:
+        peak_limit = _finite_float(row.get("peak_torque_nm") or row.get("stall_torque_nm"))
+
+    cont_limit = _finite_float(mot.get("rated_continuous_torque_nm"))
+    if cont_limit is None:
+        cont_limit = _finite_float(mot.get("cont_torque_nm_limit"))
+    if cont_limit is None and row is not None:
+        cont_limit = _finite_float(row.get("continuous_torque_nm"))
+
+    rpm_limit = _finite_float(mot.get("max_rpm"))
+    if rpm_limit is None:
+        rpm_limit = _finite_float(mot.get("max_rpm_limit"))
+    if rpm_limit is None and row is not None:
+        rpm_limit = _finite_float(row.get("max_speed_rpm") or row.get("no_load_speed_rpm"))
+
+    mass_g = _finite_float(mot.get("mass_g"))
+    if mass_g is None and row is not None:
+        mass_g = _finite_float(row.get("mass_g"))
+
+    voltage_v = _finite_float(mot.get("voltage_v"))
+    if voltage_v is None and row is not None:
+        voltage_v = _finite_float(row.get("rated_voltage_v"))
+
+    gear_ratio = _optional_str(mot.get("gear_ratio"))
+    if gear_ratio is None and row is not None:
+        gear_ratio = _optional_str(row.get("gear_ratio"))
+
+    price_usd = _finite_float(mot.get("price_usd"))
+    if price_usd is None and row is not None and (row.get("currency") or "").strip().upper() in ("", "USD"):
+        price_usd = _finite_float(row.get("price"))
 
     a_peak_tau = _finite_float(perf.get("motor_a_peak_torque_nm"))
     b_peak_tau = _finite_float(perf.get("motor_b_peak_torque_nm"))
     a_peak_rpm = _finite_float(perf.get("motor_a_peak_rpm"))
     b_peak_rpm = _finite_float(perf.get("motor_b_peak_rpm"))
-    peak_limit = _finite_float(mot.get("peak_torque_nm_limit"))
-    rpm_limit = _finite_float(mot.get("max_rpm_limit"))
 
     within_limits = perf.get("within_motor_limits")
     limit_text = _optional_str(perf.get("limit_status_text"))
-    if limit_text is None:
+    if limit_text is None or (limit_text == "Limits N/A" and (peak_limit is not None or rpm_limit is not None)):
         within_limits, limit_text = evaluate_motor_limit_status(
             motor_selected=selected,
             peak_torque_limit=peak_limit,
@@ -665,6 +815,27 @@ def _normalize_snapshot(raw: Mapping[str, Any], fallback_label: str) -> dict[str
             motor_a_peak_rpm=a_peak_rpm,
             motor_b_peak_rpm=b_peak_rpm,
         )
+
+    headroom = compute_motor_headroom_metrics(
+        rated_peak_torque_nm=peak_limit,
+        max_rpm=rpm_limit,
+        motor_a_peak_torque_nm=a_peak_tau,
+        motor_b_peak_torque_nm=b_peak_tau,
+        motor_a_peak_rpm=a_peak_rpm,
+        motor_b_peak_rpm=b_peak_rpm,
+    )
+    peak_torque_util = _finite_float(perf.get("peak_torque_utilization_pct"))
+    if peak_torque_util is None:
+        peak_torque_util = headroom["peak_torque_utilization_pct"]
+    torque_headroom = _finite_float(perf.get("torque_headroom_x"))
+    if torque_headroom is None:
+        torque_headroom = headroom["torque_headroom_x"]
+    peak_speed_util = _finite_float(perf.get("peak_speed_utilization_pct"))
+    if peak_speed_util is None:
+        peak_speed_util = headroom["peak_speed_utilization_pct"]
+    speed_headroom = _finite_float(perf.get("speed_headroom_rpm"))
+    if speed_headroom is None:
+        speed_headroom = headroom["speed_headroom_rpm"]
 
     label = _optional_str(raw.get("design_label")) or fallback_label
     return {
@@ -697,19 +868,26 @@ def _normalize_snapshot(raw: Mapping[str, Any], fallback_label: str) -> dict[str
         },
         "motor": {
             "selected": selected,
+            "motor_id": motor_id,
             "brand": brand,
             "manufacturer": brand,
             "model": model,
             "name": model,
+            "motor_type": category,
             "category": category,
             "type": category,
-            "kv": _finite_float(mot.get("kv")),
-            "dimensions_mm": _optional_str(mot.get("dimensions_mm")) or "N/A",
+            "kv": kv,
+            "dimensions_mm": dims,
+            "rated_peak_torque_nm": peak_limit,
+            "rated_continuous_torque_nm": cont_limit,
             "peak_torque_nm_limit": peak_limit,
-            "cont_torque_nm_limit": _finite_float(mot.get("cont_torque_nm_limit")),
+            "cont_torque_nm_limit": cont_limit,
+            "max_rpm": rpm_limit,
             "max_rpm_limit": rpm_limit,
-            "mass_g": _finite_float(mot.get("mass_g")),
-            "price_usd": _finite_float(mot.get("price_usd")),
+            "mass_g": mass_g,
+            "voltage_v": voltage_v,
+            "gear_ratio": gear_ratio,
+            "price_usd": price_usd,
         },
         "motor_performance": {
             "speed_scale": _finite_float(perf.get("speed_scale")),
@@ -722,6 +900,10 @@ def _normalize_snapshot(raw: Mapping[str, Any], fallback_label: str) -> dict[str
             "motor_b_peak_torque_nm": b_peak_tau,
             "motor_b_rms_torque_nm": _finite_float(perf.get("motor_b_rms_torque_nm")),
             "motor_b_peak_rpm": b_peak_rpm,
+            "peak_torque_utilization_pct": peak_torque_util,
+            "torque_headroom_x": torque_headroom,
+            "peak_speed_utilization_pct": peak_speed_util,
+            "speed_headroom_rpm": speed_headroom,
             "within_motor_limits": within_limits,
             "limit_status_text": limit_text,
         },
@@ -965,19 +1147,56 @@ def _fmt_motor_brand_model(design: ComparisonDesign) -> str:
     return model or brand or "N/A"
 
 
-def _fmt_motor_type_kv(design: ComparisonDesign) -> str:
+def _fmt_motor_type_kv_gear(design: ComparisonDesign) -> str:
     m = design.snapshot["motor"]
     if not m.get("selected"):
         return "N/A"
-    cat = _optional_str(m.get("category") or m.get("type"))
-    kv = _finite_float(m.get("kv"))
-    if cat and kv is not None:
-        return f"{cat} | {kv:g} kV"
+    parts: list[str] = []
+    cat = _optional_str(m.get("motor_type") or m.get("category") or m.get("type"))
     if cat:
-        return cat
+        parts.append(cat)
+    kv = _finite_float(m.get("kv"))
     if kv is not None:
-        return f"{kv:g} kV"
-    return "N/A"
+        parts.append(f"{kv:g} kV")
+    gear = _optional_str(m.get("gear_ratio"))
+    if gear:
+        parts.append(gear)
+    return " | ".join(parts) if parts else "N/A"
+
+
+def _fmt_motor_mass_pair(design: ComparisonDesign) -> str:
+    m = design.snapshot["motor"]
+    if not m.get("selected"):
+        return "N/A"
+    mass = _finite_float(m.get("mass_g"))
+    if mass is None:
+        return "N/A"
+    pair = 2.0 * mass
+    if math.isclose(mass, round(mass), abs_tol=1e-6):
+        return f"{mass:.0f} / {pair:.0f}"
+    return f"{mass:.1f} / {pair:.1f}"
+
+
+def _fmt_motor_size(design: ComparisonDesign) -> str:
+    m = design.snapshot["motor"]
+    if not m.get("selected"):
+        return "N/A"
+    return _optional_str(m.get("dimensions_mm")) or "N/A"
+
+
+def _fmt_motor_limit_verdict(design: ComparisonDesign) -> str:
+    m = design.snapshot["motor"]
+    if not m.get("selected"):
+        return "NO MOTOR"
+    raw = _optional_str(design.snapshot["motor_performance"].get("limit_status_text"))
+    if raw is None:
+        return "N/A"
+    upper = raw.upper()
+    if upper == "NO MOTOR SELECTED":
+        return "NO MOTOR"
+    if upper == "EXCEEDS TORQUE & RPM":
+        return "EXCEEDS BOTH"
+    return raw
 
 
 def _fmt_speed_period(design: ComparisonDesign) -> str:
@@ -991,63 +1210,260 @@ def _fmt_speed_period(design: ComparisonDesign) -> str:
     return f"{s_txt} ({p_txt})"
 
 
-RowSpec = tuple[str, str, Callable[[ComparisonDesign], str]]
+def _motor_peak_or_cont_torque(design: ComparisonDesign) -> float | None:
+    m = design.snapshot["motor"]
+    val = _finite_float(m.get("rated_peak_torque_nm"))
+    if val is None:
+        val = _finite_float(m.get("peak_torque_nm_limit"))
+    if val is None:
+        val = _finite_float(m.get("rated_continuous_torque_nm") or m.get("cont_torque_nm_limit"))
+    return val
 
-COMPARISON_ROWS: tuple[RowSpec, ...] = (
+
+def _motor_max_rpm(design: ComparisonDesign) -> float | None:
+    m = design.snapshot["motor"]
+    val = _finite_float(m.get("max_rpm"))
+    if val is None:
+        val = _finite_float(m.get("max_rpm_limit"))
+    return val
+
+
+def _is_gt(value: float | None, threshold: float) -> bool:
+    return value is not None and value > threshold + 1e-9
+
+
+def _is_lt(value: float | None, threshold: float) -> bool:
+    return value is not None and value < threshold - 1e-9
+
+
+@dataclass(frozen=True, slots=True)
+class ComparisonRowSpec:
+    """Metadata for one metric row in the side-by-side comparison table."""
+
+    section: str
+    metric: str
+    formatter: Callable[[ComparisonDesign], str]
+    direction: str | None = None  # "lower" | "higher" | "qualitative" | "verdict" | None
+    numeric_extractor: Callable[[ComparisonDesign], float | None] | None = None
+    over_limit_checker: Callable[[ComparisonDesign], bool] | None = None
+
+
+COMPARISON_ROW_SPECS: tuple[ComparisonRowSpec, ...] = (
     # Design & Geometry
-    ("Design & Geometry", "Source", lambda d: d.source or "N/A"),
-    ("Design & Geometry", "Goal", lambda d: _optional_str(d.snapshot["geometry"].get("goal_name")) or "N/A"),
-    ("Design & Geometry", "Active Path", lambda d: _optional_str(d.snapshot["geometry"].get("active_path_name")) or "N/A"),
-    ("Design & Geometry", "Link Lengths (d / a / b)", _fmt_links),
-    ("Design & Geometry", "Total Moving Length L (mm)", lambda d: _fmt_num(d.snapshot["geometry"].get("L_mm"), 1)),
+    ComparisonRowSpec("Design & Geometry", "Source", lambda d: d.source or "N/A", direction="qualitative"),
+    ComparisonRowSpec(
+        "Design & Geometry",
+        "Goal",
+        lambda d: _optional_str(d.snapshot["geometry"].get("goal_name")) or "N/A",
+        direction="qualitative",
+    ),
+    ComparisonRowSpec(
+        "Design & Geometry",
+        "Active Path",
+        lambda d: _optional_str(d.snapshot["geometry"].get("active_path_name")) or "N/A",
+        direction="qualitative",
+    ),
+    ComparisonRowSpec("Design & Geometry", "Link Lengths (d / a / b)", _fmt_links, direction="qualitative"),
+    ComparisonRowSpec(
+        "Design & Geometry",
+        "Total Moving Length L (mm)",
+        lambda d: _fmt_num(d.snapshot["geometry"].get("L_mm"), 1),
+        direction="lower",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["geometry"].get("L_mm")),
+    ),
     # Kinematic Feasibility
-    ("Kinematic Feasibility", "Dense Verdict", _fmt_verdict),
-    ("Kinematic Feasibility", "Min μ1", lambda d: _fmt_num(d.snapshot["kinematics"].get("mu1_min"), 3)),
-    ("Kinematic Feasibility", "Min μ2", lambda d: _fmt_num(d.snapshot["kinematics"].get("mu2_min"), 3)),
-    ("Kinematic Feasibility", "Min Wall Clearance (mm)", lambda d: _fmt_num(d.snapshot["kinematics"].get("min_box_clearance_mm"), 2)),
-    ("Kinematic Feasibility", "±0.5 mm Tolerance (x/4)", _fmt_tolerance),
-    # Motor & Operating Point
-    ("Motor & Operating Point", "Motor Brand & Model", _fmt_motor_brand_model),
-    ("Motor & Operating Point", "Motor Type / kV", _fmt_motor_type_kv),
-    ("Motor & Operating Point", "Speed Scale & Cycle Period (s)", _fmt_speed_period),
-    ("Motor & Operating Point", "Applied Load (N)", lambda d: _fmt_num(d.snapshot["motor_performance"].get("applied_load_n"), 1)),
-    (
-        "Motor & Operating Point",
+    ComparisonRowSpec("Kinematic Feasibility", "Dense Verdict", _fmt_verdict, direction="verdict"),
+    ComparisonRowSpec(
+        "Kinematic Feasibility",
+        "Min μ1",
+        lambda d: _fmt_num(d.snapshot["kinematics"].get("mu1_min"), 3),
+        direction="higher",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["kinematics"].get("mu1_min")),
+    ),
+    ComparisonRowSpec(
+        "Kinematic Feasibility",
+        "Min μ2",
+        lambda d: _fmt_num(d.snapshot["kinematics"].get("mu2_min"), 3),
+        direction="higher",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["kinematics"].get("mu2_min")),
+    ),
+    ComparisonRowSpec(
+        "Kinematic Feasibility",
+        "Min Wall Clearance (mm)",
+        lambda d: _fmt_num(d.snapshot["kinematics"].get("min_box_clearance_mm"), 2),
+        direction="higher",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["kinematics"].get("min_box_clearance_mm")),
+        over_limit_checker=lambda d: _is_lt(_finite_float(d.snapshot["kinematics"].get("min_box_clearance_mm")), 0.0),
+    ),
+    ComparisonRowSpec(
+        "Kinematic Feasibility",
+        "±0.5 mm Tolerance (x/4)",
+        _fmt_tolerance,
+        direction="higher",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["kinematics"].get("tolerance_0p5_passed")),
+    ),
+    # Motor Capability & Headroom
+    ComparisonRowSpec(
+        "Motor Capability & Headroom",
+        "Motor Brand & Model",
+        _fmt_motor_brand_model,
+        direction="qualitative",
+    ),
+    ComparisonRowSpec(
+        "Motor Capability & Headroom",
+        "Motor Type / kV / Gear Ratio",
+        _fmt_motor_type_kv_gear,
+        direction="qualitative",
+    ),
+    ComparisonRowSpec(
+        "Motor Capability & Headroom",
+        "Motor Rated Peak / Cont. Torque (N·m)",
+        lambda d: _fmt_pair(
+            d.snapshot["motor"].get("rated_peak_torque_nm")
+            if d.snapshot["motor"].get("rated_peak_torque_nm") is not None
+            else d.snapshot["motor"].get("peak_torque_nm_limit"),
+            d.snapshot["motor"].get("rated_continuous_torque_nm")
+            if d.snapshot["motor"].get("rated_continuous_torque_nm") is not None
+            else d.snapshot["motor"].get("cont_torque_nm_limit"),
+            2,
+        ),
+        direction="higher",
+        numeric_extractor=_motor_peak_or_cont_torque,
+    ),
+    ComparisonRowSpec(
+        "Motor Capability & Headroom",
+        "Motor Max Rated Speed (RPM)",
+        lambda d: _fmt_num(_motor_max_rpm(d), 1),
+        direction="higher",
+        numeric_extractor=_motor_max_rpm,
+    ),
+    ComparisonRowSpec(
+        "Motor Capability & Headroom",
+        "Motor Mass — Single / Pair (g)",
+        _fmt_motor_mass_pair,
+        direction="lower",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["motor"].get("mass_g")),
+    ),
+    ComparisonRowSpec(
+        "Motor Capability & Headroom",
+        "Motor Physical Size (mm)",
+        _fmt_motor_size,
+        direction="qualitative",
+    ),
+    ComparisonRowSpec(
+        "Motor Capability & Headroom",
+        "Peak Torque Utilization (%)",
+        lambda d: _fmt_num(d.snapshot["motor_performance"].get("peak_torque_utilization_pct"), 1, "%"),
+        direction="lower",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["motor_performance"].get("peak_torque_utilization_pct")),
+        over_limit_checker=lambda d: _is_gt(
+            _finite_float(d.snapshot["motor_performance"].get("peak_torque_utilization_pct")),
+            100.0,
+        ),
+    ),
+    ComparisonRowSpec(
+        "Motor Capability & Headroom",
+        "Torque Headroom (×)",
+        lambda d: _fmt_num(d.snapshot["motor_performance"].get("torque_headroom_x"), 2, "×"),
+        direction="higher",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["motor_performance"].get("torque_headroom_x")),
+        over_limit_checker=lambda d: _is_lt(
+            _finite_float(d.snapshot["motor_performance"].get("torque_headroom_x")),
+            1.0,
+        ),
+    ),
+    ComparisonRowSpec(
+        "Motor Capability & Headroom",
+        "Peak Speed Utilization (%)",
+        lambda d: _fmt_num(d.snapshot["motor_performance"].get("peak_speed_utilization_pct"), 1, "%"),
+        direction="lower",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["motor_performance"].get("peak_speed_utilization_pct")),
+        over_limit_checker=lambda d: _is_gt(
+            _finite_float(d.snapshot["motor_performance"].get("peak_speed_utilization_pct")),
+            100.0,
+        ),
+    ),
+    ComparisonRowSpec(
+        "Motor Capability & Headroom",
+        "Speed Headroom (RPM)",
+        lambda d: _fmt_num(d.snapshot["motor_performance"].get("speed_headroom_rpm"), 1),
+        direction="higher",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["motor_performance"].get("speed_headroom_rpm")),
+        over_limit_checker=lambda d: _is_lt(
+            _finite_float(d.snapshot["motor_performance"].get("speed_headroom_rpm")),
+            0.0,
+        ),
+    ),
+    ComparisonRowSpec(
+        "Motor Capability & Headroom",
+        "Motor Limit Verdict",
+        _fmt_motor_limit_verdict,
+        direction="verdict",
+    ),
+    # Motor Operating Point
+    ComparisonRowSpec(
+        "Motor Operating Point",
+        "Speed Scale & Cycle Period (s)",
+        _fmt_speed_period,
+        direction="qualitative",
+    ),
+    ComparisonRowSpec(
+        "Motor Operating Point",
+        "Applied Load (N)",
+        lambda d: _fmt_num(d.snapshot["motor_performance"].get("applied_load_n"), 1),
+        direction="qualitative",
+    ),
+    ComparisonRowSpec(
+        "Motor Operating Point",
         "Motor A Peak / RMS Torque (N·m)",
         lambda d: _fmt_pair(
             d.snapshot["motor_performance"].get("motor_a_peak_torque_nm"),
             d.snapshot["motor_performance"].get("motor_a_rms_torque_nm"),
             2,
         ),
+        direction="lower",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["motor_performance"].get("motor_a_peak_torque_nm")),
     ),
-    (
-        "Motor & Operating Point",
+    ComparisonRowSpec(
+        "Motor Operating Point",
         "Motor B Peak / RMS Torque (N·m)",
         lambda d: _fmt_pair(
             d.snapshot["motor_performance"].get("motor_b_peak_torque_nm"),
             d.snapshot["motor_performance"].get("motor_b_rms_torque_nm"),
             2,
         ),
+        direction="lower",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["motor_performance"].get("motor_b_peak_torque_nm")),
     ),
-    (
-        "Motor & Operating Point",
+    ComparisonRowSpec(
+        "Motor Operating Point",
         "Motor A Peak Speed (RPM)",
         lambda d: _fmt_num(d.snapshot["motor_performance"].get("motor_a_peak_rpm"), 1),
+        direction="lower",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["motor_performance"].get("motor_a_peak_rpm")),
     ),
-    (
-        "Motor & Operating Point",
+    ComparisonRowSpec(
+        "Motor Operating Point",
         "Motor B Peak Speed (RPM)",
         lambda d: _fmt_num(d.snapshot["motor_performance"].get("motor_b_peak_rpm"), 1),
-    ),
-    (
-        "Motor & Operating Point",
-        "Motor Limit Verdict",
-        lambda d: _optional_str(d.snapshot["motor_performance"].get("limit_status_text")) or "N/A",
+        direction="lower",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["motor_performance"].get("motor_b_peak_rpm")),
     ),
     # Structural & Manufacturability
-    ("Structural & Manufacturability", "Material", lambda d: _optional_str(d.snapshot["structural"].get("material_name")) or "N/A"),
-    ("Structural & Manufacturability", "Link Thickness (mm)", lambda d: _fmt_num(d.snapshot["structural"].get("thickness_mm"), 1)),
-    (
+    ComparisonRowSpec(
+        "Structural & Manufacturability",
+        "Material",
+        lambda d: _optional_str(d.snapshot["structural"].get("material_name")) or "N/A",
+        direction="qualitative",
+    ),
+    ComparisonRowSpec(
+        "Structural & Manufacturability",
+        "Link Thickness (mm)",
+        lambda d: _fmt_num(d.snapshot["structural"].get("thickness_mm"), 1),
+        direction="lower",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["structural"].get("thickness_mm")),
+    ),
+    ComparisonRowSpec(
         "Structural & Manufacturability",
         "Stance / Landing Load Capacity (N)",
         lambda d: _fmt_pair(
@@ -1055,9 +1471,31 @@ COMPARISON_ROWS: tuple[RowSpec, ...] = (
             d.snapshot["structural"].get("landing_load_capacity_n"),
             1,
         ),
+        direction="higher",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["structural"].get("stance_load_capacity_n")),
     ),
-    ("Structural & Manufacturability", "Overall Safety Factor", lambda d: _fmt_num(d.snapshot["structural"].get("overall_safety_factor"), 2)),
-    ("Structural & Manufacturability", "Governing Failure Mode", lambda d: _optional_str(d.snapshot["structural"].get("governing_failure_mode")) or "N/A"),
+    ComparisonRowSpec(
+        "Structural & Manufacturability",
+        "Overall Safety Factor",
+        lambda d: _fmt_num(d.snapshot["structural"].get("overall_safety_factor"), 2),
+        direction="higher",
+        numeric_extractor=lambda d: _finite_float(d.snapshot["structural"].get("overall_safety_factor")),
+        over_limit_checker=lambda d: _is_lt(
+            _finite_float(d.snapshot["structural"].get("overall_safety_factor")),
+            1.0,
+        ),
+    ),
+    ComparisonRowSpec(
+        "Structural & Manufacturability",
+        "Governing Failure Mode",
+        lambda d: _optional_str(d.snapshot["structural"].get("governing_failure_mode")) or "N/A",
+        direction="qualitative",
+    ),
+)
+
+RowSpec = tuple[str, str, Callable[[ComparisonDesign], str]]
+COMPARISON_ROWS: tuple[RowSpec, ...] = tuple(
+    (spec.section, spec.metric, spec.formatter) for spec in COMPARISON_ROW_SPECS
 )
 
 
@@ -1068,6 +1506,6 @@ def export_comparison_csv(designs: Sequence[ComparisonDesign], destination: str 
     with target.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerow(["Category", "Metric", *[design.label for design in designs]])
-        for section, metric, extractor in COMPARISON_ROWS:
-            writer.writerow([section, metric, *[extractor(design) for design in designs]])
+        for spec in COMPARISON_ROW_SPECS:
+            writer.writerow([spec.section, spec.metric, *[spec.formatter(design) for design in designs]])
     return target

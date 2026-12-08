@@ -270,3 +270,211 @@ def test_synchronized_playback_and_csv_export(
     assert "Motor Brand & Model" in metrics
     assert "Motor A Peak / RMS Torque (N·m)" in metrics
     assert "Overall Safety Factor" in metrics
+
+
+def test_sidebar_auto_collapse_and_manual_toggle(window: LegStudioWindow, qapp) -> None:
+    """Switching to Design Comparison hides the main left sidebar; switching back restores it; manual toggle works."""
+    tab = window.comparison_tab
+    assert window.sidebar_scroll.isHidden() is False
+
+    # Switch to Design Comparison -> main sidebar auto-collapses
+    window.tabs.setCurrentWidget(tab)
+    qapp.processEvents()
+    assert window.sidebar_scroll.isHidden() is True
+    assert tab.sidebar_toggle_button.isChecked() is False
+    assert tab.sidebar_toggle_button.text() == "Show Sidebar"
+
+    # Click manual toggle -> reveals sidebar
+    tab.sidebar_toggle_button.click()
+    qapp.processEvents()
+    assert window.sidebar_scroll.isHidden() is False
+    assert tab.sidebar_toggle_button.isChecked() is True
+    assert tab.sidebar_toggle_button.text() == "Hide Sidebar"
+
+    # Click manual toggle again -> hides sidebar
+    tab.sidebar_toggle_button.click()
+    qapp.processEvents()
+    assert window.sidebar_scroll.isHidden() is True
+    assert tab.sidebar_toggle_button.isChecked() is False
+    assert tab.sidebar_toggle_button.text() == "Show Sidebar"
+
+    # Switch back to Design & Motion -> restores main sidebar
+    window.tabs.setCurrentIndex(0)
+    qapp.processEvents()
+    assert window.sidebar_scroll.isHidden() is False
+
+
+def test_motor_capability_headroom_diff_highlighting_and_csv(
+    window: LegStudioWindow, qapp, tmp_path: Path
+) -> None:
+    """Compare identical geometry/path/load with two motors (640 RPM vs 30 RPM) and verify headroom, diff highlighting, non-selectable sections, and CSV export."""
+    tab = window.comparison_tab
+    window.tabs.setCurrentWidget(tab)
+    qapp.processEvents()
+
+    # Design 1: CubeMars AK60-6 V3.0 KV80 (640 RPM, 9.0 Nm peak, 3.0 Nm cont, 380 g)
+    _prepare_feasible_window(
+        window,
+        motor_name="AK60-6 V3.0 KV80",
+        load_n=80.0,
+        speed_text="1.5x",
+    )
+    d_fast = tab.add_current_design()
+    assert d_fast is not None
+
+    # Design 2: Identical geometry/path/load/speed, but goBILDA 30 RPM motor (30 RPM, 24.517 Nm stall, 528 g)
+    slow_motor = "5203 Yellow Jacket 188:1 (30 RPM)"
+    idx = window.motor_combo.findText(slow_motor)
+    assert idx >= 0, f"Motor {slow_motor!r} not found in motor_combo"
+    window.motor_combo.setCurrentIndex(idx)
+    qapp.processEvents()
+    d_slow = tab.add_current_design()
+    assert d_slow is not None
+
+    # 1. Verify enriched JSON motor metadata and headroom math
+    m_fast = d_fast.snapshot["motor"]
+    p_fast = d_fast.snapshot["motor_performance"]
+    assert m_fast["brand"] == "CubeMars"
+    assert m_fast["model"] == "AK60-6 V3.0 KV80"
+    assert m_fast["motor_type"] == "Integrated Geared Actuator"
+    assert m_fast["kv"] == pytest.approx(80.0)
+    assert m_fast["rated_peak_torque_nm"] == pytest.approx(9.0)
+    assert m_fast["rated_continuous_torque_nm"] == pytest.approx(3.0)
+    assert m_fast["max_rpm"] == pytest.approx(640.0)
+    assert m_fast["mass_g"] == pytest.approx(380.0)
+    assert m_fast["voltage_v"] == pytest.approx(48.0)
+    assert m_fast["gear_ratio"] == "6:1"
+    assert m_fast["dimensions_mm"] != "N/A"
+
+    m_slow = d_slow.snapshot["motor"]
+    p_slow = d_slow.snapshot["motor_performance"]
+    assert m_slow["brand"] == "goBILDA"
+    assert m_slow["max_rpm"] == pytest.approx(30.0)
+    assert m_slow["rated_peak_torque_nm"] == pytest.approx(24.517)
+    assert m_slow["mass_g"] == pytest.approx(528.0)
+    assert m_slow["gear_ratio"] == "188:1"
+    assert m_slow["kv"] is None  # never substitute 0 for unavailable catalog field
+
+    req_peak_tau = max(p_fast["motor_a_peak_torque_nm"], p_fast["motor_b_peak_torque_nm"])
+    req_peak_rpm = max(p_fast["motor_a_peak_rpm"], p_fast["motor_b_peak_rpm"])
+    assert req_peak_rpm > 30.0  # exceeds 30 RPM motor
+
+    assert p_fast["peak_torque_utilization_pct"] == pytest.approx(100.0 * req_peak_tau / 9.0)
+    assert p_fast["torque_headroom_x"] == pytest.approx(9.0 / req_peak_tau)
+    assert p_fast["peak_speed_utilization_pct"] == pytest.approx(100.0 * req_peak_rpm / 640.0)
+    assert p_fast["speed_headroom_rpm"] == pytest.approx(640.0 - req_peak_rpm)
+    assert p_fast["limit_status_text"] == "PASS"
+
+    assert p_slow["peak_torque_utilization_pct"] == pytest.approx(100.0 * req_peak_tau / 24.517)
+    assert p_slow["torque_headroom_x"] == pytest.approx(24.517 / req_peak_tau)
+    assert p_slow["peak_speed_utilization_pct"] == pytest.approx(100.0 * req_peak_rpm / 30.0)
+    assert p_slow["peak_speed_utilization_pct"] > 100.0
+    assert p_slow["speed_headroom_rpm"] == pytest.approx(30.0 - req_peak_rpm)
+    assert p_slow["speed_headroom_rpm"] < 0.0
+    assert p_slow["limit_status_text"] == "EXCEEDS RPM"
+
+    # Graceful catalog backfill for an older V2 snapshot that only saved motor model
+    partial_path = tmp_path / "partial_motor.json"
+    partial_snap = json.loads(json.dumps(d_fast.snapshot))
+    partial_snap["motor"] = {"selected": True, "model": "AK60-6 V3.0 KV80"}
+    partial_snap["motor_performance"].pop("peak_speed_utilization_pct", None)
+    partial_snap["motor_performance"].pop("speed_headroom_rpm", None)
+    partial_path.write_text(json.dumps({"comparison_snapshot": partial_snap}), encoding="utf-8")
+    backfilled = load_design_for_comparison(partial_path)
+    assert backfilled.snapshot["motor"]["brand"] == "CubeMars"
+    assert backfilled.snapshot["motor"]["max_rpm"] == pytest.approx(640.0)
+    assert backfilled.snapshot["motor"]["mass_g"] == pytest.approx(380.0)
+    assert backfilled.snapshot["motor_performance"]["speed_headroom_rpm"] == pytest.approx(
+        p_fast["speed_headroom_rpm"]
+    )
+
+    # 2. Verify difference highlighting, best/worst tags, and non-selectable section rows
+    table = tab.comparison_table
+    assert tab.highlight_diff_checkbox.isChecked() is True
+    assert tab.show_diff_only_checkbox.isChecked() is False
+
+    row_map = {table.verticalHeaderItem(r).text(): r for r in range(table.rowCount())}
+    assert "▸ Motor Capability & Headroom" in row_map
+    assert "▸ Motor Operating Point" in row_map
+
+    # Every section divider row must be non-selectable across all columns
+    section_rows = [r for r in range(table.rowCount()) if table.verticalHeaderItem(r).text().startswith("▸ ")]
+    assert len(section_rows) == 5
+    for s_row in section_rows:
+        for col in range(table.columnCount()):
+            cell = table.item(s_row, col)
+            assert cell is not None
+            assert not (cell.flags() & Qt.ItemFlag.ItemIsSelectable)
+
+    # Identical rows are NOT flagged as differing
+    for identical_metric in ("Total Moving Length L (mm)", "Min μ1", "Applied Load (N)", "Material"):
+        r = row_map[identical_metric]
+        meta = table.verticalHeaderItem(r).data(Qt.ItemDataRole.UserRole)
+        assert meta["differs"] is False
+
+    # Motor-capability rows ARE flagged as differing
+    for diff_metric in (
+        "Motor Brand & Model",
+        "Motor Max Rated Speed (RPM)",
+        "Peak Speed Utilization (%)",
+        "Speed Headroom (RPM)",
+        "Peak Torque Utilization (%)",
+        "Torque Headroom (×)",
+        "Motor Limit Verdict",
+    ):
+        r = row_map[diff_metric]
+        meta = table.verticalHeaderItem(r).data(Qt.ItemDataRole.UserRole)
+        assert meta["differs"] is True
+
+    # Best/worst/over-limit classification
+    spd_util_row = row_map["Peak Speed Utilization (%)"]
+    assert table.item(spd_util_row, 0).data(Qt.ItemDataRole.UserRole)["tag"] == "best"
+    assert table.item(spd_util_row, 1).data(Qt.ItemDataRole.UserRole)["tag"] == "over_limit"
+
+    spd_head_row = row_map["Speed Headroom (RPM)"]
+    assert table.item(spd_head_row, 0).data(Qt.ItemDataRole.UserRole)["tag"] == "best"
+    assert table.item(spd_head_row, 1).data(Qt.ItemDataRole.UserRole)["tag"] == "over_limit"
+    assert table.item(spd_head_row, 1).text().startswith("-")
+
+    verdict_row = row_map["Motor Limit Verdict"]
+    assert table.item(verdict_row, 0).text() == "PASS"
+    assert table.item(verdict_row, 0).data(Qt.ItemDataRole.UserRole)["tag"] == "best"
+    assert table.item(verdict_row, 1).text() == "EXCEEDS RPM"
+    assert table.item(verdict_row, 1).data(Qt.ItemDataRole.UserRole)["tag"] == "over_limit"
+
+    # Torque headroom: 24.517 Nm motor has higher torque headroom (best), 9.0 Nm has lower (worst)
+    tau_head_row = row_map["Torque Headroom (×)"]
+    assert table.item(tau_head_row, 0).data(Qt.ItemDataRole.UserRole)["tag"] == "worst"
+    assert table.item(tau_head_row, 1).data(Qt.ItemDataRole.UserRole)["tag"] == "best"
+
+    # 3. Verify Show Differences Only hides identical rows & empty sections
+    tab.show_diff_only_checkbox.setChecked(True)
+    qapp.processEvents()
+    filtered_labels = [table.verticalHeaderItem(r).text() for r in range(table.rowCount())]
+    assert "Total Moving Length L (mm)" not in filtered_labels
+    assert "Min μ1" not in filtered_labels
+    assert "▸ Kinematic Feasibility" not in filtered_labels
+    assert "▸ Motor Capability & Headroom" in filtered_labels
+    assert "Peak Speed Utilization (%)" in filtered_labels
+    assert "Speed Headroom (RPM)" in filtered_labels
+    assert "Motor Limit Verdict" in filtered_labels
+
+    # 4. Verify CSV export includes all new motor capability & headroom rows
+    csv_path = tab.export_csv_to_path(tmp_path / "motor_comparison.csv")
+    with csv_path.open("r", encoding="utf-8", newline="") as handle:
+        csv_rows = list(csv.reader(handle))
+    csv_metrics = [r[1] for r in csv_rows[1:]]
+    for expected in (
+        "Motor Brand & Model",
+        "Motor Type / kV / Gear Ratio",
+        "Motor Rated Peak / Cont. Torque (N·m)",
+        "Motor Max Rated Speed (RPM)",
+        "Motor Mass — Single / Pair (g)",
+        "Motor Physical Size (mm)",
+        "Peak Torque Utilization (%)",
+        "Torque Headroom (×)",
+        "Peak Speed Utilization (%)",
+        "Speed Headroom (RPM)",
+        "Motor Limit Verdict",
+    ):
+        assert expected in csv_metrics

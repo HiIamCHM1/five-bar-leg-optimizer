@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -10,8 +11,8 @@ import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPixmap, QPolygon
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -37,8 +38,9 @@ from PySide6.QtWidgets import (
 )
 
 from leg_studio_v2.comparison import (
-    COMPARISON_ROWS,
+    COMPARISON_ROW_SPECS,
     ComparisonDesign,
+    ComparisonRowSpec,
     compute_trajectory,
     export_comparison_csv,
     load_design_for_comparison,
@@ -76,10 +78,10 @@ class ComparisonCanvas2D(FigureCanvasQTAgg):
     """Adaptive 2D split-screen Matplotlib canvas (1x1, 1x2, or 2x2) with persistent artists."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        self.figure = Figure(figsize=(9.5, 5.8), constrained_layout=True)
+        self.figure = Figure(figsize=(10.5, 6.2), constrained_layout=True)
         super().__init__(self.figure)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumHeight(380)
+        self.setMinimumHeight(460)
         self._designs: list[ComparisonDesign] = []
         self._panels: list[_SubplotArtists] = []
         self._layout_shape: tuple[int, int] = (1, 1)
@@ -216,8 +218,8 @@ class ComparisonCanvas2D(FigureCanvasQTAgg):
         ax.add_patch(Rectangle((0.0, 0.0), w, h, fill=False, lw=1.6, edgecolor=COLORS.LIGHT))
 
         # Ground line y = 0
-        pad_x = max(12.0, 0.07 * w)
-        pad_y = max(12.0, 0.07 * h)
+        pad_x = max(10.0, 0.05 * w)
+        pad_y = max(10.0, 0.05 * h)
         ax.plot([-pad_x * 0.6, w + pad_x * 0.6], [0.0, 0.0], color=COLORS.MUTED, lw=1.4, zorder=2)
 
         # Active target walking path
@@ -275,21 +277,22 @@ class ComparisonCanvas2D(FigureCanvasQTAgg):
         for txt in dim_labels.values():
             txt.set_visible(False)
 
-        # Panel title with status badges
+        # Clean 2-line title above subplot: Line 1 short design/motor title; Line 2 status badges
         dense_ok = kin.get("dense_feasible")
         kin_badge = "FEASIBLE" if dense_ok is True else ("INFEASIBLE" if dense_ok is False else "N/A")
         limit_text = str(perf.get("limit_status_text") or "N/A")
-        if limit_text == "No Motor Selected":
+        upper_limit = limit_text.upper()
+        if not mot.get("selected") or upper_limit == "NO MOTOR SELECTED":
             mot_badge = "NO MOTOR"
-        elif limit_text.startswith("EXCEEDS"):
-            mot_badge = "OVER LIMIT"
+        elif upper_limit == "EXCEEDS TORQUE & RPM":
+            mot_badge = "EXCEEDS BOTH"
         else:
             mot_badge = limit_text
         short_name = design.label if len(design.label) <= 44 else (design.label[:41] + "...")
         title_text = f"{short_name}\n[{kin_badge} | {mot_badge}]"
         title_color = (
             COLORS.ERROR
-            if (dense_ok is False or mot_badge == "OVER LIMIT")
+            if (dense_ok is False or mot_badge.upper().startswith("EXCEEDS"))
             else (COLORS.SUCCESS if dense_ok is True else COLORS.TEXT)
         )
         ax.set_title(
@@ -300,46 +303,47 @@ class ComparisonCanvas2D(FigureCanvasQTAgg):
             fontweight="semibold",
         )
 
-        # Compact corner telemetry badge
+        # Compact 1-line telemetry caption below the x-axis (unobstructed linkage)
         l_mm = geom.get("L_mm")
         mu1 = kin.get("mu1_min")
-        mu2 = kin.get("mu2_min")
-        model = mot.get("model") if mot.get("selected") else "No Motor"
         peak_rpm = _max_optional(perf.get("motor_a_peak_rpm"), perf.get("motor_b_peak_rpm"))
         peak_tau = _max_optional(perf.get("motor_a_peak_torque_nm"), perf.get("motor_b_peak_torque_nm"))
-        l_str = f"{l_mm:.0f} mm" if l_mm is not None else "N/A"
-        mu_str = (
-            f"{mu1:.2f}/{mu2:.2f}"
-            if (mu1 is not None and mu2 is not None)
-            else "N/A"
-        )
-        rpm_str = f"{peak_rpm:.0f} rpm" if peak_rpm is not None else "N/A"
-        tau_str = f"{peak_tau:.2f} N·m" if peak_tau is not None else "N/A"
-        badge_lines = [
-            f"L={l_str} | μ1/μ2={mu_str}",
-            f"{model}",
-            f"Peak: {tau_str} | {rpm_str}",
-        ]
-        ax.text(
-            0.98,
-            0.02,
-            "\n".join(badge_lines),
-            transform=ax.transAxes,
-            ha="right",
-            va="bottom",
-            fontsize=max(7.0, plot_font_size("small") - (1.4 if compact else 0.8)),
+        tau_util = perf.get("peak_torque_utilization_pct")
+        rpm_util = perf.get("peak_speed_utilization_pct")
+
+        l_str = f"L={l_mm:.0f} mm" if l_mm is not None else "L=N/A"
+        mu1_str = f"μ1={mu1:.3f}" if mu1 is not None else "μ1=N/A"
+        if peak_tau is not None:
+            tau_str = (
+                f"Peak: {peak_tau:.2f} N·m ({tau_util:.0f}% torque)"
+                if tau_util is not None
+                else f"Peak: {peak_tau:.2f} N·m"
+            )
+        else:
+            tau_str = "Peak: N/A"
+        if peak_rpm is not None:
+            rpm_str = (
+                f"{peak_rpm:.0f} RPM ({rpm_util:.0f}% speed)"
+                if rpm_util is not None
+                else f"{peak_rpm:.0f} RPM"
+            )
+        else:
+            rpm_str = "N/A RPM"
+        footer_line = f"{l_str} | {mu1_str} | {tau_str} | {rpm_str}"
+        ax.set_xlabel(
+            f"x (mm)\n{footer_line}",
+            fontsize=max(7.0, plot_font_size("small") - (1.0 if compact else 0.4)),
             color=COLORS.TEXT,
-            zorder=12,
-            bbox={
-                "facecolor": COLORS.PANEL,
-                "alpha": 0.86,
-                "edgecolor": COLORS.BORDER,
-                "boxstyle": "round,pad=0.25",
-            },
+            labelpad=3,
         )
 
-        ax.set_xlim(-pad_x, w + pad_x)
-        ax.set_ylim(-pad_y, h + pad_y)
+        # Auto-fit axes cleanly to packaging box (including mounts if outside box)
+        x_min = min(0.0, float(ma[0]), float(mb[0]))
+        x_max = max(w, float(ma[0]), float(mb[0]))
+        y_min = min(0.0, float(ma[1]), float(mb[1]))
+        y_max = max(h, float(ma[1]), float(mb[1]))
+        ax.set_xlim(x_min - pad_x, x_max + pad_x)
+        ax.set_ylim(y_min - pad_y, y_max + pad_y)
         return _SubplotArtists(
             ax=ax,
             design=design,
@@ -422,6 +426,55 @@ def _max_optional(a: float | None, b: float | None) -> float | None:
     return max(vals) if vals else None
 
 
+def _make_diamond_icon(color_hex: str, size: int = 10) -> QIcon:
+    """Create a crisp diamond (◆) marker icon for differing metric labels."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(QColor(color_hex)))
+    half = size // 2
+    diamond = QPolygon(
+        [
+            QPoint(half, 1),
+            QPoint(size - 1, half),
+            QPoint(half, size - 1),
+            QPoint(1, half),
+        ]
+    )
+    painter.drawPolygon(diamond)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def _format_column_header(design: ComparisonDesign) -> str:
+    """Format a 2-line column header: Line 1 short design title, Line 2 motor model."""
+    mot = design.snapshot.get("motor") or {}
+    model = str(mot.get("model") or mot.get("name") or "").strip() if mot.get("selected") else ""
+    line2 = model if model else "No Motor"
+
+    raw_label = (design.label or "").strip()
+    if not raw_label:
+        raw_label = Path(design.source).stem if design.source else "Design"
+
+    if " | " in raw_label:
+        parts = [p.strip() for p in raw_label.split(" | ") if p.strip()]
+        if model:
+            filtered = [p for p in parts if p != model]
+            if filtered:
+                parts = filtered
+        line1 = " · ".join(parts)
+    else:
+        line1 = raw_label
+
+    if len(line1) > 36:
+        line1 = line1[:33] + "..."
+    if len(line2) > 36:
+        line2 = line2[:33] + "..."
+    return f"{line1}\n{line2}"
+
+
 class DesignComparisonTab(QWidget):
     """Tab 6: compare up to 4 five-bar leg designs side by side in 2D."""
 
@@ -429,9 +482,11 @@ class DesignComparisonTab(QWidget):
         self,
         capture_current_callback: Callable[[], ComparisonDesign],
         parent: QWidget | None = None,
+        toggle_sidebar_callback: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._capture_current = capture_current_callback
+        self._toggle_sidebar_callback = toggle_sidebar_callback
         self._designs: list[ComparisonDesign] = []
         self._updating_list = False
         self._progress: float = 0.0
@@ -442,6 +497,15 @@ class DesignComparisonTab(QWidget):
 
         self._build_ui()
         self._refresh_comparison_views()
+
+    def set_sidebar_toggle_state(self, sidebar_visible: bool) -> None:
+        """Synchronize the compact Show/Hide Sidebar button with the main sidebar visibility."""
+        if not hasattr(self, "sidebar_toggle_button"):
+            return
+        self.sidebar_toggle_button.blockSignals(True)
+        self.sidebar_toggle_button.setChecked(bool(sidebar_visible))
+        self.sidebar_toggle_button.setText("Hide Sidebar" if sidebar_visible else "Show Sidebar")
+        self.sidebar_toggle_button.blockSignals(False)
 
     # ------------------------------------------------------------------
     # Public accessors / programmatic helpers (also used by tests)
@@ -527,17 +591,17 @@ class DesignComparisonTab(QWidget):
         outer = QHBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        outer.addWidget(splitter)
+        self.horizontal_splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        outer.addWidget(self.horizontal_splitter)
 
-        # Left selector panel
-        left_panel = QWidget(splitter)
-        left_panel.setMinimumWidth(250)
-        left_panel.setMaximumWidth(360)
-        left_layout = QVBoxLayout(left_panel)
+        # Left selector panel (compact & collapsible)
+        self.left_panel = QWidget(self.horizontal_splitter)
+        self.left_panel.setMinimumWidth(200)
+        self.left_panel.setMaximumWidth(360)
+        left_layout = QVBoxLayout(self.left_panel)
         left_layout.setContentsMargins(0, 0, 4, 0)
 
-        selector_group = QGroupBox("Loaded Designs — comparison selection (max 4)")
+        selector_group = QGroupBox("Loaded Designs (max 4)")
         sel_layout = QVBoxLayout(selector_group)
 
         self.design_list = QListWidget()
@@ -573,8 +637,8 @@ class DesignComparisonTab(QWidget):
 
         left_layout.addWidget(selector_group, 1)
 
-        # Right scrollable content area
-        self.scroll_area = QScrollArea(splitter)
+        # Right scrollable content area containing a vertical splitter
+        self.scroll_area = QScrollArea(self.horizontal_splitter)
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -582,10 +646,16 @@ class DesignComparisonTab(QWidget):
         right_container = QWidget()
         right_layout = QVBoxLayout(right_container)
         right_layout.setContentsMargins(6, 4, 6, 8)
-        right_layout.setSpacing(8)
+        right_layout.setSpacing(6)
 
-        # Synchronized 2D Playback Toolbar
+        # Top control bar: Show/Hide Sidebar + Synchronized 2D Playback Toolbar
         toolbar_row = QHBoxLayout()
+        self.sidebar_toggle_button = QPushButton("Show Sidebar")
+        self.sidebar_toggle_button.setCheckable(True)
+        self.sidebar_toggle_button.setChecked(False)
+        self.sidebar_toggle_button.setToolTip("Show or hide the main left configuration sidebar")
+        self.sidebar_toggle_button.toggled.connect(self._on_sidebar_toggled)
+
         self.play_button = QPushButton("Play")
         self.play_button.setCheckable(True)
         self.play_button.toggled.connect(self._on_play_toggled)
@@ -607,6 +677,7 @@ class DesignComparisonTab(QWidget):
         self.show_dimensions_checkbox.setChecked(True)
         self.show_dimensions_checkbox.toggled.connect(self.canvas_set_show_dimensions)
 
+        toolbar_row.addWidget(self.sidebar_toggle_button)
         toolbar_row.addWidget(self.play_button)
         toolbar_row.addWidget(QLabel("Speed"))
         toolbar_row.addWidget(self.speed_combo)
@@ -616,43 +687,83 @@ class DesignComparisonTab(QWidget):
         toolbar_row.addWidget(self.show_dimensions_checkbox)
         right_layout.addLayout(toolbar_row)
 
-        # Adaptive 2D Split-Screen Viewport
-        self.canvas = ComparisonCanvas2D()
-        self.canvas.setMinimumHeight(420)
-        right_layout.addWidget(self.canvas, 1)
+        # Vertical splitter between 2D Split-Screen Viewport and Performance Comparison Table
+        self.vertical_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.vertical_splitter.setChildrenCollapsible(False)
 
-        # Table header + Export CSV button
+        # Top pane: Adaptive 2D Split-Screen Viewport
+        self.canvas = ComparisonCanvas2D()
+        self.canvas.setMinimumHeight(460)
+        self.vertical_splitter.addWidget(self.canvas)
+
+        # Bottom pane: Table header bar + Side-by-Side Performance Comparison Table
+        table_container = QWidget()
+        table_layout = QVBoxLayout(table_container)
+        table_layout.setContentsMargins(0, 4, 0, 0)
+        table_layout.setSpacing(6)
+
         table_header = QHBoxLayout()
         table_title = QLabel("Side-by-Side Performance Comparison")
         table_title.setProperty("strong", True)
+
+        self.highlight_diff_checkbox = QCheckBox("Highlight Differences")
+        self.highlight_diff_checkbox.setChecked(True)
+        self.highlight_diff_checkbox.toggled.connect(self._on_table_filter_changed)
+
+        self.show_diff_only_checkbox = QCheckBox("Show Differences Only")
+        self.show_diff_only_checkbox.setChecked(False)
+        self.show_diff_only_checkbox.toggled.connect(self._on_table_filter_changed)
+
         self.export_csv_button = QPushButton("Export Comparison (.csv)")
         self.export_csv_button.clicked.connect(self._export_csv_dialog)
+
         table_header.addWidget(table_title)
         table_header.addStretch(1)
+        table_header.addWidget(self.highlight_diff_checkbox)
+        table_header.addWidget(self.show_diff_only_checkbox)
         table_header.addWidget(self.export_csv_button)
-        right_layout.addLayout(table_header)
+        table_layout.addLayout(table_header)
 
-        # Side-by-side Performance Comparison Table
         self.comparison_table = QTableWidget()
-        self.comparison_table.setMinimumHeight(380)
+        self.comparison_table.setMinimumHeight(320)
         self.comparison_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.comparison_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.comparison_table.setAlternatingRowColors(True)
-        self.comparison_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.comparison_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        h_header = self.comparison_table.horizontalHeader()
+        h_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        h_header.setMinimumSectionSize(205)
+        h_header.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
         self.comparison_table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        right_layout.addWidget(self.comparison_table, 1)
+        table_layout.addWidget(self.comparison_table, 1)
+
+        self.vertical_splitter.addWidget(table_container)
+        self.vertical_splitter.setStretchFactor(0, 3)
+        self.vertical_splitter.setStretchFactor(1, 2)
+        self.vertical_splitter.setSizes([520, 380])
+        right_layout.addWidget(self.vertical_splitter, 1)
 
         self.scroll_area.setWidget(right_container)
 
-        splitter.addWidget(left_panel)
-        splitter.addWidget(self.scroll_area)
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([280, 920])
+        self.horizontal_splitter.addWidget(self.left_panel)
+        self.horizontal_splitter.addWidget(self.scroll_area)
+        self.horizontal_splitter.setCollapsible(0, True)
+        self.horizontal_splitter.setCollapsible(1, False)
+        self.horizontal_splitter.setStretchFactor(0, 0)
+        self.horizontal_splitter.setStretchFactor(1, 1)
+        self.horizontal_splitter.setSizes([255, 1025])
 
     # ------------------------------------------------------------------
     # Slots & Interactions
     # ------------------------------------------------------------------
+
+    def _on_sidebar_toggled(self, checked: bool) -> None:
+        self.sidebar_toggle_button.setText("Hide Sidebar" if checked else "Show Sidebar")
+        if self._toggle_sidebar_callback is not None:
+            self._toggle_sidebar_callback(bool(checked))
+
+    def _on_table_filter_changed(self, _checked: bool) -> None:
+        self._populate_table(self.checked_designs())
 
     def _set_hint(self, text: str, status: str = "muted") -> None:
         self.limit_hint_label.setText(text)
@@ -810,57 +921,155 @@ class DesignComparisonTab(QWidget):
         table = self.comparison_table
         table.clear()
         table.setColumnCount(len(designs))
-        table.setHorizontalHeaderLabels([d.label for d in designs])
+        table.setHorizontalHeaderLabels([_format_column_header(d) for d in designs])
 
-        # Build rows with section headers interspersed for clean visual grouping
-        rows: list[tuple[str, str | None, object | None]] = []
-        last_section: str | None = None
-        for section, metric, extractor in COMPARISON_ROWS:
-            if section != last_section:
-                rows.append(("section", section, None))
-                last_section = section
-            rows.append(("metric", metric, extractor))
+        highlight_diff = self.highlight_diff_checkbox.isChecked()
+        show_diff_only = self.show_diff_only_checkbox.isChecked()
+        can_compare = len(designs) >= 2
+
+        # Group specs by section so we can auto-hide empty sections under Show Differences Only
+        sections: list[tuple[str, list[tuple[ComparisonRowSpec, list[str], bool]]]] = []
+        section_map: dict[str, list[tuple[ComparisonRowSpec, list[str], bool]]] = {}
+        for spec in COMPARISON_ROW_SPECS:
+            texts = [spec.formatter(d) for d in designs]
+            differs = can_compare and len(set(texts)) > 1
+            if show_diff_only and can_compare and not differs:
+                continue
+            if spec.section not in section_map:
+                bucket: list[tuple[ComparisonRowSpec, list[str], bool]] = []
+                section_map[spec.section] = bucket
+                sections.append((spec.section, bucket))
+            section_map[spec.section].append((spec, texts, differs))
+
+        rows: list[tuple[str, str, ComparisonRowSpec | None, list[str], bool]] = []
+        for sec_name, entries in sections:
+            if not entries:
+                continue
+            rows.append(("section", sec_name, None, [], False))
+            for spec, texts, differs in entries:
+                rows.append(("metric", spec.metric, spec, texts, differs))
 
         table.setRowCount(len(rows))
-        v_labels: list[str] = []
         dark = current_theme() == "dark"
-        green_bg = QColor(74, 222, 128, 45) if dark else QColor(21, 128, 61, 28)
-        red_bg = QColor(251, 113, 133, 52) if dark else QColor(185, 28, 28, 28)
-        amber_bg = QColor(251, 191, 36, 42) if dark else QColor(180, 83, 9, 28)
+
+        # Palette for contrast highlighting
+        green_bg = QColor(74, 222, 128, 48) if dark else QColor(21, 128, 61, 30)
+        red_bg = QColor(251, 113, 133, 56) if dark else QColor(185, 28, 28, 30)
+        amber_bg = QColor(251, 191, 36, 46) if dark else QColor(180, 83, 9, 30)
+        qual_bg = QColor(59, 130, 246, 38) if dark else QColor(37, 99, 235, 22)
+        diff_label_bg = QColor(56, 189, 248, 34) if dark else QColor(2, 132, 199, 24)
         section_bg = QColor(COLORS.PANEL)
+
         section_font = QFont()
         section_font.setBold(True)
+        bold_font = QFont()
+        bold_font.setBold(True)
+        diamond_icon = _make_diamond_icon(COLORS.INFO if dark else COLORS.BLUE)
 
-        for row_idx, (kind, title, extractor) in enumerate(rows):
+        for row_idx, (kind, title, spec, texts, differs) in enumerate(rows):
             if kind == "section":
-                v_labels.append(f"▸ {title}")
+                v_item = QTableWidgetItem(f"▸ {title}")
+                v_item.setFont(section_font)
+                v_item.setBackground(QBrush(section_bg))
+                v_item.setForeground(QBrush(QColor(COLORS.TEXT)))
+                v_item.setFlags(v_item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+                v_item.setData(Qt.ItemDataRole.UserRole, {"kind": "section", "section": title})
+                table.setVerticalHeaderItem(row_idx, v_item)
+
                 for col_idx in range(len(designs)):
                     cell = QTableWidgetItem("")
                     cell.setBackground(QBrush(section_bg))
                     cell.setFont(section_font)
+                    cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+                    cell.setData(Qt.ItemDataRole.UserRole, {"kind": "section"})
                     table.setItem(row_idx, col_idx, cell)
                 continue
 
-            v_labels.append(str(title))
+            assert spec is not None
+            v_item = QTableWidgetItem(str(title))
+            v_item.setData(
+                Qt.ItemDataRole.UserRole,
+                {"kind": "metric", "metric": spec.metric, "differs": differs},
+            )
+            if highlight_diff and differs:
+                v_item.setFont(bold_font)
+                v_item.setForeground(QBrush(QColor(COLORS.INFO if dark else COLORS.TEXT)))
+                v_item.setBackground(QBrush(diff_label_bg))
+                v_item.setIcon(diamond_icon)
+            elif highlight_diff and can_compare and not differs:
+                v_item.setForeground(QBrush(QColor(COLORS.MUTED)))
+            table.setVerticalHeaderItem(row_idx, v_item)
+
+            # Determine best/worst numeric bounds when applicable
+            best_val: float | None = None
+            worst_val: float | None = None
+            num_vals: list[float | None] = [None] * len(designs)
+            if spec.direction in ("lower", "higher") and spec.numeric_extractor is not None:
+                num_vals = [spec.numeric_extractor(d) for d in designs]
+                finite_vals = [v for v in num_vals if v is not None and math.isfinite(v)]
+                if len(finite_vals) >= 2:
+                    min_v, max_v = min(finite_vals), max(finite_vals)
+                    if not math.isclose(min_v, max_v, rel_tol=1e-9, abs_tol=1e-9):
+                        if spec.direction == "lower":
+                            best_val, worst_val = min_v, max_v
+                        else:
+                            best_val, worst_val = max_v, min_v
+
             for col_idx, design in enumerate(designs):
-                text = extractor(design) if callable(extractor) else "N/A"
+                text = texts[col_idx] if col_idx < len(texts) else "N/A"
                 cell = QTableWidgetItem(text)
                 cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 upper = text.upper()
-                if upper in ("FEASIBLE", "PASS"):
-                    cell.setBackground(QBrush(green_bg))
-                    cell.setForeground(QBrush(QColor(COLORS.SUCCESS)))
-                    bold = QFont()
-                    bold.setBold(True)
-                    cell.setFont(bold)
-                elif upper == "INFEASIBLE" or upper.startswith("EXCEEDS"):
-                    cell.setBackground(QBrush(red_bg if upper == "INFEASIBLE" or "TORQUE" in upper else amber_bg))
-                    cell.setForeground(QBrush(QColor(COLORS.ERROR)))
-                    bold = QFont()
-                    bold.setBold(True)
-                    cell.setFont(bold)
-                elif text in ("N/A", "No Motor Selected"):
-                    cell.setForeground(QBrush(QColor(COLORS.MUTED)))
-                table.setItem(row_idx, col_idx, cell)
+                is_na = text in ("N/A", "No Motor Selected", "NO MOTOR")
+                over_limit = bool(spec.over_limit_checker(design)) if spec.over_limit_checker else False
+                tag = "neutral"
 
-        table.setVerticalHeaderLabels(v_labels)
+                if spec.direction == "verdict":
+                    if upper in ("FEASIBLE", "PASS"):
+                        cell.setBackground(QBrush(green_bg))
+                        cell.setForeground(QBrush(QColor(COLORS.SUCCESS)))
+                        cell.setFont(bold_font)
+                        tag = "best"
+                    elif upper == "INFEASIBLE" or upper.startswith("EXCEEDS"):
+                        cell.setBackground(QBrush(red_bg))
+                        cell.setForeground(QBrush(QColor(COLORS.ERROR)))
+                        cell.setFont(bold_font)
+                        tag = "over_limit"
+                    elif is_na:
+                        cell.setForeground(QBrush(QColor(COLORS.MUTED)))
+                        tag = "muted"
+                elif over_limit:
+                    cell.setBackground(QBrush(red_bg))
+                    cell.setForeground(QBrush(QColor(COLORS.ERROR)))
+                    cell.setFont(bold_font)
+                    tag = "over_limit"
+                elif is_na:
+                    cell.setForeground(QBrush(QColor(COLORS.MUTED)))
+                    tag = "muted"
+                elif highlight_diff and differs:
+                    if spec.direction in ("lower", "higher") and best_val is not None and worst_val is not None:
+                        val = num_vals[col_idx]
+                        if val is not None:
+                            if math.isclose(val, best_val, rel_tol=1e-9, abs_tol=1e-9):
+                                cell.setBackground(QBrush(green_bg))
+                                cell.setForeground(QBrush(QColor(COLORS.SUCCESS)))
+                                cell.setFont(bold_font)
+                                tag = "best"
+                            elif math.isclose(val, worst_val, rel_tol=1e-9, abs_tol=1e-9):
+                                cell.setBackground(QBrush(amber_bg))
+                                cell.setForeground(QBrush(QColor(COLORS.WARNING)))
+                                cell.setFont(bold_font)
+                                tag = "worst"
+                    elif spec.direction == "qualitative":
+                        cell.setBackground(QBrush(qual_bg))
+                        cell.setForeground(QBrush(QColor(COLORS.TEXT)))
+                        tag = "diff"
+                elif highlight_diff and can_compare and not differs:
+                    cell.setForeground(QBrush(QColor(COLORS.MUTED)))
+                    tag = "identical"
+
+                cell.setData(
+                    Qt.ItemDataRole.UserRole,
+                    {"kind": "metric", "differs": differs, "tag": tag},
+                )
+                table.setItem(row_idx, col_idx, cell)
