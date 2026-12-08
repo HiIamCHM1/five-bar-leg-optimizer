@@ -2148,6 +2148,7 @@ class LegStudioWindow(QMainWindow):
             self.demo_menu.addAction(action)
 
             button = QPushButton(preset.button_label)
+            button.setCheckable(True)
             button.setToolTip(preset.status_hint)
             button.clicked.connect(lambda _checked=False, k=preset.key: self.load_demo_preset(k))
             self.demo_toolbar.addWidget(button)
@@ -2174,7 +2175,7 @@ class LegStudioWindow(QMainWindow):
         self.demo_auto_prerun_checkbox = QCheckBox("Auto Pre-Run (2nd PC)")
         self.demo_auto_prerun_checkbox.setChecked(False)
         self.demo_auto_prerun_checkbox.setToolTip(
-            "When checked, clicking Case 2 / 3A / 3B immediately loads pre-run 3-goal results."
+            "When checked, clicking any demo preset immediately loads its pre-run 3-goal results."
         )
         self.demo_toolbar.addWidget(self.demo_auto_prerun_checkbox)
 
@@ -2201,6 +2202,9 @@ class LegStudioWindow(QMainWindow):
             self.walk_path_selector.setCurrentIndex(walk_idx)
 
         self.tabs.setCurrentIndex(preset.target_tab_index)
+        if hasattr(self, "demo_preset_buttons"):
+            for key, btn in self.demo_preset_buttons.items():
+                btn.setChecked(key == preset_key)
         if hasattr(self, "demo_prerun_button"):
             self.demo_prerun_button.setEnabled(preset.has_prerun)
         if hasattr(self, "demo_prerun_action"):

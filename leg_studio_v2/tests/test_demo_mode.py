@@ -36,59 +36,70 @@ def test_demo_window_loads_all_presets_and_prerun_backups(qapp) -> None:
         assert hasattr(win, "demo_menu")
         assert hasattr(win, "demo_toolbar")
         assert set(win.demo_preset_buttons) == {p.key for p in DEMO_PRESETS}
+        assert all(btn.isCheckable() for btn in win.demo_preset_buttons.values())
+        assert not any(btn.isChecked() for btn in win.demo_preset_buttons.values())
         assert not win.demo_prerun_button.isEnabled()
 
-        # 1. Pilot 240mm box fail
-        win.load_demo_preset("pilot_240mm")
-        assert win.box_width.value() == 240.0
-        assert win.box_height.value() == 240.0
+        # 1. Design Rescue (bad initial guess -> all 3 goals pass with distinct lengths)
+        win.load_demo_preset("design_rescue")
+        assert win.tabs.currentIndex() == 0
+        assert win.demo_preset_buttons["design_rescue"].isChecked()
         assert win.default_report is not None and not win.default_report.strictly_feasible
-        assert "box_wall" in win.default_report.rejection_reasons
-        assert not win.demo_prerun_button.isEnabled()
-
-        # 2. Case 2 Flat Walk (waits for user click unless auto_prerun)
-        win.load_demo_preset("case2_flat")
-        assert win.box_width.value() == 300.0
-        assert win.default_report is not None and win.default_report.strictly_feasible
+        assert "reach" in win.default_report.rejection_reasons
         assert win.results == {}
         assert win.demo_prerun_button.isEnabled()
         win.load_current_demo_prerun()
         assert set(win.results) == {"minimize_size", "balanced", "maximize_robustness"}
-        assert win.results["minimize_size"].success
-        assert win.results["balanced"].success
-        assert not win.results["maximize_robustness"].success
+        assert all(res.success for res in win.results.values())
+        lengths = {round(res.params.total_length, 2) for res in win.results.values()}
+        assert len(lengths) == 3
 
-        # 3. Case 3A Transfer Fail (1.75x) -> both paths checked, fails reach on Stair Up 1.75x, recovers on prerun
-        win.load_demo_preset("case3a_transfer")
-        assert len(win.paths) == 2
-        assert win.checked_path_indices() == (0, 1)
-        assert win.walk_path_selector.currentIndex() == 1
+        # 2. Multi-Gait (3 paths checked, walk preview on Obstacle Step, prerun passes all 3 goals)
+        win.load_demo_preset("multi_gait")
+        assert not win.demo_preset_buttons["design_rescue"].isChecked()
+        assert win.demo_preset_buttons["multi_gait"].isChecked()
+        assert len(win.paths) == 3
+        assert win.checked_path_indices() == (0, 1, 2)
+        assert win.walk_path_selector.currentIndex() == 2
         assert win.default_report is not None and not win.default_report.strictly_feasible
-        assert "reach" in win.default_report.rejection_reasons
         assert win.results == {}
         win.load_current_demo_prerun()
-        assert win.results["minimize_size"].success
+        assert all(res.success for res in win.results.values())
 
-        # 4. Case 3B Envelope Limit (2.25x) -> all 3 goals infeasible on prerun
-        win.load_demo_preset("case3b_limit")
+        # 3. Stock Crank & Motor (auto-hydrates onto Tab 3 with lock_a=85mm and AK60-6 motor)
+        win.load_demo_preset("stock_crank_motor")
+        assert win.tabs.currentIndex() == 3
+        assert win.demo_preset_buttons["stock_crank_motor"].isChecked()
+        assert win.lock_a.isChecked()
+        assert win.a_spin.value() == pytest.approx(85.0)
+        assert "AK60-6" in win.motor_combo.currentText()
+        assert all(res.success for res in win.results.values())
+        assert all(res.params.a == pytest.approx(85.0, abs=1e-6) for res in win.results.values())
+
+        # 4. Envelope Limit (2 paths, prerun fails all 3 goals honestly)
+        win.load_demo_preset("envelope_limit")
+        assert win.tabs.currentIndex() == 0
         assert len(win.paths) == 2
         assert win.checked_path_indices() == (0, 1)
         win.load_current_demo_prerun()
         assert not any(res.success for res in win.results.values())
 
-        # 5. Manufacturability 3D & BOM (auto-hydrates Balanced onto Tab 4)
-        win.load_demo_preset("fab_3d_bom")
+        # 5. Heavy-Load 3D, BOM & Exports (auto-hydrates Balanced onto Tab 4, range load 60-140 N)
+        win.load_demo_preset("heavy_load_3d_bom")
         assert win.tabs.currentIndex() == 4
+        assert win.demo_preset_buttons["heavy_load_3d_bom"].isChecked()
         assert win.goal_selector.currentText() == "balanced"
+        assert win.load_mode.currentIndex() == 1
         assert win.structural_report is not None
-        assert win.structural_report.thickness_mm == 1.5
+        assert win.structural_report.thickness_mm >= 2.0
         assert len(win.structural_report.bom.items) > 0
 
-        # 6. Auto Pre-Run (2nd-PC mode) automatically hydrates Case 3A on click
+        # 6. Auto Pre-Run (2nd-PC mode) automatically hydrates design_rescue and multi_gait on click
         win.demo_auto_prerun_checkbox.setChecked(True)
-        win.load_demo_preset("case3a_transfer")
-        assert set(win.results) == {"minimize_size", "balanced", "maximize_robustness"}
-        assert win.results["minimize_size"].success
+        win.load_demo_preset("design_rescue")
+        assert all(res.success for res in win.results.values())
+        win.load_demo_preset("multi_gait")
+        assert all(res.success for res in win.results.values())
     finally:
         win.animation_timer.stop()
         win.close()

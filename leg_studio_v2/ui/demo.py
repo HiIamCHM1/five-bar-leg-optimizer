@@ -36,64 +36,79 @@ class DemoPreset:
 
 DEMO_PRESETS: tuple[DemoPreset, ...] = (
     DemoPreset(
-        key="pilot_240mm",
-        button_label="1. Pilot 240mm (Fail)",
-        menu_label="&1. Pilot: 240mm Box (Wall Fail)",
-        filename="01_pilot_240mm_fail.json",
-        target_tab_index=0,
-        initial_walk_index=0,
-        has_prerun=False,
-        always_hydrate_prerun=False,
-        preferred_goal=None,
-        status_hint="Loaded Pilot 240x240 mm: left knee hits box_wall (why formal box expanded to 300x300 mm).",
-    ),
-    DemoPreset(
-        key="case2_flat",
-        button_label="2. Case 2: Flat Walk",
-        menu_label="&2. Case 2: Flat Walk (300mm)",
-        filename="02_case2_flat_walk_300mm.json",
+        key="design_rescue",
+        button_label="1. Design Rescue (3-Goal)",
+        menu_label="&1. Design Rescue: Bad Guess -> 3-Goal Trade-Off",
+        filename="01_design_rescue_3goal.json",
         target_tab_index=0,
         initial_walk_index=0,
         has_prerun=True,
         always_hydrate_prerun=False,
         preferred_goal=None,
-        status_hint="Loaded Case 2 (300x300 mm, 100 N PLA). Click 'Run 3-Goal Optimize' or 'Load Pre-Run Results'.",
+        status_hint=(
+            "Loaded Act 1 (Bad guess a=55, b=115 fails reach). "
+            "Click 'Run 3-Goal Optimize' or 'Load Pre-Run Results' to pass 3/3 goals."
+        ),
     ),
     DemoPreset(
-        key="case3a_transfer",
-        button_label="3. Case 3A: 1.75x Transfer",
-        menu_label="&3. Case 3A: Transfer Fail (1.75x)",
-        filename="03_case3a_transfer_fail_175x.json",
+        key="multi_gait",
+        button_label="2. Multi-Gait (3 Paths)",
+        menu_label="&2. Multi-Gait Synthesis (Flat + Stair + Obstacle)",
+        filename="02_multi_gait_3path.json",
+        target_tab_index=0,
+        initial_walk_index=2,
+        has_prerun=True,
+        always_hydrate_prerun=False,
+        preferred_goal=None,
+        status_hint=(
+            "Loaded Act 2 (Flat Walk + Stair Climb + Obstacle Step). "
+            "Single-gait leg fails Obstacle Step; optimize all 3 paths or load backup."
+        ),
+    ),
+    DemoPreset(
+        key="stock_crank_motor",
+        button_label="3. Stock Crank && Motor",
+        menu_label="&3. Stock Crank (lock a=85mm) & Motor Envelope",
+        filename="03_stock_crank_motor_limits.json",
+        target_tab_index=3,
+        initial_walk_index=1,
+        has_prerun=True,
+        always_hydrate_prerun=True,
+        preferred_goal="balanced",
+        status_hint=(
+            "Loaded Act 3: Stock crank locked at a=85 mm (CubeMars AK60-6). "
+            "Inspect multi-speed torque-speed loops vs motor limits."
+        ),
+    ),
+    DemoPreset(
+        key="envelope_limit",
+        button_label="4. Envelope Limit",
+        menu_label="&4. Honest Envelope Limit (Fail-Closed Check)",
+        filename="04_envelope_limit_fail_closed.json",
         target_tab_index=0,
         initial_walk_index=1,
         has_prerun=True,
         always_hydrate_prerun=False,
         preferred_goal=None,
-        status_hint="Loaded Case 3A: Case 2 Min-Size leg fails Stair 1.75x (reach). Optimize both paths or load backup.",
+        status_hint=(
+            "Loaded Act 4 (Extreme Stair 3.5x): physically beyond box/reach envelope. "
+            "Optimize or load backup to inspect honest fail-closed diagnostics."
+        ),
     ),
     DemoPreset(
-        key="case3b_limit",
-        button_label="4. Case 3B: 2.25x Limit",
-        menu_label="&4. Case 3B: Envelope Limit (2.25x)",
-        filename="04_case3b_limit_225x.json",
-        target_tab_index=0,
-        initial_walk_index=1,
-        has_prerun=True,
-        always_hydrate_prerun=False,
-        preferred_goal=None,
-        status_hint="Loaded Case 3B (Stair 2.25x, 103.5 mm span): beyond dual-path envelope. Optimize or load backup.",
-    ),
-    DemoPreset(
-        key="fab_3d_bom",
-        button_label="5. 3D Assembly && BOM",
-        menu_label="&5. Manufacturability: 3D Assembly & BOM (Balanced)",
-        filename="05_manufacturability_3d_bom_balanced.json",
+        key="heavy_load_3d_bom",
+        button_label="5. 3D, BOM && Exports",
+        menu_label="&5. Heavy-Load Sizing (60-140 N), 3D Assembly & BOM",
+        filename="05_heavy_load_3d_bom.json",
         target_tab_index=4,
         initial_walk_index=0,
         has_prerun=True,
         always_hydrate_prerun=True,
         preferred_goal="balanced",
-        status_hint="Loaded verified Balanced design (100 N PLA): 1.5 mm thickness, 3D Z-stack assembly, BOM & STL ready.",
+        status_hint=(
+            "Loaded Act 5 (60-140 N PLA range, Balanced): auto-sized 2.0 mm links, "
+            "3D Z-stack assembly, BOM, STL & motor CSV ready."
+        ),
     ),
 )
 
