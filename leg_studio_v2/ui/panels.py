@@ -31,6 +31,13 @@ from leg_studio_v2.cad_export import (
     CAD_SCOPE_FULL_ASSEMBLY,
     CAD_SCOPE_LINKS_ONLY,
 )
+from leg_studio_v2.solidworks_sketch import (
+    COARSE_SIMPLIFY_TOLERANCE_MM,
+    DEFAULT_SIMPLIFY_TOLERANCE_MM,
+    SKETCH_SCOPE_CHECKED,
+    SKETCH_SCOPE_SELECTED,
+    sanitize_dxf_layer_suffix,
+)
 
 from leg_studio_v2.core.types import VIOLATION_KEYS
 from leg_studio_v2.engineering.motor_control import MotorControlProfile
@@ -349,6 +356,11 @@ class CADExportDialog(QDialog):
         format_layout.addWidget(self.format_stl_zip_radio)
         format_layout.addWidget(self.format_stl_merged_radio)
 
+        self.also_export_sketch_checkbox = QCheckBox(
+            "Also export SolidWorks path sketch (.dxf)"
+        )
+        self.also_export_sketch_checkbox.setChecked(False)
+
         self.hint_label = QLabel(
             "Use STEP (.step) for SolidWorks so each link imports as a separate "
             "solid part with true cylindrical holes for mating."
@@ -374,6 +386,7 @@ class CADExportDialog(QDialog):
         layout.setSpacing(10)
         layout.addWidget(scope_group)
         layout.addWidget(format_group)
+        layout.addWidget(self.also_export_sketch_checkbox)
         layout.addWidget(self.hint_label)
         layout.addLayout(buttons)
 
@@ -402,6 +415,9 @@ class CADExportDialog(QDialog):
             and self.include_fasteners_checkbox.isChecked()
         )
 
+    def also_export_sketch(self) -> bool:
+        return bool(self.also_export_sketch_checkbox.isChecked())
+
     def default_filename(self) -> str:
         stem = (
             "five_bar_leg_links"
@@ -424,9 +440,117 @@ class CADExportDialog(QDialog):
         return "STL Mesh (*.stl)"
 
 
+class SolidWorksSketchExportDialog(QDialog):
+    """Modal dialog for exporting target foot paths as a SolidWorks 2D DXF sketch."""
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        selected_path_name: str = "Path",
+        checked_count: int = 1,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Export SolidWorks Sketch (.dxf)")
+        self.setModal(True)
+        self.setMinimumWidth(500)
+        self._selected_path_name = selected_path_name or "Path"
+        self._checked_count = max(0, int(checked_count))
+
+        scope_group = QGroupBox("Path Scope")
+        scope_layout = QVBoxLayout(scope_group)
+        self.scope_selected_radio = QRadioButton(
+            f"Selected path only ({self._selected_path_name})"
+        )
+        self.scope_checked_radio = QRadioButton(
+            f"All checked target paths ({self._checked_count})"
+        )
+        self.scope_selected_radio.setChecked(True)
+        self.scope_checked_radio.setEnabled(self._checked_count > 0)
+        scope_layout.addWidget(self.scope_selected_radio)
+        scope_layout.addWidget(self.scope_checked_radio)
+
+        detail_group = QGroupBox("Sketch Curve Detail")
+        detail_layout = QVBoxLayout(detail_group)
+        self.detail_simplified_radio = QRadioButton(
+            "Simplified — SolidWorks-friendly (0.25 mm tol, fewer points)"
+        )
+        self.detail_coarse_radio = QRadioButton(
+            "Coarse — Minimal points (0.75 mm tol)"
+        )
+        self.detail_exact_radio = QRadioButton(
+            "Exact — Original path vertices (no simplification)"
+        )
+        self.detail_simplified_radio.setChecked(True)
+        detail_layout.addWidget(self.detail_simplified_radio)
+        detail_layout.addWidget(self.detail_coarse_radio)
+        detail_layout.addWidget(self.detail_exact_radio)
+
+        self.include_references_checkbox = QCheckBox(
+            "Include reference geometry (Motors A/B, Ground y=0, Packaging Box)"
+        )
+        self.include_references_checkbox.setChecked(True)
+
+        self.hint_label = QLabel(
+            "Exports a lightweight AutoCAD R12 DXF in millimetres with separate layers. "
+            "In SolidWorks: Insert → DXF/DWG (mm) on the Front Plane."
+        )
+        self.hint_label.setWordWrap(True)
+        self.hint_label.setStyleSheet(
+            f"background-color: {COLORS.INFO_BACKGROUND}; color: {COLORS.INFO}; "
+            f"border: 1px solid {COLORS.BORDER}; border-radius: 4px; padding: 8px;"
+        )
+
+        self.export_button = QPushButton("Export...")
+        self.export_button.setDefault(True)
+        self.cancel_button = QPushButton("Cancel")
+        self.export_button.clicked.connect(self.accept)
+        self.cancel_button.clicked.connect(self.reject)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.export_button)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+        layout.addWidget(scope_group)
+        layout.addWidget(detail_group)
+        layout.addWidget(self.include_references_checkbox)
+        layout.addWidget(self.hint_label)
+        layout.addLayout(buttons)
+
+    def selected_scope(self) -> str:
+        if self.scope_checked_radio.isChecked() and self._checked_count > 0:
+            return SKETCH_SCOPE_CHECKED
+        return SKETCH_SCOPE_SELECTED
+
+    def simplify_tolerance_mm(self) -> float | None:
+        if self.detail_simplified_radio.isChecked():
+            return DEFAULT_SIMPLIFY_TOLERANCE_MM
+        if self.detail_coarse_radio.isChecked():
+            return COARSE_SIMPLIFY_TOLERANCE_MM
+        return None
+
+    def include_references(self) -> bool:
+        return bool(self.include_references_checkbox.isChecked())
+
+    def default_filename(self) -> str:
+        if self.selected_scope() == SKETCH_SCOPE_CHECKED:
+            stem = "target_paths"
+        else:
+            suffix = sanitize_dxf_layer_suffix(self._selected_path_name).lower()
+            stem = suffix or "target_path"
+        return f"{stem}.dxf"
+
+    def file_filter(self) -> str:
+        return "SolidWorks 2D Sketch (*.dxf)"
+
+
 class ExportPanel(QWidget):
     motor_export_requested = Signal()
     stl_export_requested = Signal()
+    sketch_export_requested = Signal()
     project_export_requested = Signal()
 
     def __init__(self) -> None:
@@ -461,18 +585,25 @@ class ExportPanel(QWidget):
         stl_button.setToolTip(
             "Export printable links or the full Z-stacked 3D assembly as STEP (.step) for SolidWorks or STL (.stl / .zip)."
         )
+        sketch_button = QPushButton("Export Sketch (.dxf)...")
+        sketch_button.setToolTip(
+            "Export the selected or checked target foot path as a lightweight AutoCAD R12 DXF 2D sketch for SolidWorks."
+        )
         project_button = QPushButton("Export Project (.json)")
         motor_button.clicked.connect(self.motor_export_requested)
         stl_button.clicked.connect(self.stl_export_requested)
+        sketch_button.clicked.connect(self.sketch_export_requested)
         project_button.clicked.connect(self.project_export_requested)
         self.motor_export_button = motor_button
         self.stl_export_button = stl_button
         self.cad_export_button = stl_button
+        self.sketch_export_button = sketch_button
         self.project_export_button = project_button
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
         buttons.addWidget(motor_button)
         buttons.addWidget(stl_button)
+        buttons.addWidget(sketch_button)
         buttons.addWidget(project_button)
 
         self.simulator = AssemblySimulatorPanel()

@@ -84,9 +84,23 @@ from leg_studio_v2.engineering.assembly import (
 )
 from leg_studio_v2.engineering.stl_export import export_link_stls
 from leg_studio_v2.engineering.structural import analyze_structure
+from leg_studio_v2.solidworks_sketch import (
+    DEFAULT_SIMPLIFY_TOLERANCE_MM,
+    SKETCH_SCOPE_CHECKED,
+    SKETCH_SCOPE_SELECTED,
+    export_path_dxf,
+    simplify_polyline_xy,
+)
 
 from .canvas import LegCanvas
-from .panels import CADExportDialog, ExportPanel, MarginsPanel, MeasurementsPanel, ViolationsPanel
+from .panels import (
+    CADExportDialog,
+    ExportPanel,
+    MarginsPanel,
+    MeasurementsPanel,
+    SolidWorksSketchExportDialog,
+    ViolationsPanel,
+)
 from .theme import (
     apply_theme,
     configure_combo_box,
@@ -535,10 +549,18 @@ class LegStudioWindow(QMainWindow):
         layout.addWidget(self.canvas_group)
         import_button = QPushButton("Import Path CSV")
         export_button = QPushButton("Export Selected Path CSV")
+        self.export_solidworks_sketch_button = QPushButton(
+            "Export SolidWorks Sketch (.dxf)"
+        )
+        self.export_solidworks_sketch_button.setToolTip(
+            "Export the selected or checked target foot path as a lightweight AutoCAD R12 DXF 2D sketch (mm)."
+        )
         import_button.clicked.connect(self.import_path_dialog)
         export_button.clicked.connect(self.export_path_dialog)
+        self.export_solidworks_sketch_button.clicked.connect(self.export_solidworks_sketch_dialog)
         layout.addWidget(import_button)
         layout.addWidget(export_button)
+        layout.addWidget(self.export_solidworks_sketch_button)
 
         box_group = QGroupBox("Boundary box, bottom margin = 0 mm (ground)")
         box_form = QFormLayout(box_group)
@@ -714,6 +736,7 @@ class LegStudioWindow(QMainWindow):
         self.export_panel = ExportPanel()
         self.export_panel.motor_export_requested.connect(self.export_motor_dialog)
         self.export_panel.stl_export_requested.connect(self.export_stl_dialog)
+        self.export_panel.sketch_export_requested.connect(self.export_solidworks_sketch_dialog)
         self.export_panel.project_export_requested.connect(self.save_project_dialog)
         self.tabs.addTab(self.export_panel, "Load Capacity, Assembly BOM && Exports")
         self.comparison_tab = DesignComparisonTab(
@@ -1995,6 +2018,7 @@ class LegStudioWindow(QMainWindow):
         scope = dialog.selected_scope()
         fmt = dialog.selected_format()
         include_fasteners = dialog.include_fasteners()
+        also_sketch = dialog.also_export_sketch()
         target, _ = QFileDialog.getSaveFileName(
             self,
             "Export CAD",
@@ -2025,6 +2049,24 @@ class LegStudioWindow(QMainWindow):
                 f"Could not export CAD file:\n{exc}",
             )
             return
+        companion_paths: list[Path] = []
+        if also_sketch and self.paths:
+            stem = export_result.path.stem
+            parent_dir = export_result.path.parent
+            try:
+                dxf_path = self.export_solidworks_sketch_file(
+                    parent_dir / f"{stem}_path.dxf",
+                    scope=SKETCH_SCOPE_SELECTED,
+                    include_references=True,
+                    simplify_tolerance_mm=DEFAULT_SIMPLIFY_TOLERANCE_MM,
+                )
+                companion_paths.append(dxf_path)
+            except Exception as exc:
+                QMessageBox.warning(
+                    self,
+                    "Companion Sketch Export Warning",
+                    f"CAD export succeeded, but companion sketch export failed:\n{exc}",
+                )
         format_labels = {
             CAD_FORMAT_STEP: "STEP Assembly (.step)",
             CAD_FORMAT_STL_ZIP: "STL Separate Parts (.zip)",
@@ -2035,15 +2077,23 @@ class LegStudioWindow(QMainWindow):
             if export_result.scope == CAD_SCOPE_FULL_ASSEMBLY
             else "Printable Links Only (Link A & Link B)"
         )
+        summary_lines = [
+            f"Saved: {export_result.path}",
+            f"Format: {format_labels.get(export_result.format, export_result.format)}",
+            f"Scope: {scope_label}",
+            f"Exported components: {export_result.component_count}",
+        ]
+        if companion_paths:
+            summary_lines.append(f"Companion DXF: {companion_paths[0]}")
+            self.statusBar().showMessage(
+                f"Saved CAD + DXF sketch ({companion_paths[0].name}) — "
+                "in SolidWorks use Insert → DXF/DWG (mm) on the Front Plane.",
+                8000,
+            )
         QMessageBox.information(
             self,
             "CAD Export Complete",
-            (
-                f"Saved: {export_result.path}\n"
-                f"Format: {format_labels.get(export_result.format, export_result.format)}\n"
-                f"Scope: {scope_label}\n"
-                f"Exported components: {export_result.component_count}"
-            ),
+            "\n".join(summary_lines),
         )
 
     export_cad_dialog = export_stl_dialog
@@ -2130,6 +2180,95 @@ class LegStudioWindow(QMainWindow):
         )
         if target:
             export_path_csv(self.paths[row], target)
+
+    def _selected_target_path(self) -> TaskPath:
+        if not self.paths:
+            raise ValueError("No target path available")
+        row = int(np.clip(self.path_list.currentRow(), 0, len(self.paths) - 1))
+        return self.paths[row]
+
+    def export_solidworks_sketch_file(
+        self,
+        destination: str | Path,
+        *,
+        scope: str = SKETCH_SCOPE_SELECTED,
+        include_references: bool = True,
+        simplify_tolerance_mm: float | None = DEFAULT_SIMPLIFY_TOLERANCE_MM,
+    ) -> Path:
+        project = self.current_project()
+        target = Path(destination)
+        if target.suffix.lower() != ".dxf":
+            target = Path(f"{target}.dxf")
+
+        selected_path = self._selected_target_path()
+        if scope == SKETCH_SCOPE_CHECKED:
+            checked = self.checked_paths()
+            export_paths = checked if checked else (selected_path,)
+        else:
+            export_paths = (selected_path,)
+
+        saved = export_path_dxf(
+            target,
+            export_paths,
+            motor_a=project.mount.motor_a,
+            motor_b=project.mount.motor_b,
+            box_width=project.box.width_mm,
+            box_height=project.box.height_mm,
+            box_margin=project.box.wall_margin_mm,
+            include_references=include_references,
+            closed=True,
+            simplify_tolerance_mm=simplify_tolerance_mm,
+        )
+        vertex_count = sum(
+            len(simplify_polyline_xy(path, simplify_tolerance_mm, closed=True))
+            if simplify_tolerance_mm is not None
+            else len(path.points)
+            for path in export_paths
+        )
+        self.statusBar().showMessage(
+            f"Saved {saved} ({vertex_count} pts) — in SolidWorks use Insert → DXF/DWG (mm) on the Front Plane.",
+            8000,
+        )
+        return saved
+
+    def export_solidworks_sketch_dialog(self) -> None:
+        if not self.paths:
+            QMessageBox.warning(
+                self,
+                "Export SolidWorks Sketch",
+                "Add or draw at least one target path before exporting.",
+            )
+            return
+        selected = self._selected_target_path()
+        dialog = SolidWorksSketchExportDialog(
+            self,
+            selected_path_name=selected.name,
+            checked_count=len(self.checked_paths()),
+        )
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export SolidWorks Sketch (.dxf)",
+            dialog.default_filename(),
+            dialog.file_filter(),
+            options=file_dialog_options(),
+        )
+        if not target:
+            return
+        try:
+            self.export_solidworks_sketch_file(
+                target,
+                scope=dialog.selected_scope(),
+                include_references=dialog.include_references(),
+                simplify_tolerance_mm=dialog.simplify_tolerance_mm(),
+            )
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Sketch Export Failed",
+                f"Could not export SolidWorks sketch:\n{exc}",
+            )
 
     def _build_demo_ui(self) -> None:
         """Create the Demo menu and top one-click Demo toolbar (only when --demo is passed)."""
