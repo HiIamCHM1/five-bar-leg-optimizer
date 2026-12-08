@@ -62,6 +62,10 @@ class StructuralReport:
     link_mass_g: float
     bom: AssemblyBOM
     assumptions: tuple[str, ...]
+    recommended_thickness_mm: float | None = None
+    load_mode: str = "single"
+    load_min_n: float | None = None
+    load_max_n: float | None = None
 
 
 def quasi_static_path(
@@ -106,21 +110,16 @@ def analyze_structure(
     landing_load = load.design_load_n * load.landing_multiplier
     samples = tuple(quasi_static_path(params, report, landing_load) for report in reports)
     axial = np.concatenate([sample.axial_n for sample in samples], axis=0)
+    recommended = _recommended_thickness_mm(
+        params, axial, material, load.target_safety_factor, manufacturing
+    )
     if manufacturing.auto_thickness:
-        thickness = next(
-            (
-                0.5 * step
-                for step in range(1, 401)
-                if _safety_metrics(params, axial, material, 0.5 * step, manufacturing)["overall"]
-                >= load.target_safety_factor
-            ),
-            -1.0,
-        )
-        if thickness < 0.0:
+        if recommended is None:
             raise ValueError(
                 "No thickness up to 200 mm meets the target safety factor. "
                 "Reduce the load, increase the pin/bore size, or choose a stronger material."
             )
+        thickness = recommended
     else:
         thickness = float(manufacturing.thickness_mm)
     metrics = _safety_metrics(params, axial, material, thickness, manufacturing)
@@ -163,6 +162,28 @@ def analyze_structure(
             "Two-force links, single-shear pins, pinned-end Euler buckling with K=1.",
             "Material values are editable placeholders. Printed parts require coupon testing and hole-tolerance review.",
         ),
+        recommended_thickness_mm=recommended,
+        load_mode=load.mode,
+        load_min_n=load.minimum_n,
+        load_max_n=load.maximum_n,
+    )
+
+
+def _recommended_thickness_mm(
+    params: MechanismParams,
+    axial: np.ndarray,
+    material: Mapping[str, float],
+    target_safety_factor: float,
+    manufacturing: ManufacturingSpec,
+) -> float | None:
+    return next(
+        (
+            0.5 * step
+            for step in range(1, 401)
+            if _safety_metrics(params, axial, material, 0.5 * step, manufacturing)["overall"]
+            >= target_safety_factor
+        ),
+        None,
     )
 
 

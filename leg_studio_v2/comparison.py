@@ -586,6 +586,8 @@ def build_snapshot_from_window(
     """Build a comparison_snapshot from a live LegStudioWindow."""
     if not getattr(window, "paths", None):
         return None
+    if hasattr(window, "flush_pending_level3_refresh"):
+        window.flush_pending_level3_refresh()
     mount = MotorMount(
         (window.motor_a_x.value(), window.motor_a_y.value()),
         (window.motor_b_x.value(), window.motor_b_y.value()),
@@ -596,11 +598,13 @@ def build_snapshot_from_window(
         window.wall_margin_mm_value(),
     )
     snapped_box = snap_box_to_ground(box, window.paths, mount).box
+    load_min = window.load_min.value()
+    load_max = max(load_min, window.load_max.value())
     load = LoadSpec(
         "single" if window.load_mode.currentIndex() == 0 else "range",
         window.load_single.value(),
-        window.load_min.value(),
-        window.load_max.value(),
+        load_min,
+        load_max,
     )
     manufacturing = ManufacturingSpec(
         window.material_combo.currentText(),
@@ -653,6 +657,15 @@ def build_snapshot_from_window(
         verified_report = verify_paths(params, (active_path,), eval_config)
         dense_feasible = bool(verified_report.strictly_feasible)
         coarse_feasible = dense_feasible
+    if (
+        tolerance is not None
+        and not math.isclose(
+            float(tolerance.delta_mm),
+            float(eval_config.fabrication_tolerance_mm),
+            abs_tol=1e-9,
+        )
+    ):
+        tolerance = None
     if tolerance is None and compute_missing and verified_report is not None:
         tolerance = check_fabrication_tolerance(params, (active_path,), eval_config)
 

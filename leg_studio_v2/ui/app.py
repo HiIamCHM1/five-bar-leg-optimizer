@@ -331,6 +331,11 @@ class LegStudioWindow(QMainWindow):
         self._loading_project = False
         self.structural_report = None
         self.motor_profiles = []
+        self._pending_tolerance_refresh = False
+        self._level3_refresh_timer = QTimer(self)
+        self._level3_refresh_timer.setSingleShot(True)
+        self._level3_refresh_timer.setInterval(60)
+        self._level3_refresh_timer.timeout.connect(self._apply_level3_refresh)
         self.motors = load_motor_catalog()
         self.material_library = load_material_library()
         self.hardware_library = load_hardware_library()
@@ -625,8 +630,6 @@ class LegStudioWindow(QMainWindow):
         self.auto_thickness = QCheckBox("Auto-size link thickness")
         self.auto_thickness.setChecked(True)
         self.thickness = _double(4.0, 0.5, 200.0, " mm")
-        self.thickness.setEnabled(False)
-        self.auto_thickness.toggled.connect(self.thickness.setDisabled)
         form.addRow(self.auto_thickness)
         form.addRow("Link thickness", self.thickness)
         self.material_combo = QComboBox()
@@ -634,13 +637,16 @@ class LegStudioWindow(QMainWindow):
         self.material_combo.setCurrentText("PLA")
         form.addRow("Material", self.material_combo)
         self.fabrication_tolerance = _double(0.5, 0.0, 20.0, " mm")
-        self.fabrication_tolerance.valueChanged.connect(self._project_inputs_changed)
         form.addRow("Fabrication tolerance ±", self.fabrication_tolerance)
-        for widget in (self.load_single, self.load_min, self.load_max, self.thickness):
-            widget.valueChanged.connect(self._engineering_inputs_changed)
-        self.load_mode.currentIndexChanged.connect(self._engineering_inputs_changed)
-        self.auto_thickness.toggled.connect(self._engineering_inputs_changed)
-        self.material_combo.currentTextChanged.connect(self._engineering_inputs_changed)
+        self._sync_level3_control_states()
+        self.load_mode.currentIndexChanged.connect(self._on_load_mode_changed)
+        self.load_single.valueChanged.connect(self._schedule_level3_refresh)
+        self.load_min.valueChanged.connect(self._on_load_min_changed)
+        self.load_max.valueChanged.connect(self._on_load_max_changed)
+        self.auto_thickness.toggled.connect(self._on_auto_thickness_toggled)
+        self.thickness.valueChanged.connect(self._schedule_level3_refresh)
+        self.material_combo.currentIndexChanged.connect(self._schedule_level3_refresh)
+        self.fabrication_tolerance.valueChanged.connect(self._on_fabrication_tolerance_changed)
         self.levels.addItem(page, "Level 3: Manufacturability and load")
 
     def _build_workspace(self) -> None:
@@ -974,13 +980,110 @@ class LegStudioWindow(QMainWindow):
             widget.setEnabled(custom)
         self._engineering_inputs_changed()
 
-    def _engineering_inputs_changed(self, *_args) -> None:
-        """Refresh hardware-derived outputs without invalidating kinematic optimization."""
-        if not hasattr(self, "export_panel"):
+    def _sync_level3_control_states(self) -> None:
+        """Enable only the active load inputs and manual link-thickness spinbox."""
+        is_single = self.load_mode.currentIndex() == 0
+        self.load_single.setEnabled(is_single)
+        self.load_min.setEnabled(not is_single)
+        self.load_max.setEnabled(not is_single)
+        self.thickness.setEnabled(not self.auto_thickness.isChecked())
+
+    def _sync_auto_thickness_display(self) -> None:
+        """Mirror the computed auto-sized thickness into the disabled spinbox without looping."""
+        if self.structural_report is not None and self.auto_thickness.isChecked():
+            self.thickness.blockSignals(True)
+            self.thickness.setValue(float(self.structural_report.thickness_mm))
+            self.thickness.blockSignals(False)
+
+    def _on_load_mode_changed(self, *_args) -> None:
+        self._sync_level3_control_states()
+        self._schedule_level3_refresh()
+
+    def _on_load_min_changed(self, value: float) -> None:
+        if not self._loading_project and value > self.load_max.value():
+            self.load_max.blockSignals(True)
+            self.load_max.setValue(float(value))
+            self.load_max.blockSignals(False)
+        self._schedule_level3_refresh()
+
+    def _on_load_max_changed(self, value: float) -> None:
+        if not self._loading_project and value < self.load_min.value():
+            self.load_min.blockSignals(True)
+            self.load_min.setValue(float(value))
+            self.load_min.blockSignals(False)
+        self._schedule_level3_refresh()
+
+    def _on_auto_thickness_toggled(self, *_args) -> None:
+        self._sync_level3_control_states()
+        self._schedule_level3_refresh()
+
+    def _on_fabrication_tolerance_changed(self, *_args) -> None:
+        if self._loading_project:
             return
+        self._pending_tolerance_refresh = True
+        self._schedule_level3_refresh()
+
+    def _schedule_level3_refresh(self, *_args) -> None:
+        """Invalidate stale engineering caches immediately and debounce recomputation."""
+        if self._loading_project or not hasattr(self, "export_panel"):
+            return
+        self._optimization_engineering = None
         self.structural_report = None
         self.motor_profiles = []
-        if self.results and self._checked_goals():
+        self._level3_refresh_timer.start()
+
+    def flush_pending_level3_refresh(self) -> None:
+        """Run any queued debounced Level 3 refresh synchronously (for exports/snapshots)."""
+        if hasattr(self, "_level3_refresh_timer") and self._level3_refresh_timer.isActive():
+            self._level3_refresh_timer.stop()
+            self._apply_level3_refresh()
+
+    def _apply_level3_refresh(self) -> None:
+        """Recompute live Level 3 structural, motor, BOM, 3D stack, and tolerance outputs."""
+        if self._level3_refresh_timer.isActive():
+            self._level3_refresh_timer.stop()
+        tolerance_changed = self._pending_tolerance_refresh
+        self._pending_tolerance_refresh = False
+        self._optimization_engineering = None
+        self.structural_report = None
+        self.motor_profiles = []
+        if not self.paths:
+            self._refresh_export_simulator()
+            return
+        if tolerance_changed:
+            project = self.current_project()
+            engineering_paths = (
+                tuple(
+                    project.paths[index]
+                    for index in sorted(self.optimized_path_indices)
+                    if index < len(project.paths)
+                )
+                or project.paths
+            )
+            if self.results:
+                updated_results = {}
+                for goal, res in self.results.items():
+                    tol = check_fabrication_tolerance(
+                        res.params, engineering_paths, project.eval_config
+                    )
+                    updated_results[goal] = replace(res, tolerance=tol)
+                self.results = updated_results
+            self.refresh_design()
+        self._compute_engineering()
+
+    def _engineering_inputs_changed(self, *_args) -> None:
+        """Refresh hardware-derived outputs without invalidating kinematic optimization."""
+        if self._loading_project or not hasattr(self, "export_panel"):
+            return
+        self._optimization_engineering = None
+        self.structural_report = None
+        self.motor_profiles = []
+        if (self.results and self._checked_goals()) or (
+            self.show_default_design.isChecked()
+            and self.active_display_params is not None
+            and self.active_display_report is not None
+            and self.active_display_report.strictly_feasible
+        ):
             self._compute_engineering()
         else:
             self._refresh_export_simulator()
@@ -1044,6 +1147,9 @@ class LegStudioWindow(QMainWindow):
     def _invalidate_optimization_results(self) -> None:
         if self.optimization_running:
             self.cancel_optimization()
+        if hasattr(self, "_level3_refresh_timer") and self._level3_refresh_timer.isActive():
+            self._level3_refresh_timer.stop()
+        self._pending_tolerance_refresh = False
         self._walk_report_cache.clear()
         self._optimization_engineering = None
         self.active_display_report = None
@@ -1076,11 +1182,13 @@ class LegStudioWindow(QMainWindow):
         )
         box = BoundingBox(self.box_width.value(), self.box_height.value(), self.wall_margin_mm_value())
         snapped = snap_box_to_ground(box, self.paths, mount).box
+        load_min = self.load_min.value()
+        load_max = max(load_min, self.load_max.value())
         load = LoadSpec(
             "single" if self.load_mode.currentIndex() == 0 else "range",
             self.load_single.value(),
-            self.load_min.value(),
-            self.load_max.value(),
+            load_min,
+            load_max,
         )
         manufacturing = ManufacturingSpec(
             self.material_combo.currentText(),
@@ -1511,47 +1619,81 @@ class LegStudioWindow(QMainWindow):
             widget.blockSignals(False)
 
     def _compute_engineering(self) -> None:
+        if not self.paths:
+            self.structural_report = None
+            self.motor_profiles = []
+            self.export_panel.clear_structural()
+            self._refresh_export_simulator()
+            return
         result = self.results.get(self.goal_selector.currentText())
-        if result is None or not self._checked_goals():
-            self.structural_report = None
-            self.motor_profiles = []
-            self.export_panel.clear_structural()
-            self._refresh_export_simulator()
-            return
-        if not result.success:
-            self.structural_report = None
-            self.motor_profiles = []
-            self.export_panel.clear_structural()
-            self._refresh_export_simulator()
-            self.statusBar().showMessage("Engineering outputs are diagnostic-only until dense feasibility passes.", 5000)
-            return
-        project = self.current_project()
-        selected_path = project.paths[self.walk_path_index]
-        cached = self._optimization_engineering
-        if (
-            cached is not None
-            and cached.goal == self.goal_selector.currentText()
-            and cached.params == result.params
-            and cached.path is selected_path
-        ):
-            self.structural_report = cached.structural_report
-            self.motor_profiles = list(cached.motor_profiles)
-            if self.structural_report is not None:
-                self.export_panel.set_structural(self.structural_report)
-                self.measurements_panel.set_data(
-                    result, self.structural_report, self.motor_profiles
-                )
-            else:
+        use_optimized = bool(
+            result is not None
+            and self._checked_goals()
+            and not self.show_default_design.isChecked()
+        )
+        if use_optimized:
+            if not result.success:
+                self.structural_report = None
+                self.motor_profiles = []
                 self.export_panel.clear_structural()
-            self._refresh_export_simulator()
-            return
-        try:
+                self._refresh_export_simulator()
+                self.statusBar().showMessage("Engineering outputs are diagnostic-only until dense feasibility passes.", 5000)
+                return
+            project = self.current_project()
+            selected_path = project.paths[self.walk_path_index]
+            cached = self._optimization_engineering
+            if (
+                cached is not None
+                and cached.goal == self.goal_selector.currentText()
+                and cached.params == result.params
+                and cached.path is selected_path
+            ):
+                self.structural_report = cached.structural_report
+                self.motor_profiles = list(cached.motor_profiles)
+                if self.structural_report is not None:
+                    self._sync_auto_thickness_display()
+                    self.export_panel.set_structural(self.structural_report)
+                    self.measurements_panel.set_data(
+                        result, self.structural_report, self.motor_profiles
+                    )
+                else:
+                    self.export_panel.clear_structural()
+                self._refresh_export_simulator()
+                return
+            params = result.params
             engineering_paths = (
                 tuple(project.paths[index] for index in sorted(self.optimized_path_indices) if index < len(project.paths))
                 or project.paths
             )
+            measurement_result = result
+        elif (
+            self.show_default_design.isChecked()
+            and self.active_display_params is not None
+            and self.active_display_report is not None
+            and self.active_display_report.strictly_feasible
+        ):
+            project = self.current_project()
+            selected_path = project.paths[self.walk_path_index]
+            params = self.active_display_params
+            engineering_paths = (selected_path,)
+            measurement_result = type(
+                "_DefaultMeasurementResult",
+                (),
+                {
+                    "params": params,
+                    "verified_report": self.active_display_report,
+                    "tolerance": self.default_tolerance,
+                },
+            )()
+        else:
+            self.structural_report = None
+            self.motor_profiles = []
+            self.export_panel.clear_structural()
+            self._refresh_export_simulator()
+            return
+        try:
             self.structural_report = analyze_structure(
-                result.params,
+                params,
                 engineering_paths,
                 project.eval_config,
                 project.manufacturing.material,
@@ -1560,13 +1702,15 @@ class LegStudioWindow(QMainWindow):
                 project.manufacturing,
                 self.hardware_library,
             )
+            self._sync_auto_thickness_display()
             self.export_panel.set_structural(self.structural_report)
         except ValueError as error:
             self.structural_report = None
+            self.export_panel.clear_structural()
             self.warning_banner.setText(str(error))
         motor = project.motor if project.motor.motor_id else None
         self.motor_profiles = generate_multi_speed(
-            result.params,
+            params,
             selected_path,
             project.eval_config,
             speed_scales=(0.25, 0.5, 1.0, 1.5, 2.0),
@@ -1574,7 +1718,9 @@ class LegStudioWindow(QMainWindow):
             motor=motor,
         )
         if self.structural_report is not None:
-            self.measurements_panel.set_data(result, self.structural_report, self.motor_profiles)
+            self.measurements_panel.set_data(
+                measurement_result, self.structural_report, self.motor_profiles
+            )
         self._refresh_export_simulator()
 
     def _mode_toggled(self, checked: bool) -> None:
@@ -1710,6 +1856,7 @@ class LegStudioWindow(QMainWindow):
             )
 
     def export_motor_profiles(self, directory: str | Path):
+        self.flush_pending_level3_refresh()
         self._warn_if_infeasible_export()
         project = self.current_project()
         result = self.results.get(self.goal_selector.currentText())
@@ -1725,6 +1872,7 @@ class LegStudioWindow(QMainWindow):
         return export_motor_control(profiles, directory, motor)
 
     def export_printable_links(self, directory: str | Path):
+        self.flush_pending_level3_refresh()
         self._warn_if_infeasible_export()
         report = self._compute_structural_for_export()
         result = self.results.get(self.goal_selector.currentText())
@@ -1797,6 +1945,7 @@ class LegStudioWindow(QMainWindow):
                 pass
 
     def export_project(self, destination: str | Path) -> Path:
+        self.flush_pending_level3_refresh()
         self._warn_if_infeasible_export()
         self._ensure_engineering_for_snapshot()
         return save_project(self.current_project(), destination)
@@ -1816,6 +1965,7 @@ class LegStudioWindow(QMainWindow):
         scope: str = CAD_SCOPE_FULL_ASSEMBLY,
         include_fasteners: bool = True,
     ) -> CADExportResult:
+        self.flush_pending_level3_refresh()
         self._warn_if_infeasible_export()
         try:
             report = self._compute_structural_for_export()
@@ -1915,6 +2065,9 @@ class LegStudioWindow(QMainWindow):
     def load_project_file(self, source: str | Path) -> None:
         project = load_project(source)
         self._invalidate_optimization_results()
+        if self._level3_refresh_timer.isActive():
+            self._level3_refresh_timer.stop()
+        self._pending_tolerance_refresh = False
         self._loading_project = True
         try:
             self.walk_path_index = 0
@@ -1938,6 +2091,7 @@ class LegStudioWindow(QMainWindow):
             self.load_max.setValue(project.load.maximum_n)
             self.auto_thickness.setChecked(project.manufacturing.auto_thickness)
             self.thickness.setValue(project.manufacturing.thickness_mm or 4.0)
+            self._sync_level3_control_states()
             self.material_combo.setCurrentText(project.manufacturing.material)
             if project.motor.custom:
                 self.motor_combo.setCurrentText("User-Defined Motor")

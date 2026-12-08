@@ -500,8 +500,29 @@ class ExportPanel(QWidget):
     def set_structural(self, report: StructuralReport) -> None:
         peak_compression = max(report.peak_compression_n.values())
         buckling_sf = min(report.safety_factors["buckling_a_sf"], report.safety_factors["buckling_b_sf"])
+        if (
+            report.load_mode == "range"
+            and report.load_min_n is not None
+            and report.load_max_n is not None
+        ):
+            applied_load_text = (
+                f"{report.design_stance_load_n:.2f} N "
+                f"(Range {report.load_min_n:.2f}–{report.load_max_n:.2f} N; governing max)"
+            )
+        else:
+            applied_load_text = f"{report.design_stance_load_n:.2f} N"
+        if report.auto_sized:
+            thickness_text = f"{report.thickness_mm:.1f} mm (Auto-sized)"
+        elif report.recommended_thickness_mm is not None:
+            thickness_text = (
+                f"{report.thickness_mm:.1f} mm "
+                f"(Manual; recommended: {report.recommended_thickness_mm:.1f} mm)"
+            )
+        else:
+            thickness_text = f"{report.thickness_mm:.1f} mm (Manual; recommended: >200.0 mm)"
         values = (
-            ("Recommended thickness", f"{report.thickness_mm:.1f} mm"),
+            ("Applied design load", applied_load_text),
+            ("Link thickness", thickness_text),
             ("Stance load capacity", f"{report.stance_load_capacity_n:.2f} N"),
             ("Landing load capacity", f"{report.landing_load_capacity_n:.2f} N"),
             ("Peak tension", f"{max(report.peak_tension_n.values()):.2f} N"),
