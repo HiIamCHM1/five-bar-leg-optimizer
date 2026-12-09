@@ -179,6 +179,7 @@ class EngineeringComputation:
     path: TaskPath
     structural_report: object
     motor_profiles: list
+    structural_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,16 +217,21 @@ def _postprocess_optimization(
     if not result.success:
         return OptimizationRunResult(results)
     check_control()
-    structural = analyze_structure(
-        result.params,
-        engineering_paths,
-        project.eval_config,
-        project.manufacturing.material,
-        material_library["materials"][project.manufacturing.material],
-        project.load,
-        project.manufacturing,
-        hardware_library,
-    )
+    structural_error: str | None = None
+    try:
+        structural = analyze_structure(
+            result.params,
+            engineering_paths,
+            project.eval_config,
+            project.manufacturing.material,
+            material_library["materials"][project.manufacturing.material],
+            project.load,
+            project.manufacturing,
+            hardware_library,
+        )
+    except ValueError as error:
+        structural = None
+        structural_error = str(error)
     check_control()
     motor = project.motor if project.motor.motor_id else None
     profiles = generate_multi_speed(
@@ -239,7 +245,9 @@ def _postprocess_optimization(
     check_control()
     return OptimizationRunResult(
         results,
-        EngineeringComputation(goal, result.params, preview_path, structural, profiles),
+        EngineeringComputation(
+            goal, result.params, preview_path, structural, profiles, structural_error
+        ),
     )
 
 
@@ -344,6 +352,7 @@ class LegStudioWindow(QMainWindow):
         self._custom_link_bounds = False
         self._loading_project = False
         self.structural_report = None
+        self._last_structural_error: str | None = None
         self.motor_profiles = []
         self._pending_tolerance_refresh = False
         self._level3_refresh_timer = QTimer(self)
@@ -1183,6 +1192,7 @@ class LegStudioWindow(QMainWindow):
         self.optimized_path_indices = set()
         self.loaded_optimization_results = {}
         self.structural_report = None
+        self._set_structural_error(None)
         self.motor_profiles = []
         if hasattr(self, "export_panel"):
             self.export_panel.clear_structural()
@@ -1614,6 +1624,7 @@ class LegStudioWindow(QMainWindow):
         else:
             self.structural_report = None
             self.motor_profiles = []
+            self._set_structural_error(None)
             self.export_panel.clear_structural()
             self._refresh_export_simulator()
 
@@ -1641,10 +1652,25 @@ class LegStudioWindow(QMainWindow):
             widget.setValue(value)
             widget.blockSignals(False)
 
+    def _set_structural_error(self, message: str | None) -> None:
+        """Update or clear structural sizing errors without clobbering unrelated warnings."""
+        if message:
+            self._last_structural_error = message
+            self.warning_banner.setText(message)
+            self.statusBar().showMessage(message, 7000)
+        else:
+            if (
+                self._last_structural_error
+                and self.warning_banner.text() == self._last_structural_error
+            ):
+                self.warning_banner.setText("")
+            self._last_structural_error = None
+
     def _compute_engineering(self) -> None:
         if not self.paths:
             self.structural_report = None
             self.motor_profiles = []
+            self._set_structural_error(None)
             self.export_panel.clear_structural()
             self._refresh_export_simulator()
             return
@@ -1658,6 +1684,7 @@ class LegStudioWindow(QMainWindow):
             if not result.success:
                 self.structural_report = None
                 self.motor_profiles = []
+                self._set_structural_error(None)
                 self.export_panel.clear_structural()
                 self._refresh_export_simulator()
                 self.statusBar().showMessage("Engineering outputs are diagnostic-only until dense feasibility passes.", 5000)
@@ -1674,13 +1701,15 @@ class LegStudioWindow(QMainWindow):
                 self.structural_report = cached.structural_report
                 self.motor_profiles = list(cached.motor_profiles)
                 if self.structural_report is not None:
+                    self._set_structural_error(None)
                     self._sync_auto_thickness_display()
                     self.export_panel.set_structural(self.structural_report)
                     self.measurements_panel.set_data(
                         result, self.structural_report, self.motor_profiles
                     )
                 else:
-                    self.export_panel.clear_structural()
+                    self.export_panel.clear_structural(cached.structural_error)
+                    self._set_structural_error(cached.structural_error)
                 self._refresh_export_simulator()
                 return
             params = result.params
@@ -1711,6 +1740,7 @@ class LegStudioWindow(QMainWindow):
         else:
             self.structural_report = None
             self.motor_profiles = []
+            self._set_structural_error(None)
             self.export_panel.clear_structural()
             self._refresh_export_simulator()
             return
@@ -1725,12 +1755,14 @@ class LegStudioWindow(QMainWindow):
                 project.manufacturing,
                 self.hardware_library,
             )
+            self._set_structural_error(None)
             self._sync_auto_thickness_display()
             self.export_panel.set_structural(self.structural_report)
         except ValueError as error:
             self.structural_report = None
-            self.export_panel.clear_structural()
-            self.warning_banner.setText(str(error))
+            message = str(error)
+            self.export_panel.clear_structural(message)
+            self._set_structural_error(message)
         motor = project.motor if project.motor.motor_id else None
         self.motor_profiles = generate_multi_speed(
             params,

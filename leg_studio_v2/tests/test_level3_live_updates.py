@@ -359,3 +359,50 @@ def test_load_mode_widget_states_and_live_gui_refresh(
         captured.snapshot["motor_performance"]["applied_load_n"], 50.0, abs_tol=1e-6
     )
     assert math.isclose(captured.snapshot["structural"]["thickness_mm"], 9.0, abs_tol=1e-6)
+
+
+def test_auto_thickness_high_load_scaling_and_pin_shear_warning_recovery(
+    window: LegStudioWindow, qapp: QApplication
+) -> None:
+    """High PLA loads scale past the old 140 N wall, surface pin-shear errors on Load Capacity, and recover."""
+    _make_optimized_window(window, qapp)
+
+    expected = {}
+    for load_n in (100.0, 500.0, 1000.0):
+        window.load_single.setValue(load_n)
+        _wait_for_level3_debounce(window, qapp)
+        assert window.structural_report is not None
+        assert window.export_panel.structural_warning.isHidden()
+        expected[load_n] = window.structural_report.thickness_mm
+
+    assert expected[100.0] < expected[500.0] < expected[1000.0]
+    assert math.isclose(expected[100.0], 7.0, abs_tol=0.5)
+    assert math.isclose(expected[500.0], 35.0, abs_tol=1.0)
+    assert math.isclose(expected[1000.0], 70.0, abs_tol=1.0)
+
+    # Exceed 5 mm steel pin shear capacity -> visible warning on both Load Capacity panel and sidebar banner.
+    window.load_single.setValue(2000.0)
+    _wait_for_level3_debounce(window, qapp)
+    assert window.structural_report is None
+    assert not window.export_panel.structural_warning.isHidden()
+    assert "pin shear" in window.export_panel.structural_warning.text().lower()
+    assert "pin shear" in window.warning_banner.text().lower()
+
+    # Manual thickness at 2000 N explains pin-shear limitation instead of misleading ">200.0 mm".
+    window.auto_thickness.setChecked(False)
+    window.thickness.setValue(10.0)
+    _wait_for_level3_debounce(window, qapp)
+    assert window.structural_report is not None
+    assert window.export_panel.structural_warning.isHidden()
+    thickness_label = window.export_panel.capacity_labels["Link thickness"].text().lower()
+    assert "pin shear" in thickness_label
+    assert ">200.0 mm" not in thickness_label
+
+    # Recover back to auto-sizing at 100 N -> both warnings clear cleanly.
+    window.auto_thickness.setChecked(True)
+    window.load_single.setValue(100.0)
+    _wait_for_level3_debounce(window, qapp)
+    assert window.structural_report is not None
+    assert window.export_panel.structural_warning.isHidden()
+    assert window.warning_banner.text() == ""
+    assert math.isclose(window.structural_report.thickness_mm, expected[100.0], abs_tol=1e-6)

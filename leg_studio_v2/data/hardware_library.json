@@ -1,8 +1,8 @@
 {
   "screws": [
-    {"id": "screw_m3x16", "size": "M3", "diameter_mm": 3.0, "length_mm": 16.0, "thread": "0.5 mm"},
-    {"id": "screw_m4x20", "size": "M4", "diameter_mm": 4.0, "length_mm": 20.0, "thread": "0.7 mm"},
-    {"id": "screw_m5x25", "size": "M5", "diameter_mm": 5.0, "length_mm": 25.0, "thread": "0.8 mm"}
+    {"id": "screw_m3x16", "size": "M3", "diameter_mm": 3.0, "length_mm": 16.0, "thread": "0.5 mm", "material": "ISO 8.8 / A2-70 Steel", "shear_strength_mpa": 250.0},
+    {"id": "screw_m4x20", "size": "M4", "diameter_mm": 4.0, "length_mm": 20.0, "thread": "0.7 mm", "material": "ISO 8.8 / A2-70 Steel", "shear_strength_mpa": 250.0},
+    {"id": "screw_m5x25", "size": "M5", "diameter_mm": 5.0, "length_mm": 25.0, "thread": "0.8 mm", "material": "ISO 8.8 / A2-70 Steel", "shear_strength_mpa": 250.0}
   ],
   "nuts": [
     {"id": "nut_m3", "size": "M3", "diameter_mm": 3.0, "across_flats_mm": 5.5, "thickness_mm": 2.4},

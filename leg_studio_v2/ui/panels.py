@@ -48,6 +48,7 @@ from .theme import (
     apply_figure_theme,
     configure_tab_widget,
     create_canvas,
+    set_status,
     StudioNavigationToolbar,
     theme_navigation_toolbar,
 )
@@ -559,8 +560,17 @@ class ExportPanel(QWidget):
         self.capacity_form.setContentsMargins(6, 4, 6, 4)
         self.capacity_form.setSpacing(3)
         self.capacity_labels = {}
+        self.structural_warning = QLabel()
+        self.structural_warning.setWordWrap(True)
+        set_status(self.structural_warning, "warning")
+        self.structural_warning.setVisible(False)
         capacity_widget = QGroupBox("Structural Load Capacity")
-        capacity_widget.setLayout(self.capacity_form)
+        capacity_layout = QVBoxLayout(capacity_widget)
+        capacity_layout.setContentsMargins(0, 0, 0, 0)
+        capacity_layout.setSpacing(4)
+        capacity_layout.addWidget(self.structural_warning)
+        capacity_layout.addLayout(self.capacity_form)
+        capacity_layout.addStretch(1)
 
         self.bom_table = QTableWidget(0, 4)
         self.bom_table.setHorizontalHeaderLabels(("Category", "Item", "Description", "Quantity"))
@@ -622,13 +632,21 @@ class ExportPanel(QWidget):
         layout.addLayout(buttons, 0)
         layout.addWidget(self.simulator, 7)
 
-    def clear_structural(self) -> None:
+    def clear_structural(self, message: str | None = None) -> None:
         for label in self.capacity_labels.values():
             label.setText("—")
         self.bom_table.setRowCount(0)
         self.z_stack.setText("Z-stack: not evaluated")
+        if message:
+            self.structural_warning.setText(message)
+            self.structural_warning.setVisible(True)
+        else:
+            self.structural_warning.setText("")
+            self.structural_warning.setVisible(False)
 
     def set_structural(self, report: StructuralReport) -> None:
+        self.structural_warning.setText("")
+        self.structural_warning.setVisible(False)
         peak_compression = max(report.peak_compression_n.values())
         buckling_sf = min(report.safety_factors["buckling_a_sf"], report.safety_factors["buckling_b_sf"])
         if (
@@ -648,6 +666,10 @@ class ExportPanel(QWidget):
             thickness_text = (
                 f"{report.thickness_mm:.1f} mm "
                 f"(Manual; recommended: {report.recommended_thickness_mm:.1f} mm)"
+            )
+        elif report.sizing_limit_reason == "pin_shear":
+            thickness_text = (
+                f"{report.thickness_mm:.1f} mm (Manual; pin shear limits SF regardless of thickness)"
             )
         else:
             thickness_text = f"{report.thickness_mm:.1f} mm (Manual; recommended: >200.0 mm)"

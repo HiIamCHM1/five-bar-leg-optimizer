@@ -17,6 +17,9 @@ from .assembly import ZStackModel
 from .libraries import load_hardware_library
 
 
+DEFAULT_PIN_SHEAR_STRENGTH_MPA = 250.0
+MAX_AUTO_THICKNESS_MM = 200.0
+
 FAILURE_MODE_LABELS: dict[str, str] = {
     "tension_sf": "Tension Yield",
     "compression_yield_sf": "Compression Yield",
@@ -95,6 +98,7 @@ class StructuralReport:
     load_min_n: float | None = None
     load_max_n: float | None = None
     proximal_bending_mpa: float = 0.0
+    sizing_limit_reason: str | None = None
 
 
 def quasi_static_path(
@@ -133,6 +137,28 @@ def quasi_static_path(
     return QuasiStaticPath(report.path_name, torque, axial, q, feet, proximal_axial)
 
 
+def _select_fastener_hardware(
+    bore_mm: float, hardware: Mapping[str, Any]
+) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    bearings = sorted(hardware["bearings"], key=lambda item: item["bore_mm"])
+    bearing = next((item for item in bearings if item["bore_mm"] >= bore_mm), bearings[-1])
+    screws = sorted(hardware["screws"], key=lambda item: item["diameter_mm"])
+    screw = max(
+        (item for item in screws if item["diameter_mm"] <= bearing["bore_mm"]),
+        key=lambda item: item["diameter_mm"],
+    )
+    return bearing, screw
+
+
+def _pin_shear_strength_mpa(bore_mm: float, hardware: Mapping[str, Any]) -> float:
+    """Return single-shear yield strength (MPa) for the BOM steel screw matching bore_mm."""
+    try:
+        _, screw = _select_fastener_hardware(bore_mm, hardware)
+    except (KeyError, IndexError, ValueError, TypeError):
+        return DEFAULT_PIN_SHEAR_STRENGTH_MPA
+    return float(screw.get("shear_strength_mpa", DEFAULT_PIN_SHEAR_STRENGTH_MPA))
+
+
 def analyze_structure(
     params: MechanismParams,
     paths: Sequence[TaskPath],
@@ -150,19 +176,82 @@ def analyze_structure(
     axial_b = np.concatenate([sample.axial_n for sample in samples], axis=0)
     axial_a = np.concatenate([sample.proximal_axial_n for sample in samples], axis=0)
     torque_nm = np.concatenate([sample.torque_nm for sample in samples], axis=0)
-    recommended = _recommended_thickness_mm(
-        params, axial_b, axial_a, torque_nm, material, load.target_safety_factor, manufacturing
+    hw = hardware or load_hardware_library()
+    pin_shear_strength = _pin_shear_strength_mpa(manufacturing.bore_diameter_mm, hw)
+    metrics_at_max = _safety_metrics(
+        params,
+        axial_b,
+        axial_a,
+        torque_nm,
+        material,
+        MAX_AUTO_THICKNESS_MM,
+        manufacturing,
+        pin_shear_strength,
     )
-    if manufacturing.auto_thickness:
-        if recommended is None:
-            raise ValueError(
-                "No thickness up to 200 mm meets the target safety factor. "
-                "Reduce the load, increase the pin/bore size, or choose a stronger material."
+    pin_sf = metrics_at_max["pin_shear_sf"]
+    if pin_sf < load.target_safety_factor:
+        recommended = None
+        sizing_limit_reason = "pin_shear"
+        if manufacturing.auto_thickness:
+            link_only_t = _recommended_thickness_mm(
+                params,
+                axial_b,
+                axial_a,
+                torque_nm,
+                material,
+                load.target_safety_factor,
+                manufacturing,
+                pin_shear_strength,
+                ignore_pin_shear=True,
             )
+            link_note = (
+                f"; link alone needs {link_only_t:.1f} mm"
+                if link_only_t is not None
+                else "; link alone also exceeds 200 mm"
+            )
+            raise ValueError(
+                f"Pin shear safety factor ({pin_sf:.2f}) is below target "
+                f"({load.target_safety_factor:.2f}) for a "
+                f"{manufacturing.bore_diameter_mm:.1f} mm steel pin "
+                f"(independent of link thickness{link_note}). "
+                "Reduce the load or increase the pin/bore size."
+            )
+    else:
+        recommended = _recommended_thickness_mm(
+            params,
+            axial_b,
+            axial_a,
+            torque_nm,
+            material,
+            load.target_safety_factor,
+            manufacturing,
+            pin_shear_strength,
+        )
+        sizing_limit_reason = None if recommended is not None else "max_thickness"
+        if manufacturing.auto_thickness and recommended is None:
+            governing = governing_failure_mode(
+                {k: v for k, v in metrics_at_max.items() if k.endswith("_sf")}
+            ) or "Link stress"
+            raise ValueError(
+                f"No link thickness up to {MAX_AUTO_THICKNESS_MM:.0f} mm meets target safety "
+                f"factor {load.target_safety_factor:.2f} (at {MAX_AUTO_THICKNESS_MM:.1f} mm: "
+                f"{governing} SF = {metrics_at_max['overall']:.2f}). "
+                "Reduce the load, increase link width, or choose a stronger material."
+            )
+    if manufacturing.auto_thickness:
         thickness = recommended
     else:
         thickness = float(manufacturing.thickness_mm)
-    metrics = _safety_metrics(params, axial_b, axial_a, torque_nm, material, thickness, manufacturing)
+    metrics = _safety_metrics(
+        params,
+        axial_b,
+        axial_a,
+        torque_nm,
+        material,
+        thickness,
+        manufacturing,
+        pin_shear_strength,
+    )
     maximum_force = float(np.max(np.abs(axial_b)))
     bore = manufacturing.bore_diameter_mm
     width = manufacturing.link_width_mm
@@ -178,7 +267,7 @@ def analyze_structure(
     overall = metrics["overall"]
     stance_capacity = landing_load * overall / load.landing_multiplier
     mass = _link_mass(params, thickness, manufacturing, material)
-    bom = recommend_bom(thickness, bore, hardware or load_hardware_library())
+    bom = recommend_bom(thickness, bore, hw)
     return StructuralReport(
         material_name,
         thickness,
@@ -199,7 +288,7 @@ def analyze_structure(
         bom,
         (
             "Quasi-static vertical ground reaction; dynamic foot forces and link inertia are excluded.",
-            "Two-force distal links, cantilevered proximal links (in-plane bending + axial), single-shear pins, pinned-end Euler buckling (K=1).",
+            f"Two-force distal links, cantilevered proximal links (in-plane bending + axial), single-shear steel pins ({pin_shear_strength:.0f} MPa), pinned-end Euler buckling (K=1).",
             "Material values are editable placeholders. Printed parts require coupon testing and hole-tolerance review.",
         ),
         recommended_thickness_mm=recommended,
@@ -207,6 +296,7 @@ def analyze_structure(
         load_min_n=load.minimum_n,
         load_max_n=load.maximum_n,
         proximal_bending_mpa=metrics["proximal_bending_mpa"],
+        sizing_limit_reason=sizing_limit_reason,
     )
 
 
@@ -218,18 +308,34 @@ def _recommended_thickness_mm(
     material: Mapping[str, float],
     target_safety_factor: float,
     manufacturing: ManufacturingSpec,
+    pin_shear_strength_mpa: float = DEFAULT_PIN_SHEAR_STRENGTH_MPA,
+    *,
+    ignore_pin_shear: bool = False,
 ) -> float | None:
-    return next(
-        (
-            0.5 * step
-            for step in range(1, 401)
-            if _safety_metrics(
-                params, axial_b, axial_a, torque_nm, material, 0.5 * step, manufacturing
-            )["overall"]
-            >= target_safety_factor
-        ),
-        None,
-    )
+    max_steps = int(MAX_AUTO_THICKNESS_MM * 2)
+    for step in range(1, max_steps + 1):
+        thickness = 0.5 * step
+        metrics = _safety_metrics(
+            params,
+            axial_b,
+            axial_a,
+            torque_nm,
+            material,
+            thickness,
+            manufacturing,
+            pin_shear_strength_mpa,
+        )
+        if ignore_pin_shear:
+            worst_sf = min(
+                value
+                for key, value in metrics.items()
+                if key.endswith("_sf") and key != "pin_shear_sf"
+            )
+        else:
+            worst_sf = metrics["overall"]
+        if worst_sf >= target_safety_factor:
+            return thickness
+    return None
 
 
 def _safety_metrics(
@@ -240,10 +346,12 @@ def _safety_metrics(
     material: Mapping[str, float],
     thickness: float,
     manufacturing: ManufacturingSpec,
+    pin_shear_strength_mpa: float = DEFAULT_PIN_SHEAR_STRENGTH_MPA,
 ) -> dict[str, float]:
     width = manufacturing.link_width_mm
     bore = manufacturing.bore_diameter_mm
     area = width * thickness
+    net_area = (width - bore) * thickness
     tension_a = max(0.0, float(np.max(axial_a)))
     tension_b = max(0.0, float(np.max(axial_b)))
     compression_a = max(0.0, -float(np.min(axial_a)))
@@ -268,11 +376,11 @@ def _safety_metrics(
     proximal_bending_mpa = max(prox_tensile_mpa, prox_compressive_mpa)
 
     values = {
-        "tension_sf": tensile * area / max(tension, 1e-12),
+        "tension_sf": tensile * net_area / max(tension, 1e-12),
         "compression_yield_sf": compressive * area / max(compression, 1e-12),
-        "pin_shear_sf": shear * math.pi * bore**2 / 4.0 / maximum,
+        "pin_shear_sf": pin_shear_strength_mpa * math.pi * bore**2 / 4.0 / maximum,
         "hole_bearing_sf": compressive * bore * thickness / maximum,
-        "tear_out_sf": tensile * 2.0 * thickness * ligament / maximum,
+        "tear_out_sf": shear * 2.0 * thickness * ligament / maximum,
         "buckling_a_sf": buckling_a / max(compression_a, 1e-12),
         "buckling_b_sf": buckling_b / max(compression_b, 1e-12),
         "bending_a_sf": min(

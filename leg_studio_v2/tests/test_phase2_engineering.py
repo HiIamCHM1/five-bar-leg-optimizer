@@ -108,16 +108,71 @@ def test_manual_thickness_and_impossible_pin_load_are_explicit() -> None:
         ManufacturingSpec(auto_thickness=False, thickness_mm=4.0),
     )
     assert manual.thickness_mm == 4.0 and not manual.auto_sized
-    with pytest.raises(ValueError, match="pin/bore"):
+    assert manual.sizing_limit_reason is None
+
+    # With steel fastener pins (M5, 250 MPa shear), 500 N PLA auto-sizes cleanly instead of hitting a ~140 N PLA-pin wall.
+    sr_500 = analyze_structure(
+        reference(),
+        [flat_walk()],
+        EvalConfig(),
+        "PLA",
+        pla(),
+        LoadSpec(value_n=500.0),
+        ManufacturingSpec(),
+    )
+    assert sr_500.thickness_mm == pytest.approx(35.0)
+    assert sr_500.overall_safety_factor >= 2.0
+    assert sr_500.sizing_limit_reason is None
+
+    with pytest.raises(ValueError, match="pin/bore") as pin_err:
         analyze_structure(
             reference(),
             [flat_walk()],
             EvalConfig(),
             "PLA",
             pla(),
-            LoadSpec(value_n=500.0),
+            LoadSpec(value_n=1500.0),
             ManufacturingSpec(),
         )
+    assert "independent of link thickness" in str(pin_err.value)
+    assert "No link thickness up to 200 mm" not in str(pin_err.value)
+
+    manual_pin_limit = analyze_structure(
+        reference(),
+        [flat_walk()],
+        EvalConfig(),
+        "PLA",
+        pla(),
+        LoadSpec(value_n=1500.0),
+        ManufacturingSpec(auto_thickness=False, thickness_mm=4.0),
+    )
+    assert manual_pin_limit.recommended_thickness_mm is None
+    assert manual_pin_limit.sizing_limit_reason == "pin_shear"
+
+    # Genuine >200 mm link thickness limit (large 10 mm bore satisfies pin shear, but bending exceeds 200 mm).
+    with pytest.raises(ValueError, match="200 mm") as max_err:
+        analyze_structure(
+            reference(),
+            [flat_walk()],
+            EvalConfig(),
+            "PLA",
+            pla(),
+            LoadSpec(value_n=3000.0),
+            ManufacturingSpec(link_width_mm=20.0, bore_diameter_mm=10.0),
+        )
+    assert "Bending" in str(max_err.value)
+
+    manual_max_limit = analyze_structure(
+        reference(),
+        [flat_walk()],
+        EvalConfig(),
+        "PLA",
+        pla(),
+        LoadSpec(value_n=3000.0),
+        ManufacturingSpec(auto_thickness=False, thickness_mm=4.0, link_width_mm=20.0, bore_diameter_mm=10.0),
+    )
+    assert manual_max_limit.recommended_thickness_mm is None
+    assert manual_max_limit.sizing_limit_reason == "max_thickness"
 
 
 def test_structured_bom_selection_and_z_stack() -> None:
