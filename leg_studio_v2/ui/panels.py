@@ -41,7 +41,7 @@ from leg_studio_v2.solidworks_sketch import (
 
 from leg_studio_v2.core.types import VIOLATION_KEYS
 from leg_studio_v2.engineering.motor_control import MotorControlProfile
-from leg_studio_v2.engineering.structural import StructuralReport
+from leg_studio_v2.engineering.structural import StructuralReport, governing_failure_mode
 from leg_studio_v2.ui.simulator import AssemblySimulatorPanel
 from .theme import (
     COLORS,
@@ -651,6 +651,12 @@ class ExportPanel(QWidget):
             )
         else:
             thickness_text = f"{report.thickness_mm:.1f} mm (Manual; recommended: >200.0 mm)"
+        governing_mode = governing_failure_mode(report.safety_factors)
+        overall_sf_text = (
+            f"{report.overall_safety_factor:.3f} ({governing_mode})"
+            if governing_mode is not None
+            else f"{report.overall_safety_factor:.3f}"
+        )
         values = (
             ("Applied design load", applied_load_text),
             ("Link thickness", thickness_text),
@@ -660,8 +666,9 @@ class ExportPanel(QWidget):
             ("Peak compression", f"{peak_compression:.2f} N"),
             ("Peak pin shear", f"{max(report.pin_shear_mpa.values()):.3f} MPa"),
             ("Hole bearing stress", f"{report.hole_bearing_mpa:.3f} MPa"),
+            ("Proximal bending stress", f"{report.proximal_bending_mpa:.3f} MPa"),
             ("Euler buckling SF", format_buckling_sf(peak_compression, buckling_sf)),
-            ("Overall safety factor", f"{report.overall_safety_factor:.3f}"),
+            ("Overall safety factor", overall_sf_text),
         )
         for name, value in values:
             if name not in self.capacity_labels:

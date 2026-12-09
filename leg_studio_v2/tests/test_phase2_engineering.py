@@ -12,7 +12,7 @@ from leg_studio_v2.core.evaluator import evaluate_design
 from leg_studio_v2.core.io_project import LoadSpec, ManufacturingSpec
 from leg_studio_v2.core.packaging import MotorMount
 from leg_studio_v2.core.paths import flat_walk, stair_up
-from leg_studio_v2.core.types import EvalConfig, MechanismParams
+from leg_studio_v2.core.types import EvalConfig, MechanismParams, TaskPath
 from leg_studio_v2.engineering.assembly import (
     build_assembly_geometry,
     dimensions_from_context,
@@ -35,7 +35,12 @@ from leg_studio_v2.engineering.stl_export import (
     validate_mesh,
     write_stl,
 )
-from leg_studio_v2.engineering.structural import analyze_structure, quasi_static_path, recommend_bom
+from leg_studio_v2.engineering.structural import (
+    analyze_structure,
+    governing_failure_mode,
+    quasi_static_path,
+    recommend_bom,
+)
 
 
 def reference() -> MechanismParams:
@@ -248,3 +253,93 @@ def test_binary_and_ascii_stl_exports(tmp_path: Path) -> None:
     ascii_path = write_stl(mesh, tmp_path / "ascii.stl", binary=False)
     text = ascii_path.read_text(encoding="ascii")
     assert text.startswith("solid dogbone") and text.rstrip().endswith("endsolid dogbone")
+
+
+def test_quasi_static_standing_puts_distal_links_in_compression_and_matches_free_body() -> None:
+    params = reference()
+    path_report = evaluate_design(params, flat_walk(), EvalConfig())
+    sample = quasi_static_path(params, path_report, 80.0)
+    assert np.all(sample.axial_n < 0.0)
+    assert sample.proximal_axial_n is not None and sample.proximal_axial_n.shape == sample.axial_n.shape
+
+    q = np.asarray(path_report.q_wrapped, dtype=float)
+    feet = np.asarray(path_report.p_target, dtype=float)
+    left = np.asarray(path_report.knee_left, dtype=float)
+    right = np.asarray(path_report.knee_right, dtype=float)
+    u_left = (left - feet) / params.b
+    u_right = (right - feet) / params.b
+    n_left = np.column_stack((-np.sin(q[:, 0]), np.cos(q[:, 0])))
+    n_right = np.column_stack((-np.sin(q[:, 1]), np.cos(q[:, 1])))
+    tau_fb_left = 1e-3 * params.a * sample.axial_n[:, 0] * np.sum(u_left * n_left, axis=1)
+    tau_fb_right = 1e-3 * params.a * sample.axial_n[:, 1] * np.sum(u_right * n_right, axis=1)
+    np.testing.assert_allclose(sample.torque_nm[:, 0], tau_fb_left, atol=1e-9, rtol=0.0)
+    np.testing.assert_allclose(sample.torque_nm[:, 1], tau_fb_right, atol=1e-9, rtol=0.0)
+
+
+def test_auto_thickness_scales_with_buckling_and_proximal_bending() -> None:
+    materials = load_material_library()["materials"]
+    pla_mat = materials["PLA"]
+    alu_mat = materials["Aluminum 6061-T6"]
+    hardware = load_hardware_library()
+    cfg = EvalConfig()
+    ref_params = reference()
+    walk = flat_walk()
+
+    sr_40 = analyze_structure(
+        ref_params, [walk], cfg, "PLA", pla_mat, LoadSpec(value_n=40.0), ManufacturingSpec(), hardware
+    )
+    assert sr_40.peak_compression_n["b"] > 0.0
+    assert sr_40.proximal_bending_mpa > 0.0
+    assert "bending_a_sf" in sr_40.safety_factors
+    assert sr_40.safety_factors["buckling_b_sf"] < 10.0
+    assert sr_40.thickness_mm == pytest.approx(4.0)
+    assert governing_failure_mode(sr_40.safety_factors) == "Buckling (Link b)"
+
+    sr_100 = analyze_structure(
+        ref_params, [walk], cfg, "PLA", pla_mat, LoadSpec(value_n=100.0), ManufacturingSpec(), hardware
+    )
+    assert sr_100.thickness_mm == pytest.approx(7.0)
+    assert governing_failure_mode(sr_100.safety_factors) == "Bending (Link a)"
+
+    sr_100_alu = analyze_structure(
+        ref_params,
+        [walk],
+        cfg,
+        "Aluminum 6061-T6",
+        alu_mat,
+        LoadSpec(value_n=100.0),
+        ManufacturingSpec(material="Aluminum 6061-T6"),
+        hardware,
+    )
+    assert sr_100_alu.thickness_mm < sr_100.thickness_mm
+
+    big_params = MechanismParams(150.0, 140.0, 280.0, (125.0, 320.0), (275.0, 320.0))
+    big_pts = walk.points.copy()
+    big_pts[:, 0] += 90.0
+    sr_big = analyze_structure(
+        big_params,
+        [TaskPath(big_pts, "Big")],
+        cfg,
+        "PLA",
+        pla_mat,
+        LoadSpec(value_n=100.0),
+        ManufacturingSpec(),
+        hardware,
+    )
+    assert sr_big.thickness_mm >= 10.0
+    assert sr_big.thickness_mm > sr_100.thickness_mm
+
+    # Weak-axis Euler buckling uses min(w * t^3, t * w^3) / 12 when thickness > link_width.
+    thick = analyze_structure(
+        ref_params,
+        [walk],
+        cfg,
+        "PLA",
+        pla_mat,
+        LoadSpec(value_n=40.0),
+        ManufacturingSpec(auto_thickness=False, thickness_mm=30.0, link_width_mm=20.0),
+        hardware,
+    )
+    expected_inertia = (30.0 * 20.0**3) / 12.0
+    expected_pcr_b = np.pi**2 * pla_mat["youngs_modulus_mpa"] * expected_inertia / ref_params.b**2
+    assert thick.buckling_critical_n["b"] == pytest.approx(expected_pcr_b)

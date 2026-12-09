@@ -222,6 +222,15 @@ def test_auto_size_vs_manual_toggle_syncs_and_switches_cleanly(
     auto_t = window.structural_report.thickness_mm
     assert math.isclose(window.thickness.value(), auto_t, abs_tol=1e-6)
     assert "(Auto-sized)" in window.export_panel.capacity_labels["Link thickness"].text()
+    comp_text = window.export_panel.capacity_labels["Peak compression"].text()
+    assert float(comp_text.split()[0]) > 0.0
+    buckling_text = window.export_panel.capacity_labels["Euler buckling SF"].text()
+    assert buckling_text != "N/A (no compression)"
+    assert float(buckling_text.replace("> ", "")) > 0.0
+    bend_text = window.export_panel.capacity_labels["Proximal bending stress"].text()
+    assert bend_text.endswith("MPa") and float(bend_text.split()[0]) > 0.0
+    overall_text = window.export_panel.capacity_labels["Overall safety factor"].text()
+    assert "(" in overall_text and overall_text.endswith(")")
 
     window.auto_thickness.setChecked(False)
     assert window.thickness.isEnabled()

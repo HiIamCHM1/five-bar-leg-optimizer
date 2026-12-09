@@ -99,8 +99,8 @@ def generate_motor_profile(
 
     matrix_a, matrix_b = differential_matrices(angles, params, feet)
     jacobian = 1e-3 * np.linalg.solve(matrix_a, matrix_b)
-    foot_force = np.tile(np.array([0.0, -float(foot_load_n)]), (count, 1))
-    torque = -np.einsum("nji,nj->ni", jacobian, foot_force)
+    ground_reaction = np.tile(np.array([0.0, float(foot_load_n)]), (count, 1))
+    torque = -np.einsum("nji,nj->ni", jacobian, ground_reaction)
     requirements = tuple(
         _requirement(index, torque, velocity, motor) for index in range(2)
     )

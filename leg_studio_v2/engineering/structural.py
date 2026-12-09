@@ -17,6 +17,33 @@ from .assembly import ZStackModel
 from .libraries import load_hardware_library
 
 
+FAILURE_MODE_LABELS: dict[str, str] = {
+    "tension_sf": "Tension Yield",
+    "compression_yield_sf": "Compression Yield",
+    "pin_shear_sf": "Pin Shear",
+    "hole_bearing_sf": "Hole Bearing",
+    "tear_out_sf": "Tear-Out",
+    "buckling_a_sf": "Buckling (Link a)",
+    "buckling_b_sf": "Buckling (Link b)",
+    "bending_a_sf": "Bending (Link a)",
+}
+
+
+def governing_failure_mode(safety_factors: Mapping[str, float]) -> str | None:
+    """Return the human-readable label of the lowest finite safety factor."""
+    finite_items = [
+        (key, float(value))
+        for key, value in safety_factors.items()
+        if math.isfinite(float(value))
+    ]
+    if not finite_items:
+        return None
+    worst_key, _ = min(finite_items, key=lambda item: item[1])
+    return FAILURE_MODE_LABELS.get(
+        worst_key, worst_key.replace("_sf", "").replace("_", " ").title()
+    )
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class QuasiStaticPath:
     path_name: str
@@ -24,6 +51,7 @@ class QuasiStaticPath:
     axial_n: np.ndarray
     q_rad: np.ndarray
     foot_mm: np.ndarray
+    proximal_axial_n: np.ndarray | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +94,7 @@ class StructuralReport:
     load_mode: str = "single"
     load_min_n: float | None = None
     load_max_n: float | None = None
+    proximal_bending_mpa: float = 0.0
 
 
 def quasi_static_path(
@@ -73,7 +102,7 @@ def quasi_static_path(
     report: PathEvalReport,
     foot_load_n: float,
 ) -> QuasiStaticPath:
-    """Solve motor torque and signed two-force-member axial loads at each valid sample."""
+    """Solve motor torque and signed link axial loads under upward ground reaction."""
     if foot_load_n < 0.0 or not math.isfinite(foot_load_n):
         raise ValueError("foot_load_n must be finite and non-negative")
     valid = np.asarray(report.valid, dtype=bool)
@@ -85,14 +114,23 @@ def quasi_static_path(
     right = np.asarray(report.knee_right, dtype=float)
     matrix_a, matrix_b = differential_matrices(q, params, feet)
     jacobian_m_rad = 1e-3 * np.linalg.solve(matrix_a, matrix_b)
-    foot_force = np.tile(np.array([0.0, -float(foot_load_n)]), (len(q), 1))
-    torque = -np.einsum("nji,nj->ni", jacobian_m_rad, foot_force)
+    ground_reaction = np.tile(np.array([0.0, float(foot_load_n)]), (len(q), 1))
+    torque = -np.einsum("nji,nj->ni", jacobian_m_rad, ground_reaction)
 
     left_direction = (left - feet) / params.b
     right_direction = (right - feet) / params.b
     axial_matrix = np.stack((left_direction, right_direction), axis=2)
-    axial = np.linalg.solve(axial_matrix, -foot_force[..., None])[..., 0]
-    return QuasiStaticPath(report.path_name, torque, axial, q, feet)
+    axial = np.linalg.solve(axial_matrix, -ground_reaction[..., None])[..., 0]
+
+    prox_left = np.column_stack((np.cos(q[:, 0]), np.sin(q[:, 0])))
+    prox_right = np.column_stack((np.cos(q[:, 1]), np.sin(q[:, 1])))
+    proximal_axial = np.column_stack(
+        (
+            -axial[:, 0] * np.sum(left_direction * prox_left, axis=1),
+            -axial[:, 1] * np.sum(right_direction * prox_right, axis=1),
+        )
+    )
+    return QuasiStaticPath(report.path_name, torque, axial, q, feet, proximal_axial)
 
 
 def analyze_structure(
@@ -109,9 +147,11 @@ def analyze_structure(
     reports = verify_paths(params, paths, config).reports
     landing_load = load.design_load_n * load.landing_multiplier
     samples = tuple(quasi_static_path(params, report, landing_load) for report in reports)
-    axial = np.concatenate([sample.axial_n for sample in samples], axis=0)
+    axial_b = np.concatenate([sample.axial_n for sample in samples], axis=0)
+    axial_a = np.concatenate([sample.proximal_axial_n for sample in samples], axis=0)
+    torque_nm = np.concatenate([sample.torque_nm for sample in samples], axis=0)
     recommended = _recommended_thickness_mm(
-        params, axial, material, load.target_safety_factor, manufacturing
+        params, axial_b, axial_a, torque_nm, material, load.target_safety_factor, manufacturing
     )
     if manufacturing.auto_thickness:
         if recommended is None:
@@ -122,8 +162,8 @@ def analyze_structure(
         thickness = recommended
     else:
         thickness = float(manufacturing.thickness_mm)
-    metrics = _safety_metrics(params, axial, material, thickness, manufacturing)
-    maximum_force = float(np.max(np.abs(axial)))
+    metrics = _safety_metrics(params, axial_b, axial_a, torque_nm, material, thickness, manufacturing)
+    maximum_force = float(np.max(np.abs(axial_b)))
     bore = manufacturing.bore_diameter_mm
     width = manufacturing.link_width_mm
     ligament = (width - bore) / 2.0
@@ -145,8 +185,8 @@ def analyze_structure(
         manufacturing.auto_thickness,
         load.design_load_n,
         landing_load,
-        {"a": metrics["tension"], "b": metrics["tension"]},
-        {"a": metrics["compression"], "b": metrics["compression"]},
+        {"a": metrics["tension_a"], "b": metrics["tension_b"]},
+        {"a": metrics["compression_a"], "b": metrics["compression_b"]},
         pin_shear,
         bearing,
         tear_out,
@@ -158,20 +198,23 @@ def analyze_structure(
         mass,
         bom,
         (
-            "Quasi-static vertical foot load; dynamic foot forces and link inertia are excluded.",
-            "Two-force links, single-shear pins, pinned-end Euler buckling with K=1.",
+            "Quasi-static vertical ground reaction; dynamic foot forces and link inertia are excluded.",
+            "Two-force distal links, cantilevered proximal links (in-plane bending + axial), single-shear pins, pinned-end Euler buckling (K=1).",
             "Material values are editable placeholders. Printed parts require coupon testing and hole-tolerance review.",
         ),
         recommended_thickness_mm=recommended,
         load_mode=load.mode,
         load_min_n=load.minimum_n,
         load_max_n=load.maximum_n,
+        proximal_bending_mpa=metrics["proximal_bending_mpa"],
     )
 
 
 def _recommended_thickness_mm(
     params: MechanismParams,
-    axial: np.ndarray,
+    axial_b: np.ndarray,
+    axial_a: np.ndarray,
+    torque_nm: np.ndarray,
     material: Mapping[str, float],
     target_safety_factor: float,
     manufacturing: ManufacturingSpec,
@@ -180,7 +223,9 @@ def _recommended_thickness_mm(
         (
             0.5 * step
             for step in range(1, 401)
-            if _safety_metrics(params, axial, material, 0.5 * step, manufacturing)["overall"]
+            if _safety_metrics(
+                params, axial_b, axial_a, torque_nm, material, 0.5 * step, manufacturing
+            )["overall"]
             >= target_safety_factor
         ),
         None,
@@ -189,7 +234,9 @@ def _recommended_thickness_mm(
 
 def _safety_metrics(
     params: MechanismParams,
-    axial: np.ndarray,
+    axial_b: np.ndarray,
+    axial_a: np.ndarray,
+    torque_nm: np.ndarray,
     material: Mapping[str, float],
     thickness: float,
     manufacturing: ManufacturingSpec,
@@ -197,31 +244,50 @@ def _safety_metrics(
     width = manufacturing.link_width_mm
     bore = manufacturing.bore_diameter_mm
     area = width * thickness
-    tension = max(0.0, float(np.max(axial)))
-    compression = max(0.0, -float(np.min(axial)))
-    maximum = max(float(np.max(np.abs(axial))), 1e-12)
+    tension_a = max(0.0, float(np.max(axial_a)))
+    tension_b = max(0.0, float(np.max(axial_b)))
+    compression_a = max(0.0, -float(np.min(axial_a)))
+    compression_b = max(0.0, -float(np.min(axial_b)))
+    tension = max(tension_a, tension_b)
+    compression = max(compression_a, compression_b)
+    maximum = max(float(np.max(np.abs(axial_b))), 1e-12)
     tensile = float(material["tensile_yield_mpa"])
     compressive = float(material["compressive_strength_mpa"])
     shear = float(material["shear_strength_mpa"])
     modulus = float(material["youngs_modulus_mpa"])
-    inertia = width * thickness**3 / 12.0
+    inertia = min(width * thickness**3, thickness * width**3) / 12.0
     buckling_a = math.pi**2 * modulus * inertia / params.a**2
     buckling_b = math.pi**2 * modulus * inertia / params.b**2
     ligament = (width - bore) / 2.0
+
+    section_modulus_z = thickness * width**2 / 6.0
+    bending_stress = (np.abs(torque_nm) * 1e3) / section_modulus_z
+    axial_stress_a = axial_a / area
+    prox_tensile_mpa = max(0.0, float(np.max(bending_stress + axial_stress_a)))
+    prox_compressive_mpa = max(0.0, float(np.max(bending_stress - axial_stress_a)))
+    proximal_bending_mpa = max(prox_tensile_mpa, prox_compressive_mpa)
+
     values = {
         "tension_sf": tensile * area / max(tension, 1e-12),
         "compression_yield_sf": compressive * area / max(compression, 1e-12),
         "pin_shear_sf": shear * math.pi * bore**2 / 4.0 / maximum,
         "hole_bearing_sf": compressive * bore * thickness / maximum,
         "tear_out_sf": tensile * 2.0 * thickness * ligament / maximum,
-        "buckling_a_sf": buckling_a / max(compression, 1e-12),
-        "buckling_b_sf": buckling_b / max(compression, 1e-12),
+        "buckling_a_sf": buckling_a / max(compression_a, 1e-12),
+        "buckling_b_sf": buckling_b / max(compression_b, 1e-12),
+        "bending_a_sf": min(
+            tensile / max(prox_tensile_mpa, 1e-12),
+            compressive / max(prox_compressive_mpa, 1e-12),
+        ),
     }
     return {
-        "tension": tension,
-        "compression": compression,
+        "tension_a": tension_a,
+        "tension_b": tension_b,
+        "compression_a": compression_a,
+        "compression_b": compression_b,
         "buckling_a": buckling_a,
         "buckling_b": buckling_b,
+        "proximal_bending_mpa": proximal_bending_mpa,
         **values,
         "overall": min(values.values()),
     }

@@ -43,22 +43,17 @@ from leg_studio_v2.engineering.libraries import (
     load_material_library,
 )
 from leg_studio_v2.engineering.motor_control import MotorControlProfile, generate_motor_profile
-from leg_studio_v2.engineering.structural import StructuralReport, analyze_structure
+from leg_studio_v2.engineering.structural import (
+    FAILURE_MODE_LABELS,
+    StructuralReport,
+    analyze_structure,
+    governing_failure_mode,
+)
 
 GOAL_DISPLAY_NAMES: dict[str, str] = {
     "minimize_size": "Minimize Size",
     "balanced": "Balanced",
     "maximize_robustness": "Maximize Robustness",
-}
-
-FAILURE_MODE_LABELS: dict[str, str] = {
-    "tension_sf": "Tension Yield",
-    "compression_yield_sf": "Compression Yield",
-    "pin_shear_sf": "Pin Shear",
-    "hole_bearing_sf": "Hole Bearing",
-    "tear_out_sf": "Tear-Out",
-    "buckling_a_sf": "Buckling (Link a)",
-    "buckling_b_sf": "Buckling (Link b)",
 }
 
 ACTUATOR_TYPE_LABELS: dict[str, str] = {
@@ -185,15 +180,7 @@ def _format_actuator_type(raw: str | None) -> str | None:
 def _governing_failure_mode(structural: StructuralReport | None) -> str | None:
     if structural is None or not structural.safety_factors:
         return None
-    finite_items = [
-        (key, float(value))
-        for key, value in structural.safety_factors.items()
-        if math.isfinite(float(value))
-    ]
-    if not finite_items:
-        return None
-    worst_key, _ = min(finite_items, key=lambda item: item[1])
-    return FAILURE_MODE_LABELS.get(worst_key, worst_key.replace("_sf", "").replace("_", " ").title())
+    return governing_failure_mode(structural.safety_factors)
 
 
 def evaluate_motor_limit_status(
