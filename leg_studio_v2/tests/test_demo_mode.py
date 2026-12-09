@@ -66,6 +66,20 @@ def test_demo_window_loads_all_presets_and_prerun_backups(qapp) -> None:
         win.load_current_demo_prerun()
         assert all(res.success for res in win.results.values())
 
+        # 2B. 3 Stair Heights (1.0x / 1.5x / 2.0x, preview starts on Stair High 2.0x)
+        win.load_demo_preset("multi_stair_heights")
+        assert not win.demo_preset_buttons["multi_gait"].isChecked()
+        assert win.demo_preset_buttons["multi_stair_heights"].isChecked()
+        assert len(win.paths) == 3
+        assert win.checked_path_indices() == (0, 1, 2)
+        assert win.walk_path_selector.currentIndex() == 2
+        assert win.default_report is not None and not win.default_report.strictly_feasible
+        assert win.results == {}
+        win.load_current_demo_prerun()
+        assert all(res.success for res in win.results.values())
+        stair_lengths = {round(res.params.total_length, 2) for res in win.results.values()}
+        assert len(stair_lengths) == 3
+
         # 3. Stock Crank & Motor (auto-hydrates onto Tab 3 with lock_a=85mm and AK60-6 motor)
         win.load_demo_preset("stock_crank_motor")
         assert win.tabs.currentIndex() == 3

@@ -1,0 +1,709 @@
+{
+  "schema": "five-bar-leg-studio/project/2.0",
+  "paths": [
+    {
+      "name": "Stair Low (1.0x)",
+      "closed": true,
+      "points": [
+        [
+          118.125,
+          0.0
+        ],
+        [
+          126.875,
+          0.0
+        ],
+        [
+          133.4375,
+          1.375
+        ],
+        [
+          137.8125,
+          4.125
+        ],
+        [
+          140.0,
+          8.25
+        ],
+        [
+          140.0,
+          13.75
+        ],
+        [
+          142.625,
+          17.875
+        ],
+        [
+          147.875,
+          20.625
+        ],
+        [
+          155.75,
+          22.0
+        ],
+        [
+          166.25,
+          22.0
+        ],
+        [
+          174.125,
+          23.5
+        ],
+        [
+          179.375,
+          26.5
+        ],
+        [
+          182.0,
+          31.0
+        ],
+        [
+          182.0,
+          37.0
+        ],
+        [
+          178.625,
+          41.5
+        ],
+        [
+          171.875,
+          44.5
+        ],
+        [
+          161.75,
+          46.0
+        ],
+        [
+          148.25,
+          46.0
+        ],
+        [
+          136.6875,
+          44.625
+        ],
+        [
+          127.0625,
+          41.875
+        ],
+        [
+          119.375,
+          37.75
+        ],
+        [
+          113.625,
+          32.25
+        ],
+        [
+          109.3125,
+          26.625
+        ],
+        [
+          106.4375,
+          20.875
+        ],
+        [
+          105.0,
+          15.0
+        ],
+        [
+          105.0,
+          9.0
+        ],
+        [
+          107.1875,
+          4.5
+        ],
+        [
+          111.5625,
+          1.5
+        ]
+      ]
+    },
+    {
+      "name": "Stair Mid (1.5x)",
+      "closed": true,
+      "points": [
+        [
+          118.125,
+          0.0
+        ],
+        [
+          126.875,
+          0.0
+        ],
+        [
+          133.4375,
+          2.0625
+        ],
+        [
+          137.8125,
+          6.1875
+        ],
+        [
+          140.0,
+          12.375
+        ],
+        [
+          140.0,
+          20.625
+        ],
+        [
+          142.625,
+          26.8125
+        ],
+        [
+          147.875,
+          30.9375
+        ],
+        [
+          155.75,
+          33.0
+        ],
+        [
+          166.25,
+          33.0
+        ],
+        [
+          174.125,
+          35.25
+        ],
+        [
+          179.375,
+          39.75
+        ],
+        [
+          182.0,
+          46.5
+        ],
+        [
+          182.0,
+          55.5
+        ],
+        [
+          178.625,
+          62.25
+        ],
+        [
+          171.875,
+          66.75
+        ],
+        [
+          161.75,
+          69.0
+        ],
+        [
+          148.25,
+          69.0
+        ],
+        [
+          136.6875,
+          66.9375
+        ],
+        [
+          127.0625,
+          62.8125
+        ],
+        [
+          119.375,
+          56.625
+        ],
+        [
+          113.625,
+          48.375
+        ],
+        [
+          109.3125,
+          39.9375
+        ],
+        [
+          106.4375,
+          31.3125
+        ],
+        [
+          105.0,
+          22.5
+        ],
+        [
+          105.0,
+          13.5
+        ],
+        [
+          107.1875,
+          6.75
+        ],
+        [
+          111.5625,
+          2.25
+        ]
+      ]
+    },
+    {
+      "name": "Stair High (2.0x)",
+      "closed": true,
+      "points": [
+        [
+          118.125,
+          0.0
+        ],
+        [
+          126.875,
+          0.0
+        ],
+        [
+          133.4375,
+          2.75
+        ],
+        [
+          137.8125,
+          8.25
+        ],
+        [
+          140.0,
+          16.5
+        ],
+        [
+          140.0,
+          27.5
+        ],
+        [
+          142.625,
+          35.75
+        ],
+        [
+          147.875,
+          41.25
+        ],
+        [
+          155.75,
+          44.0
+        ],
+        [
+          166.25,
+          44.0
+        ],
+        [
+          174.125,
+          47.0
+        ],
+        [
+          179.375,
+          53.0
+        ],
+        [
+          182.0,
+          62.0
+        ],
+        [
+          182.0,
+          74.0
+        ],
+        [
+          178.625,
+          83.0
+        ],
+        [
+          171.875,
+          89.0
+        ],
+        [
+          161.75,
+          92.0
+        ],
+        [
+          148.25,
+          92.0
+        ],
+        [
+          136.6875,
+          89.25
+        ],
+        [
+          127.0625,
+          83.75
+        ],
+        [
+          119.375,
+          75.5
+        ],
+        [
+          113.625,
+          64.5
+        ],
+        [
+          109.3125,
+          53.25
+        ],
+        [
+          106.4375,
+          41.75
+        ],
+        [
+          105.0,
+          30.0
+        ],
+        [
+          105.0,
+          18.0
+        ],
+        [
+          107.1875,
+          9.0
+        ],
+        [
+          111.5625,
+          3.0
+        ]
+      ]
+    }
+  ],
+  "box": {
+    "width_mm": 300.0,
+    "height_mm": 300.0,
+    "wall_margin_mm": 10.0,
+    "x_center_mm": 150.0,
+    "y_min_mm": 0.0
+  },
+  "mount": {
+    "motor_a": [
+      100.0,
+      195.0
+    ],
+    "motor_b": [
+      200.0,
+      195.0
+    ]
+  },
+  "links": {
+    "a_mm": 45.0,
+    "b_mm": 171.962,
+    "lock_a": false,
+    "lock_b": false
+  },
+  "motor": {
+    "name": "AK45-10 V3.0 KV75",
+    "motor_id": "cubemars_ak45_10_v3_24v",
+    "kv": 75.0,
+    "diameter_mm": 53.0,
+    "size_mm": "53 x 53 x 45.2 mm",
+    "peak_torque_nm": 7.0,
+    "continuous_torque_nm": 2.5,
+    "max_speed_rpm": 180.0,
+    "custom": false
+  },
+  "load": {
+    "mode": "single",
+    "value_n": 100.0,
+    "minimum_n": 20.0,
+    "maximum_n": 60.0,
+    "landing_multiplier": 2.0,
+    "target_safety_factor": 2.0
+  },
+  "manufacturing": {
+    "material": "PLA",
+    "auto_thickness": true,
+    "thickness_mm": null,
+    "link_width_mm": 20.0,
+    "bore_diameter_mm": 5.0
+  },
+  "eval_config": {
+    "a_bounds": [
+      45.0,
+      180.0
+    ],
+    "b_bounds": [
+      50.0,
+      200.0
+    ],
+    "sample_spacing_mm": 4.0,
+    "mu1_min": 0.05,
+    "mu2_min": 0.05,
+    "max_step_deg": 60.0,
+    "verify_density_factor": 5.0,
+    "joint_limits_rad": null,
+    "fabrication_tolerance_mm": 0.5,
+    "packaging_box": {
+      "width_mm": 300.0,
+      "height_mm": 300.0,
+      "wall_margin_mm": 10.0,
+      "x_center_mm": 150.0,
+      "y_min_mm": 0.0
+    }
+  },
+  "optimization_results": {
+    "minimize_size": {
+      "goal": "minimize_size",
+      "success": true,
+      "found_feasible": true,
+      "verified_feasible": true,
+      "objective": 425.5096569829997,
+      "n_evaluations": 1915,
+      "runtime_s": 1.5769139580079354,
+      "lock_a": false,
+      "lock_b": false,
+      "tolerance": {
+        "delta_mm": 0.5,
+        "corners_passed": 2,
+        "pass_rate_pct": 50.0,
+        "verdict": "Partial",
+        "worst_corner_margin": 0.0,
+        "corners": [
+          {
+            "a_mm": 52.12672917380508,
+            "b_mm": 161.62809931769476,
+            "feasible": true,
+            "worst_margin": 0.05737915327888195,
+            "rejection_reasons": []
+          },
+          {
+            "a_mm": 52.12672917380508,
+            "b_mm": 160.62809931769476,
+            "feasible": true,
+            "worst_margin": 0.054821048855791664,
+            "rejection_reasons": []
+          },
+          {
+            "a_mm": 51.12672917380508,
+            "b_mm": 161.62809931769476,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "margin",
+              "reach"
+            ]
+          },
+          {
+            "a_mm": 51.12672917380508,
+            "b_mm": 160.62809931769476,
+            "feasible": false,
+            "worst_margin": 0.0,
+            "rejection_reasons": [
+              "reach"
+            ]
+          }
+        ]
+      },
+      "params": {
+        "d_mm": 100.0,
+        "a_mm": 51.62672917380508,
+        "b_mm": 161.12809931769476,
+        "motor_a": [
+          100.0,
+          195.0
+        ],
+        "motor_b": [
+          200.0,
+          195.0
+        ]
+      },
+      "paths": [
+        {
+          "name": "Stair Low (1.0x)",
+          "feasible": true,
+          "rejection_reasons": [],
+          "obs_mu1_min": 0.055000206475945515,
+          "obs_mu2_min": 0.6664426363706729,
+          "min_knee_clearance_mm": 114.96760950097921,
+          "n_samples": 254
+        },
+        {
+          "name": "Stair Mid (1.5x)",
+          "feasible": true,
+          "rejection_reasons": [],
+          "obs_mu1_min": 0.19417656605307707,
+          "obs_mu2_min": 0.6936592579666769,
+          "min_knee_clearance_mm": 105.05463749732371,
+          "n_samples": 298
+        },
+        {
+          "name": "Stair High (2.0x)",
+          "feasible": true,
+          "rejection_reasons": [],
+          "obs_mu1_min": 0.05657679771313983,
+          "obs_mu2_min": 0.6941602650010691,
+          "min_knee_clearance_mm": 97.4620749489546,
+          "n_samples": 346
+        }
+      ]
+    },
+    "balanced": {
+      "goal": "balanced",
+      "success": true,
+      "found_feasible": true,
+      "verified_feasible": true,
+      "objective": 366.207163269959,
+      "n_evaluations": 900,
+      "runtime_s": 0.790919125021901,
+      "lock_a": false,
+      "lock_b": false,
+      "tolerance": {
+        "delta_mm": 0.5,
+        "corners_passed": 4,
+        "pass_rate_pct": 100.0,
+        "verdict": "Feasible",
+        "worst_corner_margin": 0.47232546989265645,
+        "corners": [
+          {
+            "a_mm": 79.84201280145211,
+            "b_mm": 140.91706604386601,
+            "feasible": true,
+            "worst_margin": 0.5352782186677433,
+            "rejection_reasons": []
+          },
+          {
+            "a_mm": 79.84201280145211,
+            "b_mm": 139.91706604386601,
+            "feasible": true,
+            "worst_margin": 0.5047214138633142,
+            "rejection_reasons": []
+          },
+          {
+            "a_mm": 78.84201280145211,
+            "b_mm": 140.91706604386601,
+            "feasible": true,
+            "worst_margin": 0.5060047121352566,
+            "rejection_reasons": []
+          },
+          {
+            "a_mm": 78.84201280145211,
+            "b_mm": 139.91706604386601,
+            "feasible": true,
+            "worst_margin": 0.47232546989265645,
+            "rejection_reasons": []
+          }
+        ]
+      },
+      "params": {
+        "d_mm": 100.0,
+        "a_mm": 79.34201280145211,
+        "b_mm": 140.41706604386601,
+        "motor_a": [
+          100.0,
+          195.0
+        ],
+        "motor_b": [
+          200.0,
+          195.0
+        ]
+      },
+      "paths": [
+        {
+          "name": "Stair Low (1.0x)",
+          "feasible": true,
+          "rejection_reasons": [],
+          "obs_mu1_min": 0.5053565983947058,
+          "obs_mu2_min": 0.8599947455643298,
+          "min_knee_clearance_mm": 82.35583612724945,
+          "n_samples": 254
+        },
+        {
+          "name": "Stair Mid (1.5x)",
+          "feasible": true,
+          "rejection_reasons": [],
+          "obs_mu1_min": 0.5270580064989325,
+          "obs_mu2_min": 0.8620313286101373,
+          "min_knee_clearance_mm": 67.19009975761998,
+          "n_samples": 298
+        },
+        {
+          "name": "Stair High (2.0x)",
+          "feasible": true,
+          "rejection_reasons": [],
+          "obs_mu1_min": 0.5426159861866264,
+          "obs_mu2_min": 0.8608642679830365,
+          "min_knee_clearance_mm": 51.923921754420206,
+          "n_samples": 346
+        }
+      ]
+    },
+    "maximize_robustness": {
+      "goal": "maximize_robustness",
+      "success": true,
+      "found_feasible": true,
+      "verified_feasible": true,
+      "objective": -259.98758211159884,
+      "n_evaluations": 1140,
+      "runtime_s": 0.9965666250209324,
+      "lock_a": false,
+      "lock_b": false,
+      "tolerance": {
+        "delta_mm": 0.5,
+        "corners_passed": 4,
+        "pass_rate_pct": 100.0,
+        "verdict": "Feasible",
+        "worst_corner_margin": 0.6946526631570878,
+        "corners": [
+          {
+            "a_mm": 79.47943395599938,
+            "b_mm": 150.1366677311851,
+            "feasible": true,
+            "worst_margin": 0.7086039997779067,
+            "rejection_reasons": []
+          },
+          {
+            "a_mm": 79.47943395599938,
+            "b_mm": 149.1366677311851,
+            "feasible": true,
+            "worst_margin": 0.7105650407084909,
+            "rejection_reasons": []
+          },
+          {
+            "a_mm": 78.47943395599938,
+            "b_mm": 150.1366677311851,
+            "feasible": true,
+            "worst_margin": 0.7063183600755192,
+            "rejection_reasons": []
+          },
+          {
+            "a_mm": 78.47943395599938,
+            "b_mm": 149.1366677311851,
+            "feasible": true,
+            "worst_margin": 0.6946526631570878,
+            "rejection_reasons": []
+          }
+        ]
+      },
+      "params": {
+        "d_mm": 100.0,
+        "a_mm": 78.97943395599938,
+        "b_mm": 149.6366677311851,
+        "motor_a": [
+          100.0,
+          195.0
+        ],
+        "motor_b": [
+          200.0,
+          195.0
+        ]
+      },
+      "paths": [
+        {
+          "name": "Stair Low (1.0x)",
+          "feasible": true,
+          "rejection_reasons": [],
+          "obs_mu1_min": 0.7114350552664087,
+          "obs_mu2_min": 0.9095545079931828,
+          "min_knee_clearance_mm": 87.2516414743822,
+          "n_samples": 254
+        },
+        {
+          "name": "Stair Mid (1.5x)",
+          "feasible": true,
+          "rejection_reasons": [],
+          "obs_mu1_min": 0.7234085760372833,
+          "obs_mu2_min": 0.9101065009621847,
+          "min_knee_clearance_mm": 73.26656628928694,
+          "n_samples": 298
+        },
+        {
+          "name": "Stair High (2.0x)",
+          "feasible": true,
+          "rejection_reasons": [],
+          "obs_mu1_min": 0.7113876641557306,
+          "obs_mu2_min": 0.9100439766362489,
+          "min_knee_clearance_mm": 59.29380838015766,
+          "n_samples": 346
+        }
+      ]
+    }
+  }
+}

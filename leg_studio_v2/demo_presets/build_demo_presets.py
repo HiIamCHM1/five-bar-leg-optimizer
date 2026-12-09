@@ -135,6 +135,28 @@ def main() -> int:
     )
     save_project(p2, OUT_DIR / "02_multi_gait_3path.json")
 
+    # Act 2B: 3 Staircase Heights (1.0x / 1.5x / 2.0x)
+    st_10 = _scaled_stair(1.0, "Stair Low (1.0x)")
+    st_15 = _scaled_stair(1.5, "Stair Mid (1.5x)")
+    st_20 = _scaled_stair(2.0, "Stair High (2.0x)")
+    act2b_results = optimize_three_goals((st_10, st_15, st_20), cfg, act1_min)
+    assert all(res.success for res in act2b_results.values()), "Act 2B must pass all 3 goals"
+    act2b_dicts = {goal: result_to_dict(res) for goal, res in act2b_results.items()}
+
+    p2b = ProjectState(
+        paths=(st_10, st_15, st_20),
+        box=box,
+        mount=mount,
+        a_mm=float(act1_min.a),
+        b_mm=float(act1_min.b),
+        motor=motor_ak45,
+        load=load_100,
+        manufacturing=mfg_pla,
+        eval_config=cfg,
+        optimization_results=act2b_dicts,
+    )
+    save_project(p2b, OUT_DIR / "02b_multi_stair_heights.json")
+
     # Act 3: Stock Crank (lock_a=85 mm) & Motor Torque-Speed Envelope
     init_lock = MechanismParams(mount.distance, 85.0, 130.0, mount.motor_a, mount.motor_b)
     act3_results = optimize_three_goals((fw, st_16), cfg, init_lock, lock_a=True)
@@ -209,10 +231,11 @@ def main() -> int:
     )
     save_project(p5, OUT_DIR / "05_heavy_load_3d_bom.json")
 
-    print(f"Generated 5 demo presets in {OUT_DIR}")
+    print(f"Generated 6 demo presets in {OUT_DIR}")
     for name, res_map in (
         ("Act 1 Rescue", act1_results),
         ("Act 2 Multi-Gait", act2_results),
+        ("Act 2B 3 Stair Heights", act2b_results),
         ("Act 3 Stock Crank", act3_results),
         ("Act 4 Envelope Limit", act4_results),
         ("Act 5 Heavy Load", act5_results),

@@ -589,7 +589,7 @@
       "verified_feasible": true,
       "objective": 433.9442944858543,
       "n_evaluations": 2043,
-      "runtime_s": 1.6801536250277422,
+      "runtime_s": 1.7355349579593167,
       "lock_a": false,
       "lock_b": false,
       "tolerance": {
@@ -683,7 +683,7 @@
       "verified_feasible": true,
       "objective": 374.83632963598177,
       "n_evaluations": 870,
-      "runtime_s": 0.7379904169938527,
+      "runtime_s": 0.7690347920288332,
       "lock_a": false,
       "lock_b": false,
       "tolerance": {
@@ -773,7 +773,7 @@
       "verified_feasible": true,
       "objective": -251.19678826181007,
       "n_evaluations": 1110,
-      "runtime_s": 0.9317929170210846,
+      "runtime_s": 0.9821834579925053,
       "lock_a": false,
       "lock_b": false,
       "tolerance": {

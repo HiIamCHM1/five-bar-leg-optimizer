@@ -66,6 +66,21 @@ DEMO_PRESETS: tuple[DemoPreset, ...] = (
         ),
     ),
     DemoPreset(
+        key="multi_stair_heights",
+        button_label="2B. 3 Stair Heights",
+        menu_label="&2B. Staircase Heights (1.0x / 1.5x / 2.0x)",
+        filename="02b_multi_stair_heights.json",
+        target_tab_index=0,
+        initial_walk_index=2,
+        has_prerun=True,
+        always_hydrate_prerun=False,
+        preferred_goal=None,
+        status_hint=(
+            "Loaded Act 2B (3 staircase heights: 1.0x / 1.5x / 2.0x). "
+            "Single-gait leg fails 2.0x stair; optimize all 3 heights or load backup."
+        ),
+    ),
+    DemoPreset(
         key="stock_crank_motor",
         button_label="3. Stock Crank && Motor",
         menu_label="&3. Stock Crank (lock a=85mm) & Motor Envelope",
