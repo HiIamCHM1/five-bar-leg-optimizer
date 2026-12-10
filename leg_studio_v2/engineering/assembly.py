@@ -25,11 +25,15 @@ class AssemblyPose:
     foot: np.ndarray
 
 
-def _validate_positive_dimensions(instance) -> None:
+def _validate_positive_dimensions(instance, *, non_negative: tuple[str, ...] = ()) -> None:
     for name in instance.__slots__:
         value = float(getattr(instance, name))
-        if not math.isfinite(value) or value <= 0.0:
-            raise ValueError(f"{name} must be finite and positive")
+        if name in non_negative:
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} must be finite and non-negative")
+        else:
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
         object.__setattr__(instance, name, value)
 
 
@@ -46,9 +50,21 @@ class AssemblyDimensions:
     joint_clearance_mm: float = 0.5
     bearing_width_mm: float = 3.0
     nut_thickness_mm: float = 4.0
+    pocket_a_length_mm: float = 0.0
+    pocket_a_width_mm: float = 0.0
+    pocket_b_length_mm: float = 0.0
+    pocket_b_width_mm: float = 0.0
 
     def __post_init__(self) -> None:
-        _validate_positive_dimensions(self)
+        _validate_positive_dimensions(
+            self,
+            non_negative=(
+                "pocket_a_length_mm",
+                "pocket_a_width_mm",
+                "pocket_b_length_mm",
+                "pocket_b_width_mm",
+            ),
+        )
         if self.bore_diameter_mm >= self.link_width_mm:
             raise ValueError("the bore must be smaller than the link width")
 
@@ -248,15 +264,27 @@ def dimensions_from_context(manufacturing, structural_report=None, motor=None) -
         if structural_report is not None
         else (manufacturing.thickness_mm if manufacturing is not None else None) or 4.0
     )
-    width = manufacturing.link_width_mm if manufacturing is not None else 20.0
-    bore = manufacturing.bore_diameter_mm if manufacturing is not None else 5.0
+    report_width = getattr(structural_report, "link_width_mm", None)
+    report_bore = getattr(structural_report, "bore_diameter_mm", None)
+    width = (
+        float(report_width)
+        if report_width is not None
+        else (manufacturing.link_width_mm if manufacturing is not None else 20.0)
+    )
+    bore = (
+        float(report_bore)
+        if report_bore is not None
+        else (manufacturing.bore_diameter_mm if manufacturing is not None else 5.0)
+    )
     stack = ZStackModel(link_thickness_mm=thickness)
-    bearing = max(11.0, bore + 6.0)
+    bearing = max(bore + 3.0, min(width - 1.0, bore + 6.0))
     if structural_report is not None:
         stack = structural_report.bom.stack
         for item in structural_report.bom.items:
             if item.category == "bearings":
                 bearing = float(item.specifications.get("outer_diameter_mm", bearing))
+    pocket_a = getattr(structural_report, "pocket_a", None)
+    pocket_b = getattr(structural_report, "pocket_b", None)
     diameter, length = motor_dimensions_mm(motor)
     return AssemblyDimensions(
         link_width_mm=width,
@@ -270,6 +298,10 @@ def dimensions_from_context(manufacturing, structural_report=None, motor=None) -
         joint_clearance_mm=stack.joint_clearance_mm,
         bearing_width_mm=stack.bearing_width_mm,
         nut_thickness_mm=stack.nut_thickness_mm,
+        pocket_a_length_mm=float(pocket_a.length_mm) if pocket_a is not None else 0.0,
+        pocket_a_width_mm=float(pocket_a.width_mm) if pocket_a is not None else 0.0,
+        pocket_b_length_mm=float(pocket_b.length_mm) if pocket_b is not None else 0.0,
+        pocket_b_width_mm=float(pocket_b.width_mm) if pocket_b is not None else 0.0,
     )
 
 

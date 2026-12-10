@@ -1415,7 +1415,12 @@ class AssemblyView(QWidget):
         result.update(center_x=center[0], center_y=center[1], center_z=center[2])
         return result
 
-    def reset_view(self) -> None:
+    def reset_view(self, *, reset_orbit: bool = False) -> None:
+        if reset_orbit:
+            elevation, azimuth = CAMERA_PRESETS["Isometric 3D"]
+            self._camera_state.update(elevation=float(elevation), azimuth=float(azimuth))
+            if self._backend is not None and self.uses_depth_buffer:
+                self._backend.set_camera_orbit(elevation, azimuth)
         if self.current_geometry is None:
             return
         if self._backend is not None and self.uses_depth_buffer:
@@ -1433,6 +1438,10 @@ class AssemblyView(QWidget):
                     azimuth=current["azimuth"],
                 )
             )
+
+    def reset_camera(self) -> None:
+        """Reset both orbit angles (to Isometric 3D) and zoom/pan fit."""
+        self.reset_view(reset_orbit=True)
 
     def retheme(self) -> None:
         set_status(self.caption, "muted")

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import time
 
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.ticker import FormatStrFormatter, MaxNLocator
-from PySide6.QtCore import QElapsedTimer, QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QFontDatabase, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QComboBox,
     QGridLayout,
@@ -46,6 +47,209 @@ def _speed_text(value: float) -> str:
     return f"{value:.1f}" if float(value).is_integer() else f"{value:g}"
 
 
+class MotorAngleDial(QWidget):
+    """Lightweight QPainter circular rotary angle dial with sweep sector and direction cue."""
+
+    def __init__(
+        self,
+        title: str,
+        angle_symbol: str,
+        accent_hex: str,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.title = title
+        self.angle_symbol = angle_symbol
+        self.accent_hex = accent_hex
+        self.current_angle_deg: float | None = None
+        self.sweep_min_deg: float | None = None
+        self.sweep_max_deg: float | None = None
+        self.direction: str = "HOLD"
+        self.setMinimumSize(96, 80)
+        self.setFixedHeight(84)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_sweep(self, min_deg: float | None, max_deg: float | None) -> None:
+        if (
+            min_deg is not None
+            and max_deg is not None
+            and math.isfinite(min_deg)
+            and math.isfinite(max_deg)
+        ):
+            self.sweep_min_deg = float(min_deg)
+            self.sweep_max_deg = float(max_deg)
+        else:
+            self.sweep_min_deg = None
+            self.sweep_max_deg = None
+        self.update()
+
+    def set_state(self, angle_deg: float | None, direction: str = "HOLD") -> None:
+        if angle_deg is not None and math.isfinite(angle_deg):
+            self.current_angle_deg = float(angle_deg)
+        else:
+            self.current_angle_deg = None
+        self.direction = direction if direction in ("CW", "CCW", "HOLD") else "HOLD"
+        self.update()
+
+    def clear(self) -> None:
+        self.current_angle_deg = None
+        self.sweep_min_deg = None
+        self.sweep_max_deg = None
+        self.direction = "HOLD"
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
+        painter = QPainter(self)
+        try:
+            self._paint_dial(painter)
+        finally:
+            painter.end()
+
+    def _paint_dial(self, painter: QPainter) -> None:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        w = float(self.width())
+        h = float(self.height())
+        footer_h = 15.0
+        header_h = 11.0
+        avail_w = max(32.0, w - 14.0)
+        avail_h = max(32.0, h - footer_h - header_h - 2.0)
+        radius = min(avail_w, avail_h) * 0.41
+        cx = w * 0.5
+        cy = header_h + avail_h * 0.5 + 1.0
+
+        accent = QColor(self.accent_hex)
+        muted = QColor(COLORS.MUTED)
+        border = QColor(COLORS.BORDER)
+        text_color = QColor(COLORS.TEXT)
+        surface = QColor(COLORS.BASE)
+
+        # Title at top
+        title_font = QFont(self.font())
+        title_font.setPointSizeF(8.5)
+        title_font.setBold(True)
+        painter.setFont(title_font)
+        painter.setPen(accent)
+        painter.drawText(
+            QRectF(0.0, 0.0, w, header_h + 2.0),
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+            self.title,
+        )
+
+        # Dial background circle
+        dial_rect = QRectF(cx - radius, cy - radius, 2.0 * radius, 2.0 * radius)
+        painter.setBrush(QBrush(surface))
+        painter.setPen(QPen(border, 1.4))
+        painter.drawEllipse(dial_rect)
+
+        # Shaded angular sweep sector [sweep_min_deg, sweep_max_deg]
+        if self.sweep_min_deg is not None and self.sweep_max_deg is not None:
+            span = self.sweep_max_deg - self.sweep_min_deg
+            if abs(span) > 1e-3:
+                span_clamped = max(-360.0, min(360.0, span))
+                sector_color = QColor(accent)
+                sector_color.setAlpha(60)
+                painter.setBrush(QBrush(sector_color))
+                painter.setPen(Qt.PenStyle.NoPen)
+                # Qt drawPie uses 1/16th of a degree, 0° at 3 o'clock, positive CCW
+                painter.drawPie(
+                    dial_rect.adjusted(2.0, 2.0, -2.0, -2.0),
+                    int(round(self.sweep_min_deg * 16.0)),
+                    int(round(span_clamped * 16.0)),
+                )
+
+        # Cardinal ticks and degree labels (0°, 90°, 180°, -90°)
+        tick_font = QFont(self.font())
+        tick_font.setPointSizeF(7.2)
+        painter.setFont(tick_font)
+        for deg, label in ((0, "0°"), (90, "90°"), (180, "180°"), (-90, "-90°")):
+            rad = math.radians(deg)
+            ux, uy = math.cos(rad), -math.sin(rad)
+            p_out = QPointF(cx + ux * radius, cy + uy * radius)
+            p_in = QPointF(cx + ux * (radius - 4.5), cy + uy * (radius - 4.5))
+            painter.setPen(QPen(muted, 1.2))
+            painter.drawLine(p_in, p_out)
+            lx = cx + ux * (radius + 11.0)
+            ly = cy + uy * (radius + 9.0)
+            painter.setPen(muted)
+            painter.drawText(
+                QRectF(lx - 16.0, ly - 7.0, 32.0, 14.0),
+                Qt.AlignmentFlag.AlignCenter,
+                label,
+            )
+
+        # Minor 45° ticks
+        painter.setPen(QPen(border, 0.9))
+        for deg in (45, 135, -135, -45):
+            rad = math.radians(deg)
+            ux, uy = math.cos(rad), -math.sin(rad)
+            painter.drawLine(
+                QPointF(cx + ux * (radius - 3.0), cy + uy * (radius - 3.0)),
+                QPointF(cx + ux * radius, cy + uy * radius),
+            )
+
+        # Curved rotation direction indicator (CW / CCW arc) or HOLD dot
+        if self.current_angle_deg is not None:
+            if self.direction in ("CW", "CCW"):
+                arc_r = radius * 0.52
+                arc_rect = QRectF(cx - arc_r, cy - arc_r, 2.0 * arc_r, 2.0 * arc_r)
+                dir_color = QColor(COLORS.SUCCESS if self.direction == "CCW" else COLORS.WARNING)
+                painter.setPen(QPen(dir_color, 1.6))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                start_deg = self.current_angle_deg
+                sweep_deg = 45.0 if self.direction == "CCW" else -45.0
+                painter.drawArc(
+                    arc_rect,
+                    int(round(start_deg * 16.0)),
+                    int(round(sweep_deg * 16.0)),
+                )
+                end_rad = math.radians(start_deg + sweep_deg)
+                tip = QPointF(cx + arc_r * math.cos(end_rad), cy - arc_r * math.sin(end_rad))
+                tangent = end_rad + (math.pi / 2.0 if self.direction == "CCW" else -math.pi / 2.0)
+                head_len = 4.5
+                p1 = QPointF(
+                    tip.x() - head_len * math.cos(tangent - 0.55),
+                    tip.y() + head_len * math.sin(tangent - 0.55),
+                )
+                p2 = QPointF(
+                    tip.x() - head_len * math.cos(tangent + 0.55),
+                    tip.y() + head_len * math.sin(tangent + 0.55),
+                )
+                painter.setBrush(QBrush(dir_color))
+                painter.drawPolygon(QPolygonF([tip, p1, p2]))
+            else:
+                painter.setBrush(QBrush(muted))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawEllipse(QPointF(cx, cy - radius * 0.45), 2.5, 2.5)
+
+            # Live rotating pointer needle
+            rad = math.radians(self.current_angle_deg)
+            tip = QPointF(cx + (radius - 4.0) * math.cos(rad), cy - (radius - 4.0) * math.sin(rad))
+            painter.setPen(QPen(accent, 2.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(QPointF(cx, cy), tip)
+
+        # Center hub dot
+        painter.setBrush(QBrush(accent if self.current_angle_deg is not None else muted))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QPointF(cx, cy), 3.2, 3.2)
+
+        # Crisp numeric angle readout at bottom
+        readout_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        readout_font.setPointSizeF(8.5)
+        readout_font.setBold(True)
+        painter.setFont(readout_font)
+        painter.setPen(text_color)
+        if self.current_angle_deg is not None:
+            readout = f"{self.angle_symbol} = {self.current_angle_deg:+.1f}°"
+        else:
+            readout = f"{self.angle_symbol} = —"
+        painter.drawText(
+            QRectF(0.0, h - footer_h + 4.0, w, footer_h - 4.0),
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+            readout,
+        )
+
+
 class MotorTelemetryPanel(QWidget):
     """Live frame card plus two profile-synchronized waveform axes."""
 
@@ -56,6 +260,8 @@ class MotorTelemetryPanel(QWidget):
         self.motor: MotorSelection | None = None
         card = QGroupBox("Live Motor Telemetry")
         card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(6, 2, 6, 2)
+        card_layout.setSpacing(1)
         fixed_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self.time_label = QLabel("Time: no active profile")
         self.time_label.setProperty("strong", True)
@@ -83,6 +289,14 @@ class MotorTelemetryPanel(QWidget):
                 metrics.lineSpacing() + 6,
             )
         card_layout.addWidget(self.time_label)
+        self.motor_a_dial = MotorAngleDial("Motor A", "q1", COLORS.BLUE)
+        self.motor_b_dial = MotorAngleDial("Motor B", "q2", COLORS.AMBER)
+        dials_row = QHBoxLayout()
+        dials_row.setContentsMargins(0, 2, 0, 2)
+        dials_row.setSpacing(8)
+        dials_row.addWidget(self.motor_a_dial, 1)
+        dials_row.addWidget(self.motor_b_dial, 1)
+        card_layout.addLayout(dials_row)
         self._direction_row(card_layout, self.motor_a_label, self.motor_a_direction)
         self._direction_row(card_layout, self.motor_b_label, self.motor_b_direction)
         self.peak_summary_label = QLabel("Peak RPM / Torque / RMS: —")
@@ -167,9 +381,18 @@ class MotorTelemetryPanel(QWidget):
             self.peak_summary_label.setText("Peak RPM / Torque / RMS: —")
             self.limit_status_label.setText("Motor limits: no active profile")
             set_status(self.limit_status_label, "muted")
+            self.motor_a_dial.clear()
+            self.motor_b_dial.clear()
             self._finish_waveform_build()
             return
         profile = self.profile
+        q_deg = np.rad2deg(profile.q_rad)
+        if q_deg.size:
+            self.motor_a_dial.set_sweep(float(np.nanmin(q_deg[:, 0])), float(np.nanmax(q_deg[:, 0])))
+            self.motor_b_dial.set_sweep(float(np.nanmin(q_deg[:, 1])), float(np.nanmax(q_deg[:, 1])))
+        else:
+            self.motor_a_dial.clear()
+            self.motor_b_dial.clear()
         series_colors = (COLORS.BLUE, COLORS.AMBER)
         self.speed_lines = [
             self.speed_axis.plot(profile.time_s, profile.rpm[:, column], lw=1.25,
@@ -239,7 +462,7 @@ class MotorTelemetryPanel(QWidget):
     def _finish_waveform_build(self) -> None:
         """Theme and lay out a new profile once, then lock its geometry."""
         apply_figure_theme(self.waveform_figure)
-        self.waveform_figure.tight_layout()
+        self.waveform_figure.tight_layout(pad=0.6)
         self.waveform_figure.set_layout_engine(None)
         self._waveform_background = None
         self.waveform_canvas.draw_idle()
@@ -279,7 +502,7 @@ class MotorTelemetryPanel(QWidget):
         self._resize_layout_pending = False
         for axis in (self.speed_axis, self.torque_axis):
             self._fix_axis_ticks(axis)
-        self.waveform_figure.tight_layout()
+        self.waveform_figure.tight_layout(pad=0.6)
         self.waveform_figure.set_layout_engine(None)
         self._waveform_background = None
         self.waveform_canvas.draw_idle()
@@ -304,6 +527,10 @@ class MotorTelemetryPanel(QWidget):
     def update_frame(self, index: int, report=None, *, redraw: bool = True) -> None:
         if self.profile is None:
             if report is not None and 0 <= index < report.n_samples:
+                q_all = np.rad2deg(report.q_wrapped)
+                if np.any(np.isfinite(q_all)):
+                    self.motor_a_dial.set_sweep(float(np.nanmin(q_all[:, 0])), float(np.nanmax(q_all[:, 0])))
+                    self.motor_b_dial.set_sweep(float(np.nanmin(q_all[:, 1])), float(np.nanmax(q_all[:, 1])))
                 q = np.rad2deg(report.q_wrapped[index])
                 if np.all(np.isfinite(q)):
                     self.motor_a_label.setText(
@@ -312,6 +539,8 @@ class MotorTelemetryPanel(QWidget):
                     self.motor_b_label.setText(
                         f"Motor B: q2 = {q[1]:.1f} deg\nSpeed: —\nTorque: —"
                     )
+                    self.motor_a_dial.set_state(float(q[0]), "HOLD")
+                    self.motor_b_dial.set_state(float(q[1]), "HOLD")
             return
         profile = self.profile
         index = int(np.clip(index, 0, len(profile.time_s) - 1))
@@ -320,8 +549,11 @@ class MotorTelemetryPanel(QWidget):
             f"Time: t = {t:6.3f} s / {profile.period_s:6.3f} s\n"
             f"Speed: {_speed_text(profile.speed_scale)}x"
         )
-        for motor_index, (label, badge) in enumerate(
-            ((self.motor_a_label, self.motor_a_direction), (self.motor_b_label, self.motor_b_direction))
+        for motor_index, (label, badge, dial) in enumerate(
+            (
+                (self.motor_a_label, self.motor_a_direction, self.motor_a_dial),
+                (self.motor_b_label, self.motor_b_direction, self.motor_b_dial),
+            )
         ):
             angle = float(np.rad2deg(profile.q_rad[index, motor_index]))
             rpm = float(profile.rpm[index, motor_index])
@@ -338,6 +570,7 @@ class MotorTelemetryPanel(QWidget):
             badge_state = "ccw" if direction == "CCW" else "cw" if direction == "CW" else "hold"
             if badge.property("badge") != badge_state:
                 set_badge(badge, badge_state)
+            dial.set_state(angle, direction)
         # Cursor data and text stay current at render rate. Only the moving
         # artists are painted; a full draw is reserved for a missing/stale cache.
         self.speed_cursor.set_xdata([t, t])
@@ -386,14 +619,22 @@ class AssemblySimulatorPanel(QWidget):
         controls.setColumnStretch(4, 1)
         # Camera presets share a second row instead of imposing one very wide
         # native-font-dependent control row on the assembly pane.
+        preset_tooltips = {
+            "Isometric 3D": "Switch to default 3D isometric orbit view (elevation 22°, azimuth −55°).",
+            "Front (X-Y)": "View the mechanism straight-on in the X-Y sagittal motion plane.",
+            "Side Z-Stack (Y-Z)": "Inspect the out-of-plane Z-stack link layers, spacers, and bearings.",
+        }
         for index, name in enumerate(("Isometric 3D", "Front (X-Y)", "Side Z-Stack (Y-Z)")):
             button = QPushButton(name)
+            button.setToolTip(preset_tooltips[name])
             button.clicked.connect(lambda _checked=False, preset=name: self.assembly_view.set_camera(preset))
             self.camera_buttons[name] = button
             controls.addWidget(button, 1, 2 * index, 1, 2)
-        self.reset_view_button = QPushButton("Reset view")
-        self.reset_view_button.setToolTip("Fit the complete assembly without changing the orbit angles")
-        self.reset_view_button.clicked.connect(self.assembly_view.reset_view)
+        self.reset_view_button = QPushButton("Fit / Reset Camera")
+        self.reset_view_button.setToolTip(
+            "Reset camera orbit angles to Isometric 3D and fit/re-center the entire 3D assembly."
+        )
+        self.reset_view_button.clicked.connect(self.assembly_view.reset_camera)
         controls.addWidget(self.reset_view_button, 1, 6)
         left = QWidget()
         left_layout = QVBoxLayout(left)

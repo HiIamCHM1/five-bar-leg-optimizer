@@ -43,6 +43,8 @@ from leg_studio_v2.comparison import build_snapshot_from_window, capture_current
 from leg_studio_v2.comparison_tab import DesignComparisonTab
 from leg_studio_v2.core.evaluator import check_fabrication_tolerance, evaluate_paths, verify_paths
 from leg_studio_v2.core.io_project import (
+    FASTENER_DIAMETER_MM,
+    FASTENER_SIZES,
     LoadSpec,
     ManufacturingSpec,
     MotorSelection,
@@ -658,25 +660,73 @@ class LegStudioWindow(QMainWindow):
         form.addRow("Single load", self.load_single)
         form.addRow("Range minimum", self.load_min)
         form.addRow("Range maximum", self.load_max)
-        self.auto_thickness = QCheckBox("Auto-size link thickness")
+        self.auto_thickness = QCheckBox(
+            "Auto-size link cross-section (width, thickness && screw)"
+        )
         self.auto_thickness.setChecked(True)
+        self.auto_thickness.setToolTip(
+            "Automatically size link width w, Z-thickness t, and metric fastener size for target safety factor."
+        )
+        self.link_width = _double(20.0, 5.0, 120.0, " mm")
+        self.link_width.setSingleStep(0.5)
+        self.link_width.setToolTip(
+            "Length = along link (a, b) | Width w = in-plane bar width | Thickness t = out-of-plane Z height"
+        )
         self.thickness = _double(4.0, 0.5, 200.0, " mm")
+        self.thickness.setSingleStep(0.5)
+        self.thickness.setToolTip(
+            "Length = along link (a, b) | Width w = in-plane bar width | Thickness t = out-of-plane Z height"
+        )
+        self.section_caption = QLabel(
+            "Length = along link (a, b) | Width w = in-plane bar width | Thickness t = out-of-plane Z height"
+        )
+        self.section_caption.setWordWrap(True)
+        set_status(self.section_caption, "muted")
+        self.fastener_combo = QComboBox()
+        self.fastener_combo.addItems(FASTENER_SIZES)
+        self.fastener_combo.setCurrentText("Auto")
+        self.fastener_combo.setToolTip(
+            "Standard metric joint pin/screw & matching miniature bearing (M2–M8). "
+            "'Auto' chooses the smallest size passing pin shear and fitting the link boss."
+        )
         form.addRow(self.auto_thickness)
-        form.addRow("Link thickness", self.thickness)
+        form.addRow("Link width w (in-plane, mm)", self.link_width)
+        form.addRow("Link thickness / height t (Z-stack, mm)", self.thickness)
+        form.addRow(self.section_caption)
+        form.addRow("Joint fastener size", self.fastener_combo)
+        self.pocket_cutout = QCheckBox("Lightweight pocket cutout (reduce print mass)")
+        self.pocket_cutout.setChecked(False)
+        self.pocket_cutout.setToolTip(
+            "Remove unneeded central material with a closed-form obround slot while preserving outer "
+            "rib walls, circular end bosses, and target safety factor."
+        )
+        form.addRow(self.pocket_cutout)
         self.material_combo = QComboBox()
         self.material_combo.addItems(self.material_library["materials"])
         self.material_combo.setCurrentText("PLA")
         form.addRow("Material", self.material_combo)
+        self.material_readout = QLabel()
+        self.material_readout.setWordWrap(True)
+        set_status(self.material_readout, "muted")
+        form.addRow(self.material_readout)
         self.fabrication_tolerance = _double(0.5, 0.0, 20.0, " mm")
+        self.fabrication_tolerance.setToolTip(
+            "Checks 4 worst-case (a±δ, b±δ) manufacturing corners to verify the leg stays feasible "
+            "after 3D-printing or machining errors."
+        )
         form.addRow("Fabrication tolerance ±", self.fabrication_tolerance)
         self._sync_level3_control_states()
+        self._update_material_readout()
         self.load_mode.currentIndexChanged.connect(self._on_load_mode_changed)
         self.load_single.valueChanged.connect(self._schedule_level3_refresh)
         self.load_min.valueChanged.connect(self._on_load_min_changed)
         self.load_max.valueChanged.connect(self._on_load_max_changed)
         self.auto_thickness.toggled.connect(self._on_auto_thickness_toggled)
+        self.link_width.valueChanged.connect(self._schedule_level3_refresh)
         self.thickness.valueChanged.connect(self._schedule_level3_refresh)
-        self.material_combo.currentIndexChanged.connect(self._schedule_level3_refresh)
+        self.fastener_combo.currentIndexChanged.connect(self._schedule_level3_refresh)
+        self.pocket_cutout.toggled.connect(self._schedule_level3_refresh)
+        self.material_combo.currentIndexChanged.connect(self._on_material_changed)
         self.fabrication_tolerance.valueChanged.connect(self._on_fabrication_tolerance_changed)
         self.levels.addItem(page, "Level 3: Manufacturability and load")
 
@@ -737,6 +787,7 @@ class LegStudioWindow(QMainWindow):
         self.tabs.addTab(design_page, "Design && Motion")
         self.margins_panel = MarginsPanel()
         self.violations_panel = ViolationsPanel()
+        self.violations_panel.jump_to_frame_requested.connect(self._jump_to_violation_frame)
         self.diagnostics_panel = self.margins_panel  # Prompt 5 compatibility alias.
         self.tabs.addTab(self.margins_panel, "Margins")
         self.tabs.addTab(self.violations_panel, "Violations")
@@ -1013,19 +1064,63 @@ class LegStudioWindow(QMainWindow):
         self._engineering_inputs_changed()
 
     def _sync_level3_control_states(self) -> None:
-        """Enable only the active load inputs and manual link-thickness spinbox."""
+        """Enable only the active load inputs and manual cross-section spinboxes."""
         is_single = self.load_mode.currentIndex() == 0
         self.load_single.setEnabled(is_single)
         self.load_min.setEnabled(not is_single)
         self.load_max.setEnabled(not is_single)
-        self.thickness.setEnabled(not self.auto_thickness.isChecked())
+        manual_section = not self.auto_thickness.isChecked()
+        self.link_width.setEnabled(manual_section)
+        self.thickness.setEnabled(manual_section)
+
+    def _update_material_readout(self) -> None:
+        """Show live material properties and estimated link mass under the Material dropdown."""
+        if not hasattr(self, "material_readout"):
+            return
+        name = self.material_combo.currentText()
+        mat = self.material_library["materials"].get(name)
+        if not mat:
+            self.material_readout.setText("")
+            return
+        yield_mpa = float(mat["tensile_yield_mpa"])
+        e_gpa = float(mat["youngs_modulus_mpa"]) / 1000.0
+        density_g_cm3 = float(mat["density_kg_m3"]) / 1000.0
+        if self.structural_report is not None:
+            mass_str = f"{self.structural_report.link_mass_g:.1f} g"
+        else:
+            mass_str = "—"
+        self.material_readout.setText(
+            f"Yield: {yield_mpa:.0f} MPa | E: {e_gpa:.2g} GPa | "
+            f"Density: {density_g_cm3:.2f} g/cm³ | Est. link mass: {mass_str}"
+        )
+
+    def _on_material_changed(self, *_args) -> None:
+        self._update_material_readout()
+        self._schedule_level3_refresh()
 
     def _sync_auto_thickness_display(self) -> None:
-        """Mirror the computed auto-sized thickness into the disabled spinbox without looping."""
+        """Mirror the computed auto-sized cross-section into the disabled spinboxes without looping."""
         if self.structural_report is not None and self.auto_thickness.isChecked():
             self.thickness.blockSignals(True)
             self.thickness.setValue(float(self.structural_report.thickness_mm))
             self.thickness.blockSignals(False)
+            self.link_width.blockSignals(True)
+            self.link_width.setValue(float(self.structural_report.link_width_mm))
+            self.link_width.blockSignals(False)
+        self._update_material_readout()
+
+    def _jump_to_violation_frame(self, goal: str, path_name: str, frame_index: int) -> None:
+        """Switch to Design & Motion tab and move the pose slider to the worst offending frame."""
+        if goal and self.goal_selector.findText(goal) >= 0:
+            self.goal_selector.setCurrentText(goal)
+        if path_name:
+            idx = self.walk_path_selector.findText(path_name)
+            if idx >= 0:
+                self.walk_path_selector.setCurrentIndex(idx)
+        self.tabs.setCurrentIndex(0)
+        if self.pose_slider.maximum() >= 0:
+            target = int(np.clip(frame_index, 0, self.pose_slider.maximum()))
+            self.pose_slider.setValue(target)
 
     def _on_load_mode_changed(self, *_args) -> None:
         self._sync_level3_control_states()
@@ -1223,10 +1318,17 @@ class LegStudioWindow(QMainWindow):
             load_min,
             load_max,
         )
+        selected_fastener = self.fastener_combo.currentText()
+        bore_mm = FASTENER_DIAMETER_MM.get(selected_fastener, 5.0)
         manufacturing = ManufacturingSpec(
             self.material_combo.currentText(),
             self.auto_thickness.isChecked(),
             None if self.auto_thickness.isChecked() else self.thickness.value(),
+            link_width_mm=self.link_width.value(),
+            bore_diameter_mm=bore_mm,
+            auto_width=self.auto_thickness.isChecked(),
+            fastener_size=selected_fastener,
+            pocket_cutout=self.pocket_cutout.isChecked(),
         )
         results = (
             {goal: result_to_dict(result) for goal, result in self.results.items()}
@@ -1626,6 +1728,7 @@ class LegStudioWindow(QMainWindow):
             self.motor_profiles = []
             self._set_structural_error(None)
             self.export_panel.clear_structural()
+            self._update_material_readout()
             self._refresh_export_simulator()
 
     def _goal_changed(self, *_args) -> None:
@@ -1672,6 +1775,7 @@ class LegStudioWindow(QMainWindow):
             self.motor_profiles = []
             self._set_structural_error(None)
             self.export_panel.clear_structural()
+            self._update_material_readout()
             self._refresh_export_simulator()
             return
         result = self.results.get(self.goal_selector.currentText())
@@ -1742,6 +1846,7 @@ class LegStudioWindow(QMainWindow):
             self.motor_profiles = []
             self._set_structural_error(None)
             self.export_panel.clear_structural()
+            self._update_material_readout()
             self._refresh_export_simulator()
             return
         try:
@@ -1763,6 +1868,7 @@ class LegStudioWindow(QMainWindow):
             message = str(error)
             self.export_panel.clear_structural(message)
             self._set_structural_error(message)
+            self._update_material_readout()
         motor = project.motor if project.motor.motor_id else None
         self.motor_profiles = generate_multi_speed(
             params,
@@ -1938,8 +2044,18 @@ class LegStudioWindow(QMainWindow):
             params.b,
             directory,
             thickness_mm=report.thickness_mm,
-            width_mm=project.manufacturing.link_width_mm,
-            bore_diameter_mm=project.manufacturing.bore_diameter_mm,
+            width_mm=report.link_width_mm,
+            bore_diameter_mm=report.bore_diameter_mm,
+            pocket_a_mm=(
+                (report.pocket_a.length_mm, report.pocket_a.width_mm)
+                if report.pocket_a is not None
+                else None
+            ),
+            pocket_b_mm=(
+                (report.pocket_b.length_mm, report.pocket_b.width_mm)
+                if report.pocket_b is not None
+                else None
+            ),
         )
         simulator = self.export_panel.simulator
         geometry = self.export_panel.assembly_view.current_geometry
@@ -2172,9 +2288,15 @@ class LegStudioWindow(QMainWindow):
             self.load_min.setValue(project.load.minimum_n)
             self.load_max.setValue(project.load.maximum_n)
             self.auto_thickness.setChecked(project.manufacturing.auto_thickness)
+            self.link_width.setValue(project.manufacturing.link_width_mm)
             self.thickness.setValue(project.manufacturing.thickness_mm or 4.0)
+            fastener_text = project.manufacturing.fastener_size or "Auto"
+            if self.fastener_combo.findText(fastener_text) >= 0:
+                self.fastener_combo.setCurrentText(fastener_text)
+            self.pocket_cutout.setChecked(bool(project.manufacturing.pocket_cutout))
             self._sync_level3_control_states()
             self.material_combo.setCurrentText(project.manufacturing.material)
+            self._update_material_readout()
             if project.motor.custom:
                 self.motor_combo.setCurrentText("User-Defined Motor")
                 self.custom_motor_name.setText(project.motor.name)

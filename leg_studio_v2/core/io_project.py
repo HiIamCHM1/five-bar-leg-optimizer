@@ -56,6 +56,17 @@ class LoadSpec:
         return self.value_n if self.mode == "single" else self.maximum_n
 
 
+FASTENER_SIZES = ("Auto", "M2", "M3", "M4", "M5", "M6", "M8")
+FASTENER_DIAMETER_MM: dict[str, float] = {
+    "M2": 2.0,
+    "M3": 3.0,
+    "M4": 4.0,
+    "M5": 5.0,
+    "M6": 6.0,
+    "M8": 8.0,
+}
+
+
 @dataclass(frozen=True, slots=True)
 class ManufacturingSpec:
     material: str = "PLA"
@@ -63,14 +74,24 @@ class ManufacturingSpec:
     thickness_mm: float | None = None
     link_width_mm: float = 20.0
     bore_diameter_mm: float = 5.0
+    auto_width: bool = False
+    fastener_size: str | None = None
+    pocket_cutout: bool = False
 
     def __post_init__(self) -> None:
         if not self.auto_thickness:
             if self.thickness_mm is None or not math.isfinite(self.thickness_mm) or self.thickness_mm <= 0.0:
                 raise ValueError("a positive thickness is required when auto-sizing is off")
-        if self.link_width_mm <= 0.0 or self.bore_diameter_mm <= 0.0:
+        if self.fastener_size is not None and self.fastener_size not in FASTENER_SIZES:
+            raise ValueError(f"fastener_size must be one of {FASTENER_SIZES} or None")
+        effective_bore = (
+            FASTENER_DIAMETER_MM[self.fastener_size]
+            if self.fastener_size in FASTENER_DIAMETER_MM
+            else self.bore_diameter_mm
+        )
+        if self.link_width_mm <= 0.0 or effective_bore <= 0.0:
             raise ValueError("link width and bore diameter must be positive")
-        if self.bore_diameter_mm >= self.link_width_mm:
+        if not self.auto_width and self.fastener_size != "Auto" and effective_bore >= self.link_width_mm:
             raise ValueError("bore diameter must be smaller than link width")
 
 

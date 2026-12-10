@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -443,3 +444,206 @@ def check_fabrication_tolerance(
             )
         )
     return FabricationToleranceReport(float(delta), tuple(corners))
+
+
+VIOLATION_UNITS: dict[str, str] = {
+    "reach": "mm",
+    "margin": "",
+    "box_wall": "mm",
+    "knee_above_foot": "mm",
+    "continuity": "deg",
+    "limits": "deg",
+    "residual": "mm",
+    "degenerate": "frames",
+    "bounds": "mm",
+    "mode": "frames",
+}
+
+VIOLATION_DESCRIPTIONS: dict[str, str] = {
+    "reach": "radial overshoot beyond a + b or inside |a - b| (mm)",
+    "margin": "shortfall below mu1_min or mu2_min (dimensionless)",
+    "box_wall": "overshoot outside packaging wall margin (mm)",
+    "knee_above_foot": "knee dipping below foot elevation (mm)",
+    "continuity": "branch/angle jump exceeding step limit (deg)",
+    "limits": "joint angle outside allowed range (deg)",
+    "residual": "FK/loop closure residual exceeding tolerance (mm)",
+    "degenerate": "collinear/degenerate IK or FK geometry (frames)",
+    "bounds": "link lengths a or b outside allowed bounds (mm)",
+    "mode": "missing outward knee working mode (-1, +1) (frames)",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ViolationDetail:
+    """Per-violation-term worst offending frame and foot coordinates."""
+
+    key: str
+    unit: str
+    max_magnitude: float
+    total_magnitude: float
+    failed_count: int
+    total_frames: int
+    worst_frame: int
+    foot_xy: tuple[float, float]
+
+    def format_max(self) -> str:
+        if self.unit == "frames":
+            return f"{int(round(self.max_magnitude))} frame"
+        if self.unit:
+            return f"{self.max_magnitude:.3f} {self.unit}"
+        return f"{self.max_magnitude:.4f}"
+
+
+def extract_violation_details(
+    params: MechanismParams,
+    report: PathEvalReport,
+    config: EvalConfig,
+) -> list[ViolationDetail]:
+    """Extract exact worst offending frame and (x, y) foot point per nonzero violation term.
+
+    Runs only on demand for UI diagnostics and tests; adds zero overhead to optimization.
+    """
+    samples = np.asarray(report.p_target, dtype=float)
+    count = int(report.n_samples)
+    if count == 0:
+        details: list[ViolationDetail] = []
+        for key in VIOLATION_KEYS:
+            total = float(report.violations.get(key, 0.0))
+            if total > 0.0:
+                details.append(
+                    ViolationDetail(
+                        key=key,
+                        unit=VIOLATION_UNITS.get(key, ""),
+                        max_magnitude=total,
+                        total_magnitude=total,
+                        failed_count=1,
+                        total_frames=0,
+                        worst_frame=0,
+                        foot_xy=(0.0, 0.0),
+                    )
+                )
+        return details
+
+    valid = np.asarray(report.valid, dtype=bool)
+    left = np.asarray(report.knee_left, dtype=float)
+    right = np.asarray(report.knee_right, dtype=float)
+    mu1 = np.asarray(report.mu1, dtype=float)
+    mu2 = np.asarray(report.mu2, dtype=float)
+    q_wrapped = np.asarray(report.q_wrapped, dtype=float)
+    feet = np.asarray(report.p, dtype=float)
+
+    def _make_detail(key: str, per_frame: np.ndarray, total_override: float | None = None) -> ViolationDetail | None:
+        arr = np.where(np.isfinite(per_frame) & (per_frame > 0.0), per_frame, 0.0)
+        failed_mask = arr > 0.0
+        failed_count = int(np.count_nonzero(failed_mask))
+        total_mag = float(report.violations.get(key, 0.0)) if total_override is None else float(total_override)
+        if failed_count == 0 and total_mag <= 0.0:
+            return None
+        if failed_count > 0:
+            worst_idx = int(np.argmax(arr))
+            max_mag = float(arr[worst_idx])
+        else:
+            worst_idx = 0
+            max_mag = total_mag
+        xy = samples[worst_idx]
+        return ViolationDetail(
+            key=key,
+            unit=VIOLATION_UNITS.get(key, ""),
+            max_magnitude=max_mag,
+            total_magnitude=total_mag,
+            failed_count=failed_count if failed_count > 0 else count,
+            total_frames=count,
+            worst_frame=worst_idx,
+            foot_xy=(float(xy[0]), float(xy[1])),
+        )
+
+    results: list[ViolationDetail] = []
+    for key in VIOLATION_KEYS:
+        total = float(report.violations.get(key, 0.0))
+        if total <= 0.0:
+            continue
+
+        if key == "reach":
+            d_left = np.hypot(samples[:, 0] - params.base_left[0], samples[:, 1] - params.base_left[1])
+            d_right = np.hypot(samples[:, 0] - params.base_right[0], samples[:, 1] - params.base_right[1])
+            r_left = np.maximum(0.0, d_left - (params.a + params.b) - TOL) + np.maximum(
+                0.0, abs(params.a - params.b) - d_left - TOL
+            )
+            r_right = np.maximum(0.0, d_right - (params.a + params.b) - TOL) + np.maximum(
+                0.0, abs(params.a - params.b) - d_right - TOL
+            )
+            detail = _make_detail(key, r_left + r_right)
+        elif key == "margin":
+            per = np.zeros(count, dtype=float)
+            if np.any(valid):
+                per[valid] = np.maximum(0.0, config.mu1_min - mu1[valid]) + np.maximum(
+                    0.0, config.mu2_min - mu2[valid]
+                )
+            if np.any(~valid) and float(report.violations.get("degenerate", 0.0)) > 0.0:
+                per[~valid] = config.mu1_min + config.mu2_min
+            detail = _make_detail(key, per)
+        elif key == "box_wall":
+            x_low, x_high, _y_low, y_high = config.packaging_box.clearance_bounds
+            motor_a = np.broadcast_to(params.base_left, (count, 2))
+            motor_b = np.broadcast_to(params.base_right, (count, 2))
+            joints = np.stack((motor_a, motor_b, left, right, samples), axis=1)
+            finite = np.all(np.isfinite(joints), axis=-1)
+            over_left = np.where(finite, np.maximum(0.0, x_low - joints[..., 0]), 0.0)
+            over_right = np.where(finite, np.maximum(0.0, joints[..., 0] - x_high), 0.0)
+            over_top = np.where(finite, np.maximum(0.0, joints[..., 1] - y_high), 0.0)
+            per_joint = np.maximum(np.maximum(over_left, over_right), over_top)
+            per = np.max(per_joint, axis=1)
+            detail = _make_detail(key, per)
+        elif key == "knee_above_foot":
+            per = np.zeros(count, dtype=float)
+            if np.any(valid):
+                clearance = np.minimum(
+                    left[valid, 1] - samples[valid, 1],
+                    right[valid, 1] - samples[valid, 1],
+                )
+                per[valid] = np.maximum(0.0, 1e-6 - clearance)
+            detail = _make_detail(key, per)
+        elif key == "continuity":
+            per = np.zeros(count, dtype=float)
+            pairs = valid[:-1] & valid[1:]
+            if np.any(pairs):
+                idx = np.flatnonzero(pairs)
+                step_deg = np.rad2deg(np.max(np.abs(angle_diff(q_wrapped[idx + 1], q_wrapped[idx])), axis=1))
+                per[idx + 1] = np.maximum(0.0, step_deg - config.max_step_deg)
+            if count >= 2 and valid[0] and valid[-1]:
+                boundary_deg = float(np.rad2deg(np.max(np.abs(angle_diff(q_wrapped[0], q_wrapped[-1])))))
+                per[0] = max(per[0], max(0.0, boundary_deg - config.max_step_deg))
+            detail = _make_detail(key, per)
+        elif key == "limits":
+            per = np.zeros(count, dtype=float)
+            if config.joint_limits_rad is not None and np.any(valid):
+                low, high = config.joint_limits_rad
+                va = q_wrapped[valid]
+                excess_rad = np.sum(np.maximum(0.0, low - va) + np.maximum(0.0, va - high), axis=1)
+                per[valid] = np.rad2deg(excess_rad)
+            detail = _make_detail(key, per)
+        elif key == "residual":
+            per = np.zeros(count, dtype=float)
+            if np.any(valid):
+                q_v = q_wrapped[valid]
+                left_v = params.base_left + params.a * np.column_stack((np.cos(q_v[:, 0]), np.sin(q_v[:, 0])))
+                right_v = params.base_right + params.a * np.column_stack((np.cos(q_v[:, 1]), np.sin(q_v[:, 1])))
+                l_res = np.abs(np.linalg.norm(feet[valid] - left_v, axis=1) - params.b)
+                r_res = np.abs(np.linalg.norm(feet[valid] - right_v, axis=1) - params.b)
+                loop_res = np.maximum(l_res, r_res)
+                fk_res = np.linalg.norm(feet[valid] - samples[valid], axis=1)
+                per[valid] = np.maximum(0.0, fk_res - config.fk_residual_tol_mm) + np.maximum(
+                    0.0, loop_res - config.loop_residual_tol_mm
+                )
+            detail = _make_detail(key, per)
+        elif key in ("degenerate", "mode"):
+            per = (~valid).astype(float)
+            detail = _make_detail(key, per)
+        else:  # bounds
+            per = np.full(count, total, dtype=float)
+            detail = _make_detail(key, per)
+
+        if detail is not None:
+            results.append(detail)
+
+    return results

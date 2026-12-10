@@ -39,7 +39,11 @@ from leg_studio_v2.solidworks_sketch import (
     sanitize_dxf_layer_suffix,
 )
 
-from leg_studio_v2.core.types import VIOLATION_KEYS
+from leg_studio_v2.core.evaluator import (
+    ViolationDetail,
+    extract_violation_details,
+)
+from leg_studio_v2.core.types import VIOLATION_KEYS, EvalConfig
 from leg_studio_v2.engineering.motor_control import MotorControlProfile
 from leg_studio_v2.engineering.structural import StructuralReport, governing_failure_mode
 from leg_studio_v2.ui.simulator import AssemblySimulatorPanel
@@ -62,6 +66,7 @@ class _ResultPlotPanel(QWidget):
         self.goal_combo = QComboBox()
         self.path_combo = QComboBox()
         self.results = {}
+        self.eval_config: EvalConfig | None = None
         self.mu1_min = 0.05
         self.mu2_min = 0.05
         controls = QHBoxLayout()
@@ -78,6 +83,7 @@ class _ResultPlotPanel(QWidget):
     def set_results(self, results: dict, selected_goal: str, eval_config=None) -> None:
         self.results = results
         if eval_config is not None:
+            self.eval_config = eval_config
             self.mu1_min = eval_config.mu1_min
             self.mu2_min = eval_config.mu2_min
         self.goal_combo.blockSignals(True)
@@ -156,31 +162,227 @@ class MarginsPanel(_ResultPlotPanel):
 
 
 class ViolationsPanel(_ResultPlotPanel):
-    """One full-height red-bar chart covering every hard violation term."""
+    """Violation bar chart, units legend, worst-frame table, 2D snapshot, and jump action."""
+
+    jump_to_frame_requested = Signal(str, str, int)
+
+    _LEGEND_TEXT = (
+        "Violation units & meaning — "
+        "reach: radial overshoot beyond a+b or inside |a−b| (mm)  |  "
+        "margin: shortfall below μ₁,min or μ₂,min (dimensionless)  |  "
+        "box_wall: overshoot outside packaging wall margin (mm)  |  "
+        "knee_above_foot: knee dipping below foot elevation (mm)  |  "
+        "continuity: branch/angle jump exceeding step limit (deg)  |  "
+        "limits: joint angle outside allowed range (deg)  |  "
+        "residual / degenerate / bounds / mode: solver & geometry checks"
+    )
 
     def __init__(self) -> None:
         super().__init__()
-        self.figure = Figure(figsize=(9, 6), tight_layout=True)
+        self.violation_details: list[ViolationDetail] = []
+        self._active_detail_index: int = 0
+
+        self.figure = Figure(figsize=(7.5, 4.5), tight_layout=True)
         self.canvas = create_canvas(self.figure)
         self.toolbar = StudioNavigationToolbar(self.canvas, self)
         theme_navigation_toolbar(self.toolbar)
         self.axis = self.figure.add_subplot(111)
+
+        self.snapshot_figure = Figure(figsize=(5.5, 4.5), tight_layout=True)
+        self.snapshot_canvas = create_canvas(self.snapshot_figure)
+        self.snapshot_axis = self.snapshot_figure.add_subplot(111)
+
         self.packaging_summary = QLabel("Box-wall violations: not evaluated")
+        self.violation_legend_label = QLabel(self._LEGEND_TEXT)
+        self.violation_legend_label.setWordWrap(True)
+        set_status(self.violation_legend_label, "info")
+
+        self.jump_button = QPushButton("Show Worst Frame in Design && Motion")
+        self.jump_button.setEnabled(False)
+        self.jump_button.setToolTip(
+            "Switch to Design & Motion tab and jump the pose slider to the worst offending frame."
+        )
+        self.jump_button.clicked.connect(self._emit_jump_for_selected)
+        self.controls.addWidget(self.jump_button)
+
+        self.details_table = QTableWidget(0, 5)
+        self.details_table.setHorizontalHeaderLabels(
+            (
+                "Violation Type",
+                "Max Magnitude",
+                "Failed Frames",
+                "Worst Frame #",
+                "Foot Point (x, y) mm",
+            )
+        )
+        self.details_table.verticalHeader().setVisible(False)
+        self.details_table.setAlternatingRowColors(True)
+        self.details_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.details_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.details_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.details_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.details_table.cellClicked.connect(self._on_detail_row_clicked)
+
+        chart_box = QWidget()
+        chart_layout = QVBoxLayout(chart_box)
+        chart_layout.setContentsMargins(0, 0, 0, 0)
+        chart_layout.addWidget(self.toolbar)
+        chart_layout.addWidget(self.canvas, 1)
+
+        self.charts_splitter = QSplitter(Qt.Horizontal)
+        self.charts_splitter.addWidget(chart_box)
+        self.charts_splitter.addWidget(self.snapshot_canvas)
+        self.charts_splitter.setStretchFactor(0, 55)
+        self.charts_splitter.setStretchFactor(1, 45)
+        self.charts_splitter.setSizes((560, 440))
+
+        self.main_splitter = QSplitter(Qt.Vertical)
+        self.main_splitter.addWidget(self.charts_splitter)
+        self.main_splitter.addWidget(self.details_table)
+        self.main_splitter.setStretchFactor(0, 68)
+        self.main_splitter.setStretchFactor(1, 32)
+        self.main_splitter.setSizes((460, 190))
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
         layout.addLayout(self.controls)
         layout.addWidget(self.packaging_summary)
-        layout.addWidget(self.toolbar)
-        layout.addWidget(self.canvas, 1)
+        layout.addWidget(self.violation_legend_label)
+        layout.addWidget(self.main_splitter, 1)
         self.update_plot()
+
+    def _on_detail_row_clicked(self, row: int, _column: int) -> None:
+        if 0 <= row < len(self.violation_details):
+            self._active_detail_index = row
+            self._draw_snapshot()
+            self._emit_jump_for_selected()
+
+    def _emit_jump_for_selected(self) -> None:
+        if not self.violation_details:
+            return
+        idx = int(np.clip(self._active_detail_index, 0, len(self.violation_details) - 1))
+        detail = self.violation_details[idx]
+        goal = self.goal_combo.currentText()
+        path_name = self.path_combo.currentText()
+        self.jump_to_frame_requested.emit(goal, path_name, int(detail.worst_frame))
+
+    def _draw_snapshot(self) -> None:
+        ax = self.snapshot_axis
+        ax.clear()
+        result = self.results.get(self.goal_combo.currentText())
+        report = self._selected_report()
+        if result is None or report is None or report.n_samples == 0:
+            ax.set_title("2D Violation Pose Snapshot")
+            ax.text(0.5, 0.5, "No evaluated path", ha="center", va="center", transform=ax.transAxes)
+            apply_figure_theme(self.snapshot_figure)
+            self.snapshot_canvas.draw_idle()
+            return
+
+        params = result.params
+        config = self.eval_config or EvalConfig()
+        box = config.packaging_box
+        samples = np.asarray(report.p_target, dtype=float)
+        closed_pts = np.vstack((samples, samples[:1]))
+
+        # Packaging box outer wall and inner clearance boundary
+        bx = [box.x_min, box.x_max, box.x_max, box.x_min, box.x_min]
+        by = [box.y_min, box.y_min, box.y_max, box.y_max, box.y_min]
+        ax.plot(bx, by, color=COLORS.MUTED, lw=1.2, ls="-", label="Packaging box")
+        cx0, cx1, cy0, cy1 = box.clearance_bounds
+        ax.plot(
+            [cx0, cx0, cx1, cx1],
+            [cy0, cy1, cy1, cy0],
+            color=COLORS.ERROR,
+            lw=0.9,
+            ls="--",
+            alpha=0.75,
+            label="Wall margin",
+        )
+        ax.plot(closed_pts[:, 0], closed_pts[:, 1], color=COLORS.BLUE, lw=1.5, label="Target path")
+
+        detail = (
+            self.violation_details[int(np.clip(self._active_detail_index, 0, len(self.violation_details) - 1))]
+            if self.violation_details
+            else None
+        )
+        target_frame = detail.worst_frame if detail is not None else 0
+
+        # Choose mechanism pose at target_frame or nearest valid frame if IK failed
+        valid_indices = np.flatnonzero(report.valid)
+        pose_frame: int | None = None
+        pose_fallback = False
+        if 0 <= target_frame < report.n_samples and bool(report.valid[target_frame]):
+            pose_frame = target_frame
+        elif valid_indices.size > 0:
+            nearest = int(valid_indices[np.argmin(np.abs(valid_indices - target_frame))])
+            pose_frame = nearest
+            pose_fallback = True
+
+        ma = params.base_left
+        mb = params.base_right
+        ax.scatter([ma[0], mb[0]], [ma[1], mb[1]], color=COLORS.TEXT, s=28, zorder=6)
+
+        if pose_frame is not None:
+            kl = report.knee_left[pose_frame]
+            kr = report.knee_right[pose_frame]
+            fp = report.p[pose_frame] if np.all(np.isfinite(report.p[pose_frame])) else samples[pose_frame]
+            ls_link = "--" if pose_fallback else "-"
+            ax.plot([ma[0], kl[0], fp[0]], [ma[1], kl[1], fp[1]], color=COLORS.BLUE, lw=2.0, ls=ls_link, zorder=4)
+            ax.plot([mb[0], kr[0], fp[0]], [mb[1], kr[1], fp[1]], color=COLORS.AMBER, lw=2.0, ls=ls_link, zorder=4)
+            ax.scatter([kl[0], kr[0]], [kl[1], kr[1]], color=COLORS.TEXT, s=20, zorder=5)
+
+        if detail is not None:
+            fx, fy = detail.foot_xy
+            ax.scatter(
+                [fx],
+                [fy],
+                marker="X",
+                s=110,
+                color=COLORS.ERROR,
+                edgecolors="white",
+                linewidths=0.8,
+                zorder=8,
+                label="Worst failing point",
+            )
+            mag_str = f"+{detail.format_max()}" if detail.unit != "frames" else detail.format_max()
+            callout = f"Frame {detail.worst_frame}: ({fx:.1f}, {fy:.1f}) mm — {detail.key} {mag_str}"
+            ax.annotate(
+                callout,
+                xy=(fx, fy),
+                xytext=(8, 12),
+                textcoords="offset points",
+                fontsize=8.5,
+                fontweight="bold",
+                color=COLORS.ERROR,
+                bbox={"boxstyle": "round,pad=0.25", "fc": COLORS.PANEL, "ec": COLORS.ERROR, "alpha": 0.92},
+                arrowprops={"arrowstyle": "->", "color": COLORS.ERROR, "lw": 1.0},
+                zorder=9,
+            )
+            subtitle = " (nearest valid pose)" if pose_fallback else ""
+            ax.set_title(f"Worst Violation Pose: {detail.key}{subtitle}")
+        else:
+            ax.set_title("2D Pose Snapshot — Feasible (0 violations)")
+
+        ax.set_aspect("equal", adjustable="datalim")
+        ax.set_xlabel("X (mm)")
+        ax.set_ylabel("Y (mm)")
+        ax.grid(True, alpha=0.25)
+        apply_figure_theme(self.snapshot_figure)
+        self.snapshot_canvas.draw_idle()
 
     def update_plot(self) -> None:
         self.axis.clear()
         report = self._selected_report()
-        if report is None:
+        result = self.results.get(self.goal_combo.currentText())
+        if report is None or result is None:
+            self.violation_details = []
+            self.details_table.setRowCount(0)
+            self.jump_button.setEnabled(False)
             self.packaging_summary.setText("Box-wall violations: not evaluated")
             apply_figure_theme(self.figure)
             self.canvas.draw_idle()
+            self._draw_snapshot()
             return
         values = [float(report.violations.get(name, 0.0)) for name in VIOLATION_KEYS]
         self.axis.bar(VIOLATION_KEYS, values, color=COLORS.ERROR, edgecolor=COLORS.ERROR, linewidth=0.6)
@@ -194,6 +396,25 @@ class ViolationsPanel(_ResultPlotPanel):
         )
         apply_figure_theme(self.figure)
         self.canvas.draw_idle()
+
+        config = self.eval_config or EvalConfig()
+        self.violation_details = extract_violation_details(result.params, report, config)
+        self._active_detail_index = 0
+        self.details_table.setRowCount(len(self.violation_details))
+        for row, detail in enumerate(self.violation_details):
+            cells = (
+                detail.key,
+                detail.format_max(),
+                f"{detail.failed_count} / {detail.total_frames}",
+                str(detail.worst_frame),
+                f"({detail.foot_xy[0]:.1f}, {detail.foot_xy[1]:.1f})",
+            )
+            for col, text in enumerate(cells):
+                self.details_table.setItem(row, col, QTableWidgetItem(text))
+        self.jump_button.setEnabled(bool(self.violation_details))
+        if self.violation_details:
+            self.details_table.selectRow(0)
+        self._draw_snapshot()
 
 
 # Prompt 5 import compatibility; the application now places MarginsPanel and
@@ -679,9 +900,23 @@ class ExportPanel(QWidget):
             if governing_mode is not None
             else f"{report.overall_safety_factor:.3f}"
         )
+        if report.pocket_cutout_enabled:
+            if report.pocket_status == "applied":
+                pocket_text = (
+                    f"Mass saved: {report.pocket_mass_saved_g:.1f} g "
+                    f"(-{report.pocket_mass_saved_pct:.0f}%)"
+                )
+            else:
+                pocket_text = report.pocket_status or "Cutout skipped to preserve SF"
+        else:
+            pocket_text = "Off"
         values = (
             ("Applied design load", applied_load_text),
+            ("Link width", f"{report.link_width_mm:.1f} mm"),
             ("Link thickness", thickness_text),
+            ("Joint fastener", f"{report.fastener_size} (Ø{report.bore_diameter_mm:.1f} mm)"),
+            ("Est. link mass", f"{report.link_mass_g:.1f} g"),
+            ("Lightweight pocket", pocket_text),
             ("Stance load capacity", f"{report.stance_load_capacity_n:.2f} N"),
             ("Landing load capacity", f"{report.landing_load_capacity_n:.2f} N"),
             ("Peak tension", f"{max(report.peak_tension_n.values()):.2f} N"),

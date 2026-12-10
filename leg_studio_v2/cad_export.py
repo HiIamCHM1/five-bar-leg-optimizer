@@ -90,6 +90,8 @@ class AssemblyPartSpec:
     outer_diameter_mm: float = 0.0
     inner_diameter_mm: float = 0.0
     segments: int = 16
+    pocket_length_mm: float = 0.0
+    pocket_width_mm: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +167,8 @@ def build_assembly_parts(
                 length_mm=float(params.a),
                 width_mm=dims.link_width_mm,
                 bore_diameter_mm=dims.bore_diameter_mm,
+                pocket_length_mm=dims.pocket_a_length_mm,
+                pocket_width_mm=dims.pocket_a_width_mm,
             ),
             AssemblyPartSpec(
                 name="link_b",
@@ -179,6 +183,8 @@ def build_assembly_parts(
                 length_mm=float(params.b),
                 width_mm=dims.link_width_mm,
                 bore_diameter_mm=dims.bore_diameter_mm,
+                pocket_length_mm=dims.pocket_b_length_mm,
+                pocket_width_mm=dims.pocket_b_width_mm,
             ),
         ]
 
@@ -266,6 +272,8 @@ def build_assembly_parts(
             length_mm=float(params.a),
             width_mm=dims.link_width_mm,
             bore_diameter_mm=dims.bore_diameter_mm,
+            pocket_length_mm=dims.pocket_a_length_mm,
+            pocket_width_mm=dims.pocket_a_width_mm,
         ),
         AssemblyPartSpec(
             name="link_a_right",
@@ -280,6 +288,8 @@ def build_assembly_parts(
             length_mm=float(params.a),
             width_mm=dims.link_width_mm,
             bore_diameter_mm=dims.bore_diameter_mm,
+            pocket_length_mm=dims.pocket_a_length_mm,
+            pocket_width_mm=dims.pocket_a_width_mm,
         ),
         AssemblyPartSpec(
             name="link_b_left",
@@ -294,6 +304,8 @@ def build_assembly_parts(
             length_mm=float(params.b),
             width_mm=dims.link_width_mm,
             bore_diameter_mm=dims.bore_diameter_mm,
+            pocket_length_mm=dims.pocket_b_length_mm,
+            pocket_width_mm=dims.pocket_b_width_mm,
         ),
         AssemblyPartSpec(
             name="link_b_right",
@@ -308,6 +320,8 @@ def build_assembly_parts(
             length_mm=float(params.b),
             width_mm=dims.link_width_mm,
             bore_diameter_mm=dims.bore_diameter_mm,
+            pocket_length_mm=dims.pocket_b_length_mm,
+            pocket_width_mm=dims.pocket_b_width_mm,
         ),
     ]
 
@@ -422,6 +436,8 @@ def part_spec_to_triangles(
             part.z_max - part.z_min,
             part.bore_diameter_mm,
             segments_per_half=segments_per_half,
+            pocket_length_mm=part.pocket_length_mm,
+            pocket_width_mm=part.pocket_width_mm,
         )
         start = np.asarray(part.center_xy, dtype=float)
         end = (
@@ -601,6 +617,18 @@ def _part_spec_to_cq(cq, part: AssemblyPartSpec):
             .pushPoints([(0.0, 0.0), (length, 0.0)])
             .hole(part.bore_diameter_mm)
         )
+        if (
+            part.pocket_length_mm > 0.0
+            and part.pocket_width_mm > 0.0
+            and part.pocket_length_mm >= part.pocket_width_mm
+        ):
+            solid = (
+                solid.faces(">Z")
+                .workplane(centerOption="ProjectedOrigin")
+                .moveTo(0.5 * length, 0.0)
+                .slot2D(part.pocket_length_mm, part.pocket_width_mm, 0.0)
+                .cutThruAll()
+            )
         loc = cq.Location(
             cq.Vector(start[0], start[1], part.z_min),
             cq.Vector(0.0, 0.0, 1.0),
