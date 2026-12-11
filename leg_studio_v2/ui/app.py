@@ -33,7 +33,6 @@ from PySide6.QtWidgets import (
     QSlider,
     QSplitter,
     QTabWidget,
-    QToolBar,
     QToolBox,
     QVBoxLayout,
     QWidget,
@@ -319,16 +318,13 @@ class OptimizeWorker(QObject):
 class LegStudioWindow(QMainWindow):
     """Main window with cumulative inputs and five analysis workspaces."""
 
-    def __init__(self, *, demo_mode: bool = False) -> None:
-        # This also covers direct construction in tests/embedders: the C++
+    def __init__(self) -> None:
+        # This also covers direct construction in embedders: the C++
         # QMainWindow is not created until super().__init__().
         ensure_theme()
         super().__init__()
         self.setWindowTitle("Five-Bar Leg Studio V2.0")
         self.resize(1440, 900)
-        self.demo_mode = bool(demo_mode)
-        self._active_demo_preset: DemoPreset | None = None
-        self._active_demo_project: ProjectState | None = None
         self._optimization_thread: QThread | None = None
         self._optimization_worker: OptimizeWorker | None = None
         self._optimization_checked_paths: tuple[TaskPath, ...] = ()
@@ -370,8 +366,6 @@ class LegStudioWindow(QMainWindow):
         self._refresh_adaptive_bounds()
         self._build_workspace()
         self._build_theme_menu()
-        if self.demo_mode:
-            self._build_demo_ui()
         splitter = QSplitter()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -2423,120 +2417,6 @@ class LegStudioWindow(QMainWindow):
                 "Sketch Export Failed",
                 f"Could not export SolidWorks sketch:\n{exc}",
             )
-
-    def _build_demo_ui(self) -> None:
-        """Create the Demo menu and top one-click Demo toolbar (only when --demo is passed)."""
-        from leg_studio_v2.ui.demo import DEMO_PRESETS
-
-        self.demo_menu = self.menuBar().addMenu("&Demo")
-        self.demo_toolbar = QToolBar("Class Demo", self)
-        self.demo_toolbar.setMovable(False)
-        self.demo_toolbar.setFloatable(False)
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.demo_toolbar)
-
-        self.demo_preset_buttons: dict[str, QPushButton] = {}
-        for preset in DEMO_PRESETS:
-            action = QAction(preset.menu_label, self)
-            action.triggered.connect(lambda _checked=False, k=preset.key: self.load_demo_preset(k))
-            self.demo_menu.addAction(action)
-
-            button = QPushButton(preset.button_label)
-            button.setCheckable(True)
-            button.setToolTip(preset.status_hint)
-            button.clicked.connect(lambda _checked=False, k=preset.key: self.load_demo_preset(k))
-            self.demo_toolbar.addWidget(button)
-            self.demo_preset_buttons[preset.key] = button
-
-        self.demo_menu.addSeparator()
-        self.demo_toolbar.addSeparator()
-
-        self.demo_prerun_action = QAction("Load Pre-Run Results", self)
-        self.demo_prerun_action.setEnabled(False)
-        self.demo_prerun_action.triggered.connect(lambda _checked=False: self.load_current_demo_prerun())
-        self.demo_menu.addAction(self.demo_prerun_action)
-
-        self.demo_prerun_button = QPushButton("Load Pre-Run Results")
-        self.demo_prerun_button.setEnabled(False)
-        self.demo_prerun_button.setToolTip("Hydrate saved 3-goal optimization results instantly (no search wait).")
-        self.demo_prerun_button.clicked.connect(lambda _checked=False: self.load_current_demo_prerun())
-        self.demo_toolbar.addWidget(self.demo_prerun_button)
-
-        self.demo_auto_prerun_action = QAction("Auto-Load Pre-Run Results (2nd-PC Mode)", self, checkable=True)
-        self.demo_auto_prerun_action.setChecked(False)
-        self.demo_menu.addAction(self.demo_auto_prerun_action)
-
-        self.demo_auto_prerun_checkbox = QCheckBox("Auto Pre-Run (2nd PC)")
-        self.demo_auto_prerun_checkbox.setChecked(False)
-        self.demo_auto_prerun_checkbox.setToolTip(
-            "When checked, clicking any demo preset immediately loads its pre-run 3-goal results."
-        )
-        self.demo_toolbar.addWidget(self.demo_auto_prerun_checkbox)
-
-        self.demo_auto_prerun_checkbox.toggled.connect(self.demo_auto_prerun_action.setChecked)
-        self.demo_auto_prerun_action.toggled.connect(self.demo_auto_prerun_checkbox.setChecked)
-
-    def load_demo_preset(self, preset_key: str, *, auto_prerun: bool | None = None) -> None:
-        """Load one of the pre-built class-demo scenarios without dialogs or manual typing."""
-        from leg_studio_v2.ui.demo import DEMO_PRESET_MAP
-
-        preset = DEMO_PRESET_MAP[preset_key]
-        if self.optimization_running:
-            self.cancel_optimization()
-        if self.animation_timer.isActive():
-            self.set_view_mode("view")
-
-        project = load_project(preset.path)
-        self.load_project_file(preset.path)
-        self._active_demo_preset = preset
-        self._active_demo_project = project
-
-        if self.paths:
-            walk_idx = min(preset.initial_walk_index, len(self.paths) - 1)
-            self.walk_path_selector.setCurrentIndex(walk_idx)
-
-        self.tabs.setCurrentIndex(preset.target_tab_index)
-        if hasattr(self, "demo_preset_buttons"):
-            for key, btn in self.demo_preset_buttons.items():
-                btn.setChecked(key == preset_key)
-        if hasattr(self, "demo_prerun_button"):
-            self.demo_prerun_button.setEnabled(preset.has_prerun)
-        if hasattr(self, "demo_prerun_action"):
-            self.demo_prerun_action.setEnabled(preset.has_prerun)
-
-        auto_flag = (
-            self.demo_auto_prerun_checkbox.isChecked()
-            if (auto_prerun is None and hasattr(self, "demo_auto_prerun_checkbox"))
-            else bool(auto_prerun)
-        )
-        if preset.has_prerun and (preset.always_hydrate_prerun or auto_flag):
-            self.load_current_demo_prerun(preferred_goal=preset.preferred_goal)
-        else:
-            if not self.show_default_design.isChecked():
-                self.show_default_design.setChecked(True)
-            else:
-                self.refresh_design()
-
-        self.statusBar().showMessage(preset.status_hint, 8000)
-
-    def load_current_demo_prerun(self, *, preferred_goal: str | None = None) -> None:
-        """Hydrate pre-run 3-goal results from the active demo preset instantaneously."""
-        from leg_studio_v2.ui.demo import hydrate_prerun_results
-
-        if self.optimization_running:
-            self.cancel_optimization()
-        project = self._active_demo_project or self.current_project()
-        if not project.optimization_results:
-            self.statusBar().showMessage("This preset has no pre-run optimization results.", 4000)
-            return
-        self.results = hydrate_prerun_results(project)
-        self.optimized_path_indices = set(self.checked_path_indices())
-        self._walk_report_cache.clear()
-        self.loaded_optimization_results = {}
-        self._optimization_engineering = None
-        self._set_optimization_status("Loaded pre-run 3-goal results (instant backup)")
-        self.present_results()
-        if preferred_goal and preferred_goal in self.results:
-            self.goal_selector.setCurrentText(preferred_goal)
 
 
 def _infeasible_banner(
