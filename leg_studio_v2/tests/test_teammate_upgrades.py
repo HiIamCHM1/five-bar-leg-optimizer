@@ -193,11 +193,17 @@ def test_violations_diagnostics_exact_worst_frame_and_jump(
     assert len(vp.figure.axes) == 1
     assert len(vp.snapshot_figure.axes) == 1
 
-    # Switch to Violations tab, select the reach row, and verify jump switches to Design & Motion.
+    # Switch to Violations tab, select the reach row to filter the stepper to its worst frame,
+    # then click "Show Worst Frame in Design & Motion" to jump the main canvas.
     window.tabs.setCurrentWidget(vp)
     qapp.processEvents()
     reach_row = next(i for i, d in enumerate(vp.violation_details) if d.key == "reach")
     vp._on_detail_row_clicked(reach_row, 0)
+    qapp.processEvents()
+    assert vp.current_failed_frame() is not None
+    assert vp.current_failed_frame().frame_index == expected_reach_frame
+
+    vp.jump_button.click()
     qapp.processEvents()
 
     assert window.tabs.currentIndex() == 0
