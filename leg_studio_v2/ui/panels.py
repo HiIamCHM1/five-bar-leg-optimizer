@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import numpy as np
 from matplotlib.figure import Figure
+from matplotlib.patches import Circle
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QPushButton,
     QRadioButton,
     QSplitter,
@@ -40,9 +43,14 @@ from leg_studio_v2.solidworks_sketch import (
 )
 
 from leg_studio_v2.core.evaluator import (
+    FailedFrameRecord,
     ViolationDetail,
+    VIOLATION_UNITS,
+    export_failed_frames_csv,
+    extract_failed_frames,
     extract_violation_details,
 )
+from leg_studio_v2.core.kinematics import TOL
 from leg_studio_v2.core.types import VIOLATION_KEYS, EvalConfig
 from leg_studio_v2.engineering.motor_control import MotorControlProfile
 from leg_studio_v2.engineering.structural import StructuralReport, governing_failure_mode
@@ -52,6 +60,7 @@ from .theme import (
     apply_figure_theme,
     configure_tab_widget,
     create_canvas,
+    file_dialog_options,
     set_status,
     StudioNavigationToolbar,
     theme_navigation_toolbar,
@@ -162,7 +171,7 @@ class MarginsPanel(_ResultPlotPanel):
 
 
 class ViolationsPanel(_ResultPlotPanel):
-    """Violation bar chart, units legend, worst-frame table, 2D snapshot, and jump action."""
+    """Violation bar chart, units legend, worst-frame table, 2D snapshot, stepper, and CSV export."""
 
     jump_to_frame_requested = Signal(str, str, int)
 
@@ -177,20 +186,30 @@ class ViolationsPanel(_ResultPlotPanel):
         "residual / degenerate / bounds / mode: solver & geometry checks"
     )
 
+    # Fixed subplot rectangles (no tight_layout) prevent cumulative axes shrinkage on redraws.
+    _BAR_SUBPLOT_RECT = {"left": 0.13, "right": 0.97, "top": 0.90, "bottom": 0.28}
+    _POSE_SUBPLOT_RECT = {"left": 0.15, "right": 0.96, "top": 0.90, "bottom": 0.14}
+
     def __init__(self) -> None:
         super().__init__()
         self.violation_details: list[ViolationDetail] = []
+        self.failed_frames: list[FailedFrameRecord] = []
         self._active_detail_index: int = 0
+        self._active_violation_filter: str | None = None
+        self._failed_cursor: int = 0
 
-        self.figure = Figure(figsize=(7.5, 4.5), tight_layout=True)
+        self.figure = Figure(figsize=(7.5, 4.5), layout="none")
+        self.figure.subplots_adjust(**self._BAR_SUBPLOT_RECT)
         self.canvas = create_canvas(self.figure)
         self.toolbar = StudioNavigationToolbar(self.canvas, self)
         theme_navigation_toolbar(self.toolbar)
         self.axis = self.figure.add_subplot(111)
 
-        self.snapshot_figure = Figure(figsize=(5.5, 4.5), tight_layout=True)
+        self.snapshot_figure = Figure(figsize=(5.5, 4.5), layout="none")
+        self.snapshot_figure.subplots_adjust(**self._POSE_SUBPLOT_RECT)
         self.snapshot_canvas = create_canvas(self.snapshot_figure)
         self.snapshot_axis = self.snapshot_figure.add_subplot(111)
+        self.ax_pose = self.snapshot_axis
 
         self.packaging_summary = QLabel("Box-wall violations: not evaluated")
         self.violation_legend_label = QLabel(self._LEGEND_TEXT)
@@ -200,10 +219,36 @@ class ViolationsPanel(_ResultPlotPanel):
         self.jump_button = QPushButton("Show Worst Frame in Design && Motion")
         self.jump_button.setEnabled(False)
         self.jump_button.setToolTip(
-            "Switch to Design & Motion tab and jump the pose slider to the worst offending frame."
+            "Switch to Design & Motion tab and jump the pose slider to the currently inspected failed frame."
         )
         self.jump_button.clicked.connect(self._emit_jump_for_selected)
         self.controls.addWidget(self.jump_button)
+
+        self.export_csv_button = QPushButton("Export Failed Frames (.csv)")
+        self.export_csv_button.setEnabled(False)
+        self.export_csv_button.setToolTip(
+            "Export only the failing frames and their per-frame quantitative violation metrics to a UTF-8 CSV."
+        )
+        self.export_csv_button.clicked.connect(self._export_failed_frames_dialog)
+        self.controls.addWidget(self.export_csv_button)
+
+        # Compact failed-frame stepper controls above the 2D violation pose snapshot.
+        self.prev_failed_button = QPushButton("Prev Failed")
+        self.prev_failed_button.setEnabled(False)
+        self.prev_failed_button.clicked.connect(self.step_prev_failed)
+        self.next_failed_button = QPushButton("Next Failed")
+        self.next_failed_button.setEnabled(False)
+        self.next_failed_button.clicked.connect(self.step_next_failed)
+        self.stepper_status_label = QLabel("0 failed frames — Feasible")
+        self.stepper_status_label.setWordWrap(True)
+        set_status(self.stepper_status_label, "muted")
+
+        stepper_bar = QHBoxLayout()
+        stepper_bar.setContentsMargins(0, 0, 0, 0)
+        stepper_bar.setSpacing(6)
+        stepper_bar.addWidget(self.prev_failed_button)
+        stepper_bar.addWidget(self.next_failed_button)
+        stepper_bar.addWidget(self.stepper_status_label, 1)
 
         self.details_table = QTableWidget(0, 5)
         self.details_table.setHorizontalHeaderLabels(
@@ -222,6 +267,7 @@ class ViolationsPanel(_ResultPlotPanel):
         self.details_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.details_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.details_table.cellClicked.connect(self._on_detail_row_clicked)
+        self.details_table.cellDoubleClicked.connect(self._on_detail_row_double_clicked)
 
         chart_box = QWidget()
         chart_layout = QVBoxLayout(chart_box)
@@ -229,12 +275,19 @@ class ViolationsPanel(_ResultPlotPanel):
         chart_layout.addWidget(self.toolbar)
         chart_layout.addWidget(self.canvas, 1)
 
+        pose_box = QWidget()
+        pose_layout = QVBoxLayout(pose_box)
+        pose_layout.setContentsMargins(0, 0, 0, 0)
+        pose_layout.setSpacing(4)
+        pose_layout.addLayout(stepper_bar)
+        pose_layout.addWidget(self.snapshot_canvas, 1)
+
         self.charts_splitter = QSplitter(Qt.Horizontal)
         self.charts_splitter.addWidget(chart_box)
-        self.charts_splitter.addWidget(self.snapshot_canvas)
-        self.charts_splitter.setStretchFactor(0, 55)
-        self.charts_splitter.setStretchFactor(1, 45)
-        self.charts_splitter.setSizes((560, 440))
+        self.charts_splitter.addWidget(pose_box)
+        self.charts_splitter.setStretchFactor(0, 52)
+        self.charts_splitter.setStretchFactor(1, 44)
+        self.charts_splitter.setSizes((540, 460))
 
         self.main_splitter = QSplitter(Qt.Vertical)
         self.main_splitter.addWidget(self.charts_splitter)
@@ -252,29 +305,215 @@ class ViolationsPanel(_ResultPlotPanel):
         layout.addWidget(self.main_splitter, 1)
         self.update_plot()
 
+    def current_failed_frame(self) -> FailedFrameRecord | None:
+        if not self.failed_frames:
+            return None
+        idx = int(np.clip(self._failed_cursor, 0, len(self.failed_frames) - 1))
+        return self.failed_frames[idx]
+
+    def _refresh_failed_frames(self, violation_type: str | None, jump_to_frame: int | None = None) -> None:
+        result = self.results.get(self.goal_combo.currentText())
+        report = self._selected_report()
+        self._active_violation_filter = violation_type
+        if result is None or report is None:
+            self.failed_frames = []
+            self._failed_cursor = 0
+        else:
+            config = self.eval_config or EvalConfig()
+            self.failed_frames = extract_failed_frames(
+                result.params, report, config, violation_type=violation_type
+            )
+            self._failed_cursor = 0
+            if jump_to_frame is not None and self.failed_frames:
+                for idx, rec in enumerate(self.failed_frames):
+                    if rec.frame_index == jump_to_frame:
+                        self._failed_cursor = idx
+                        break
+        has_failed = bool(self.failed_frames)
+        self.prev_failed_button.setEnabled(has_failed)
+        self.next_failed_button.setEnabled(has_failed)
+        self.export_csv_button.setEnabled(has_failed)
+        self.jump_button.setEnabled(has_failed or bool(self.violation_details))
+        self._update_stepper_readout()
+
+    @staticmethod
+    def _format_record_summary(rec: FailedFrameRecord, focus_key: str | None = None) -> str:
+        key = focus_key if (focus_key and focus_key in rec.term_magnitudes) else None
+        if key is None:
+            if rec.violation_types:
+                key = rec.violation_types[0]
+            else:
+                return f"Frame #{rec.frame_index}"
+        mag = rec.term_magnitudes.get(key, 0.0)
+        unit = VIOLATION_UNITS.get(key, "")
+        if unit == "frames":
+            mag_str = f"{int(round(mag))} frame"
+        elif unit:
+            mag_str = f"+{mag:.3f} {unit}"
+        else:
+            mag_str = f"+{mag:.4f}"
+        return f"Frame #{rec.frame_index} — {key} {mag_str}"
+
+    def _update_stepper_readout(self) -> None:
+        report = self._selected_report()
+        if report is None:
+            self.stepper_status_label.setText("No evaluated path")
+            set_status(self.stepper_status_label, "muted")
+            return
+        if not self.failed_frames:
+            self.stepper_status_label.setText("0 failed frames — Feasible")
+            set_status(self.stepper_status_label, "success")
+            return
+        rec = self.current_failed_frame()
+        assert rec is not None
+        summary = self._format_record_summary(rec, self._active_violation_filter)
+        self.stepper_status_label.setText(
+            f"Failed {self._failed_cursor + 1} / {len(self.failed_frames)} ({summary})"
+        )
+        set_status(self.stepper_status_label, "error")
+
+    def step_prev_failed(self) -> None:
+        if not self.failed_frames:
+            return
+        self._failed_cursor = (self._failed_cursor - 1) % len(self.failed_frames)
+        self._update_stepper_readout()
+        self._draw_snapshot()
+
+    def step_next_failed(self) -> None:
+        if not self.failed_frames:
+            return
+        self._failed_cursor = (self._failed_cursor + 1) % len(self.failed_frames)
+        self._update_stepper_readout()
+        self._draw_snapshot()
+
     def _on_detail_row_clicked(self, row: int, _column: int) -> None:
         if 0 <= row < len(self.violation_details):
             self._active_detail_index = row
+            detail = self.violation_details[row]
+            self._refresh_failed_frames(detail.key, jump_to_frame=detail.worst_frame)
+            self._draw_snapshot()
+
+    def _on_detail_row_double_clicked(self, row: int, _column: int) -> None:
+        if 0 <= row < len(self.violation_details):
+            self._active_detail_index = row
+            detail = self.violation_details[row]
+            self._refresh_failed_frames(detail.key, jump_to_frame=detail.worst_frame)
             self._draw_snapshot()
             self._emit_jump_for_selected()
 
     def _emit_jump_for_selected(self) -> None:
-        if not self.violation_details:
+        rec = self.current_failed_frame()
+        if rec is not None:
+            target_frame = int(rec.frame_index)
+        elif self.violation_details:
+            idx = int(np.clip(self._active_detail_index, 0, len(self.violation_details) - 1))
+            target_frame = int(self.violation_details[idx].worst_frame)
+        else:
             return
-        idx = int(np.clip(self._active_detail_index, 0, len(self.violation_details) - 1))
-        detail = self.violation_details[idx]
         goal = self.goal_combo.currentText()
         path_name = self.path_combo.currentText()
-        self.jump_to_frame_requested.emit(goal, path_name, int(detail.worst_frame))
+        self.jump_to_frame_requested.emit(goal, path_name, target_frame)
+
+    def export_failed_frames_to_csv(self, output_path: str) -> int:
+        """Write the currently active failed-frame list to a UTF-8 CSV file."""
+        return export_failed_frames_csv(output_path, self.failed_frames)
+
+    def _export_failed_frames_dialog(self) -> None:
+        if not self.failed_frames:
+            return
+        goal = (self.goal_combo.currentText() or "goal").replace(" ", "_")
+        path_name = (self.path_combo.currentText() or "path").replace(" ", "_")
+        suffix = f"_{self._active_violation_filter}" if self._active_violation_filter else ""
+        default_name = f"failed_frames_{goal}_{path_name}{suffix}.csv"
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Failed Frames (.csv)",
+            default_name,
+            "CSV Files (*.csv);;All Files (*)",
+            options=file_dialog_options(),
+        )
+        if not file_path:
+            return
+        try:
+            written = self.export_failed_frames_to_csv(file_path)
+        except OSError as exc:
+            QMessageBox.critical(self, "CSV Export Failed", f"Could not write CSV file:\n{exc}")
+            return
+        QMessageBox.information(
+            self,
+            "CSV Export Complete",
+            f"Exported {written} failed frame(s) to:\n{file_path}",
+        )
+
+    def _compute_pose_bounds(
+        self,
+        box,
+        params,
+        samples: np.ndarray,
+        pose_points: list[np.ndarray],
+    ) -> tuple[tuple[float, float], tuple[float, float]]:
+        """Compute explicit, equal-aspect-safe (xlim, ylim) from box + path + mechanism envelope."""
+        xs: list[float] = [float(box.x_min), float(box.x_max), float(params.base_left[0]), float(params.base_right[0])]
+        ys: list[float] = [float(box.y_min), float(box.y_max), float(params.base_left[1]), float(params.base_right[1])]
+
+        if samples.size:
+            finite_s = samples[np.all(np.isfinite(samples), axis=1)]
+            if finite_s.size:
+                xs.extend((float(np.min(finite_s[:, 0])), float(np.max(finite_s[:, 0]))))
+                ys.extend((float(np.min(finite_s[:, 1])), float(np.max(finite_s[:, 1]))))
+
+        for pt in pose_points:
+            arr = np.asarray(pt, dtype=float).reshape(-1)
+            if arr.size == 2 and np.all(np.isfinite(arr)):
+                xs.append(float(arr[0]))
+                ys.append(float(arr[1]))
+
+        x_min, x_max = min(xs), max(xs)
+        y_min, y_max = min(ys), max(ys)
+
+        dx = max(x_max - x_min, float(box.width_mm), 10.0)
+        dy = max(y_max - y_min, float(box.height_mm), 10.0)
+        pad_x = 0.12 * dx
+        pad_y = 0.12 * dy
+        x_lo, x_hi = x_min - pad_x, x_max + pad_x
+        y_lo, y_hi = y_min - pad_y, y_max + pad_y
+
+        # Expand the shorter axis around its center to match the fixed subplot's pixel
+        # aspect ratio so set_aspect("equal", adjustable="box") keeps axes geometry constant.
+        fig_w, fig_h = self.snapshot_figure.get_size_inches()
+        sub_w = self._POSE_SUBPLOT_RECT["right"] - self._POSE_SUBPLOT_RECT["left"]
+        sub_h = self._POSE_SUBPLOT_RECT["top"] - self._POSE_SUBPLOT_RECT["bottom"]
+        box_aspect = max(0.25, min(4.0, (fig_w * sub_w) / max(1e-6, fig_h * sub_h)))
+
+        span_x = x_hi - x_lo
+        span_y = y_hi - y_lo
+        cx = 0.5 * (x_lo + x_hi)
+        cy = 0.5 * (y_lo + y_hi)
+        if span_x / max(span_y, 1e-6) < box_aspect:
+            span_x = span_y * box_aspect
+        else:
+            span_y = span_x / box_aspect
+
+        # Safety cap: keep ylim bounded relative to the packaging box + envelope.
+        max_span_y = max(2.8 * float(box.height_mm), 1.5 * dy)
+        if span_y > max_span_y:
+            span_y = max_span_y
+            span_x = span_y * box_aspect
+
+        return (cx - 0.5 * span_x, cx + 0.5 * span_x), (cy - 0.5 * span_y, cy + 0.5 * span_y)
 
     def _draw_snapshot(self) -> None:
         ax = self.snapshot_axis
         ax.clear()
+        self.snapshot_figure.subplots_adjust(**self._POSE_SUBPLOT_RECT)
         result = self.results.get(self.goal_combo.currentText())
         report = self._selected_report()
         if result is None or report is None or report.n_samples == 0:
             ax.set_title("2D Violation Pose Snapshot")
             ax.text(0.5, 0.5, "No evaluated path", ha="center", va="center", transform=ax.transAxes)
+            ax.set_xlim(-150.0, 150.0)
+            ax.set_ylim(-20.0, 260.0)
+            ax.set_aspect("equal", adjustable="box")
             apply_figure_theme(self.snapshot_figure)
             self.snapshot_canvas.draw_idle()
             return
@@ -301,12 +540,13 @@ class ViolationsPanel(_ResultPlotPanel):
         )
         ax.plot(closed_pts[:, 0], closed_pts[:, 1], color=COLORS.BLUE, lw=1.5, label="Target path")
 
+        rec = self.current_failed_frame()
         detail = (
             self.violation_details[int(np.clip(self._active_detail_index, 0, len(self.violation_details) - 1))]
             if self.violation_details
             else None
         )
-        target_frame = detail.worst_frame if detail is not None else 0
+        target_frame = rec.frame_index if rec is not None else (detail.worst_frame if detail is not None else 0)
 
         # Choose mechanism pose at target_frame or nearest valid frame if IK failed
         valid_indices = np.flatnonzero(report.valid)
@@ -323,48 +563,152 @@ class ViolationsPanel(_ResultPlotPanel):
         mb = params.base_right
         ax.scatter([ma[0], mb[0]], [ma[1], mb[1]], color=COLORS.TEXT, s=28, zorder=6)
 
+        pose_points: list[np.ndarray] = []
         if pose_frame is not None:
             kl = report.knee_left[pose_frame]
             kr = report.knee_right[pose_frame]
             fp = report.p[pose_frame] if np.all(np.isfinite(report.p[pose_frame])) else samples[pose_frame]
+            pose_points.extend((kl, kr, fp))
             ls_link = "--" if pose_fallback else "-"
-            ax.plot([ma[0], kl[0], fp[0]], [ma[1], kl[1], fp[1]], color=COLORS.BLUE, lw=2.0, ls=ls_link, zorder=4)
-            ax.plot([mb[0], kr[0], fp[0]], [mb[1], kr[1], fp[1]], color=COLORS.AMBER, lw=2.0, ls=ls_link, zorder=4)
-            ax.scatter([kl[0], kr[0]], [kl[1], kr[1]], color=COLORS.TEXT, s=20, zorder=5)
-
-        if detail is not None:
-            fx, fy = detail.foot_xy
-            ax.scatter(
-                [fx],
-                [fy],
-                marker="X",
-                s=110,
-                color=COLORS.ERROR,
-                edgecolors="white",
-                linewidths=0.8,
-                zorder=8,
-                label="Worst failing point",
+            link_alpha = 0.45 if pose_fallback else 1.0
+            ax.plot(
+                [ma[0], kl[0], fp[0]],
+                [ma[1], kl[1], fp[1]],
+                color=COLORS.BLUE,
+                lw=2.0,
+                ls=ls_link,
+                alpha=link_alpha,
+                zorder=4,
             )
-            mag_str = f"+{detail.format_max()}" if detail.unit != "frames" else detail.format_max()
-            callout = f"Frame {detail.worst_frame}: ({fx:.1f}, {fy:.1f}) mm — {detail.key} {mag_str}"
-            ax.annotate(
-                callout,
-                xy=(fx, fy),
-                xytext=(8, 12),
-                textcoords="offset points",
-                fontsize=8.5,
+            ax.plot(
+                [mb[0], kr[0], fp[0]],
+                [mb[1], kr[1], fp[1]],
+                color=COLORS.AMBER,
+                lw=2.0,
+                ls=ls_link,
+                alpha=link_alpha,
+                zorder=4,
+            )
+            ax.scatter([kl[0], kr[0]], [kl[1], kr[1]], color=COLORS.TEXT, s=20, alpha=link_alpha, zorder=5)
+
+        if rec is not None:
+            fx, fy = rec.target_x_mm, rec.target_y_mm
+            is_reach_fail = ("reach" in rec.violation_types) or pose_fallback
+
+            if is_reach_fail:
+                # Plot unreachable target point as a red 'x' and draw limiting reach circle(s).
+                ax.scatter(
+                    [fx],
+                    [fy],
+                    marker="x",
+                    s=115,
+                    color=COLORS.ERROR,
+                    linewidths=2.2,
+                    zorder=8,
+                )
+                r_max = params.a + params.b
+                r_min = abs(params.a - params.b)
+                for motor in (ma, mb):
+                    dist = float(np.hypot(fx - motor[0], fy - motor[1]))
+                    if dist > r_max + TOL:
+                        ax.add_patch(
+                            Circle(
+                                (float(motor[0]), float(motor[1])),
+                                r_max,
+                                fill=False,
+                                edgecolor=COLORS.ERROR,
+                                linestyle="--",
+                                linewidth=1.1,
+                                alpha=0.6,
+                                clip_on=True,
+                                zorder=3,
+                            )
+                        )
+                    elif r_min > 0.0 and dist < r_min - TOL:
+                        ax.add_patch(
+                            Circle(
+                                (float(motor[0]), float(motor[1])),
+                                r_min,
+                                fill=False,
+                                edgecolor=COLORS.ERROR,
+                                linestyle="--",
+                                linewidth=1.1,
+                                alpha=0.6,
+                                clip_on=True,
+                                zorder=3,
+                            )
+                        )
+            else:
+                # Valid IK pose: highlight violating joint(s) and foot point in red.
+                violating_pts: list[tuple[float, float]] = []
+                if "box_wall" in rec.violation_types and pose_frame is not None:
+                    kl = report.knee_left[pose_frame]
+                    kr = report.knee_right[pose_frame]
+                    fp = report.p[pose_frame] if np.all(np.isfinite(report.p[pose_frame])) else samples[pose_frame]
+                    for pt in (ma, mb, kl, kr, fp):
+                        if np.all(np.isfinite(pt)) and (
+                            pt[0] < cx0 - 1e-9 or pt[0] > cx1 + 1e-9 or pt[1] > cy1 + 1e-9
+                        ):
+                            violating_pts.append((float(pt[0]), float(pt[1])))
+                if "knee_above_foot" in rec.violation_types and pose_frame is not None:
+                    kl = report.knee_left[pose_frame]
+                    kr = report.knee_right[pose_frame]
+                    if np.all(np.isfinite(kl)) and kl[1] < fy + 1e-6:
+                        violating_pts.append((float(kl[0]), float(kl[1])))
+                    if np.all(np.isfinite(kr)) and kr[1] < fy + 1e-6:
+                        violating_pts.append((float(kr[0]), float(kr[1])))
+                if not violating_pts:
+                    violating_pts.append((fx, fy))
+                vx = [p[0] for p in violating_pts]
+                vy = [p[1] for p in violating_pts]
+                ax.scatter(
+                    vx,
+                    vy,
+                    marker="o",
+                    s=75,
+                    color=COLORS.ERROR,
+                    edgecolors="white",
+                    linewidths=0.9,
+                    zorder=8,
+                )
+
+            # Concise, clipped corner badge anchored in axes coordinates (never overflows).
+            badge_key = (
+                self._active_violation_filter
+                if (self._active_violation_filter and self._active_violation_filter in rec.term_magnitudes)
+                else (rec.violation_types[0] if rec.violation_types else "violation")
+            )
+            mag = rec.term_magnitudes.get(badge_key, 0.0)
+            unit = VIOLATION_UNITS.get(badge_key, "")
+            mag_str = (
+                f"{int(round(mag))} fr"
+                if unit == "frames"
+                else (f"+{mag:.2f} {unit}" if unit else f"+{mag:.3f}")
+            )
+            badge_text = f"Frame #{rec.frame_index}\n{badge_key} {mag_str}"
+            ax.text(
+                0.02,
+                0.97,
+                badge_text,
+                transform=ax.transAxes,
+                ha="left",
+                va="top",
+                fontsize=8.0,
                 fontweight="bold",
                 color=COLORS.ERROR,
-                bbox={"boxstyle": "round,pad=0.25", "fc": COLORS.PANEL, "ec": COLORS.ERROR, "alpha": 0.92},
-                arrowprops={"arrowstyle": "->", "color": COLORS.ERROR, "lw": 1.0},
+                clip_on=True,
+                bbox={"boxstyle": "round,pad=0.25", "fc": COLORS.PANEL, "ec": COLORS.ERROR, "alpha": 0.90},
                 zorder=9,
             )
-            subtitle = " (nearest valid pose)" if pose_fallback else ""
-            ax.set_title(f"Worst Violation Pose: {detail.key}{subtitle}")
+            subtitle = " (nearest valid)" if pose_fallback else ""
+            ax.set_title(f"Violation Pose: {badge_key}{subtitle}")
         else:
             ax.set_title("2D Pose Snapshot — Feasible (0 violations)")
 
-        ax.set_aspect("equal", adjustable="datalim")
+        xlim, ylim = self._compute_pose_bounds(box, params, samples, pose_points)
+        ax.set_xlim(*xlim)
+        ax.set_ylim(*ylim)
+        ax.set_aspect("equal", adjustable="box")
         ax.set_xlabel("X (mm)")
         ax.set_ylabel("Y (mm)")
         ax.grid(True, alpha=0.25)
@@ -373,22 +717,32 @@ class ViolationsPanel(_ResultPlotPanel):
 
     def update_plot(self) -> None:
         self.axis.clear()
+        self.figure.subplots_adjust(**self._BAR_SUBPLOT_RECT)
         report = self._selected_report()
         result = self.results.get(self.goal_combo.currentText())
         if report is None or result is None:
             self.violation_details = []
+            self.failed_frames = []
+            self._failed_cursor = 0
+            self._active_violation_filter = None
             self.details_table.setRowCount(0)
             self.jump_button.setEnabled(False)
+            self.export_csv_button.setEnabled(False)
+            self.prev_failed_button.setEnabled(False)
+            self.next_failed_button.setEnabled(False)
             self.packaging_summary.setText("Box-wall violations: not evaluated")
+            self._update_stepper_readout()
             apply_figure_theme(self.figure)
             self.canvas.draw_idle()
             self._draw_snapshot()
             return
+        x_pos = np.arange(len(VIOLATION_KEYS))
         values = [float(report.violations.get(name, 0.0)) for name in VIOLATION_KEYS]
-        self.axis.bar(VIOLATION_KEYS, values, color=COLORS.ERROR, edgecolor=COLORS.ERROR, linewidth=0.6)
+        self.axis.bar(x_pos, values, color=COLORS.ERROR, edgecolor=COLORS.ERROR, linewidth=0.6)
         self.axis.set_title("Violation terms")
         self.axis.set_ylabel("Violation magnitude")
-        self.axis.tick_params(axis="x", rotation=35)
+        self.axis.set_xticks(x_pos)
+        self.axis.set_xticklabels(VIOLATION_KEYS, rotation=34, ha="right", rotation_mode="anchor")
         self.axis.grid(True, axis="y", alpha=0.25)
         self.packaging_summary.setText(
             f"Box-wall violations: {report.box_wall_violation_count} | "
@@ -411,7 +765,8 @@ class ViolationsPanel(_ResultPlotPanel):
             )
             for col, text in enumerate(cells):
                 self.details_table.setItem(row, col, QTableWidgetItem(text))
-        self.jump_button.setEnabled(bool(self.violation_details))
+        initial_frame = self.violation_details[0].worst_frame if self.violation_details else None
+        self._refresh_failed_frames(None, jump_to_frame=initial_frame)
         if self.violation_details:
             self.details_table.selectRow(0)
         self._draw_snapshot()
