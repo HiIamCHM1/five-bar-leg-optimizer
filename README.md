@@ -21,7 +21,7 @@ Five-Bar Leg Studio V2 takes you from a foot trajectory to a buildable leg in on
 2. [How to Use the Software](#2-how-to-use-the-software)
 3. [Guided User Examples](#3-guided-user-examples)
 4. [Exports Reference](#4-exports-reference)
-5. [Included Benchmark Evidence](#5-included-benchmark-evidence)
+5. [Included Benchmark Evidence & Report Appendices](#5-included-benchmark-evidence--report-appendices)
 6. [Repository Layout](#6-repository-layout)
 7. [Troubleshooting & Engineering Limits](#7-troubleshooting--engineering-limits)
 
@@ -186,9 +186,18 @@ This example reuses the *Balanced* linkage from Example 1 in a narrower box.
 
 ---
 
-## 5. Included Benchmark Evidence
+## 5. Included Benchmark Evidence & Report Appendices
 
-[`benchmark_report_bundle/`](benchmark_report_bundle/) is a code-free archive of the verification and benchmark runs behind the course report. It holds only data, figures, and summaries:
+### Report Appendices (`docs/appendices/`)
+
+- [`docs/appendices/REPORT_APPENDICES.md`](docs/appendices/REPORT_APPENDICES.md) (Markdown) and [`docs/appendices/REPORT_APPENDICES.html`](docs/appendices/REPORT_APPENDICES.html) (formatted HTML tables for viewing in any browser):
+  - **Appendix A — Material Input Table (`leg_studio_v2/data/materials.json`):** PLA properties used in Level 2C structural screening, buckling verification note, and all library materials.
+  - **Appendix B — Motor Catalog & Datasheet Provenance (`leg_studio_v2/data/motor_catalog.csv`):** Complete 66-motor table with manufacturer, model, gear ratio, torque/speed ratings, dimensions, mass, and source/datasheet URLs.
+  - **Appendix C — Hardware Library & Level 2C (Run S3) Assembly BOM:** M2–M8 nominal hardware library specifications and the complete Run S3 assembly BOM with the motor-joint pin-length check.
+
+### Benchmark Evidence (`benchmark_report_bundle/`)
+
+[`benchmark_report_bundle/`](benchmark_report_bundle/) is a code-free archive of the standalone report benchmark results, figures, and verification summaries. It holds only data, figures, and summaries:
 
 | Item | Contents |
 |---|---|
@@ -211,6 +220,9 @@ five-bar-leg-studio-v2/
 ├── README.md                     # This user guide
 ├── .gitignore
 ├── docs/
+│   ├── appendices/               # Report appendices (Materials, 66-Motor Catalog, Hardware & Run S3 BOM)
+│   │   ├── REPORT_APPENDICES.md
+│   │   └── REPORT_APPENDICES.html
 │   └── figures/                  # Screenshots and figures used in this README
 │       ├── 01_design_and_motion.png
 │       ├── 02_violations_failed_frames.png
