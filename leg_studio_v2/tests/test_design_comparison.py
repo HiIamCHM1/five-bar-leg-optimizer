@@ -385,8 +385,9 @@ def test_motor_capability_headroom_diff_highlighting_and_csv(
         p_fast["speed_headroom_rpm"]
     )
 
-    # 2. Verify unified diff highlighting, pass/fail semantics, and non-selectable section rows
+    # 2. Verify strict 2-tone opaque diff highlighting, no zebra stripes, pass/fail semantics, and non-selectable section rows
     table = tab.comparison_table
+    assert table.alternatingRowColors() is False
     assert tab.highlight_diff_checkbox.isChecked() is True
     assert tab.show_diff_only_checkbox.isChecked() is False
 
@@ -394,48 +395,92 @@ def test_motor_capability_headroom_diff_highlighting_and_csv(
     assert "▸ Motor Capability & Headroom" in row_map
     assert "▸ Motor Operating Point" in row_map
 
-    # Every section divider row must be non-selectable across all columns
-    section_rows = [r for r in range(table.rowCount()) if table.verticalHeaderItem(r).text().startswith("▸ ")]
-    assert len(section_rows) == 5
-    for s_row in section_rows:
-        for col in range(table.columnCount()):
-            cell = table.item(s_row, col)
-            assert cell is not None
-            assert not (cell.flags() & Qt.ItemFlag.ItemIsSelectable)
-
-    # Helper to resolve active theme expected foregrounds
+    # Helper to resolve active theme expected foregrounds & solid opaque backgrounds
     from leg_studio_v2.ui.theme import COLORS, current_theme
 
     dark = current_theme() == "dark"
     expected_neutral_fg = "#e6edf3" if dark else COLORS.TEXT
     expected_pass_fg = "#34d399" if dark else COLORS.SUCCESS
     expected_fail_fg = "#f87171" if dark else COLORS.ERROR
-    expected_diff_rgba = (74, 128, 209, 36) if dark else (37, 99, 235, 22)
+    expected_identical_hex = "#1b2028" if dark else "#ffffff"
+    expected_diff_hex = "#243247" if dark else "#e8f0fe"
+    expected_section_hex = "#14181f" if dark else "#f1f5f9"
 
-    # Identical rows are NOT flagged as differing, keep neutral default background, and have no diamond icon
+    # Every section divider row must be non-selectable across all columns and use the solid opaque section background
+    section_rows = [r for r in range(table.rowCount()) if table.verticalHeaderItem(r).text().startswith("▸ ")]
+    assert len(section_rows) == 5
+    for s_row in section_rows:
+        v_hdr = table.verticalHeaderItem(s_row)
+        assert v_hdr.background().color().alpha() == 255
+        assert v_hdr.background().color().name().lower() == expected_section_hex
+        for col in range(table.columnCount()):
+            cell = table.item(s_row, col)
+            assert cell is not None
+            assert not (cell.flags() & Qt.ItemFlag.ItemIsSelectable)
+            assert cell.background().color().alpha() == 255
+            assert cell.background().color().name().lower() == expected_section_hex
+
+    # Across ALL data rows: strict 2-tone opaque backgrounds (at most 2 distinct colors total: identical vs differing)
+    all_identical_bgs: set[str] = set()
+    all_diff_bgs: set[str] = set()
+    for r in range(table.rowCount()):
+        v_hdr = table.verticalHeaderItem(r)
+        meta = v_hdr.data(Qt.ItemDataRole.UserRole)
+        if meta["kind"] != "metric":
+            continue
+        row_items = [v_hdr] + [table.item(r, col) for col in range(table.columnCount())]
+        for item in row_items:
+            bg_color = item.background().color()
+            assert item.background().style() == Qt.BrushStyle.SolidPattern
+            assert bg_color.alpha() == 255
+            if meta["differs"]:
+                all_diff_bgs.add(bg_color.name().lower())
+            else:
+                all_identical_bgs.add(bg_color.name().lower())
+    assert all_identical_bgs == {expected_identical_hex}
+    assert all_diff_bgs == {expected_diff_hex}
+    assert len(all_identical_bgs | all_diff_bgs) <= 2
+
+    # Consecutive identical rows (e.g., Speed Scale & Applied Load; Material & Link Thickness) share exact same opaque background
+    for m1, m2 in (
+        ("Speed Scale & Cycle Period (s)", "Applied Load (N)"),
+        ("Material", "Link Thickness (mm)"),
+    ):
+        r1, r2 = row_map[m1], row_map[m2]
+        assert table.verticalHeaderItem(r1).background().color().name().lower() == expected_identical_hex
+        assert table.verticalHeaderItem(r2).background().color().name().lower() == expected_identical_hex
+        for col in range(table.columnCount()):
+            assert table.item(r1, col).background().color().name().lower() == expected_identical_hex
+            assert table.item(r2, col).background().color().name().lower() == expected_identical_hex
+
+    # Identical rows are NOT flagged as differing, use flat opaque neutral background, and have no diamond icon
     for identical_metric in ("Total Moving Length L (mm)", "Min μ1", "Applied Load (N)", "Material"):
         r = row_map[identical_metric]
         v_hdr = table.verticalHeaderItem(r)
         meta = v_hdr.data(Qt.ItemDataRole.UserRole)
         assert meta["differs"] is False
         assert v_hdr.icon().isNull()
+        assert v_hdr.background().color().alpha() == 255
+        assert v_hdr.background().color().name().lower() == expected_identical_hex
         for col in range(table.columnCount()):
             cell = table.item(r, col)
-            assert cell.background().style() == Qt.BrushStyle.NoBrush
+            assert cell.background().color().alpha() == 255
+            assert cell.background().color().name().lower() == expected_identical_hex
             assert cell.data(Qt.ItemDataRole.UserRole)["tag"] == "identical"
 
-    # Dense Verdict is identical (both FEASIBLE): neutral background, green bold text
+    # Dense Verdict is identical (both FEASIBLE): flat opaque identical background, green bold text
     dense_row = row_map["Dense Verdict"]
     for col in range(table.columnCount()):
         cell = table.item(dense_row, col)
         assert cell.text() == "FEASIBLE"
-        assert cell.background().style() == Qt.BrushStyle.NoBrush
+        assert cell.background().color().alpha() == 255
+        assert cell.background().color().name().lower() == expected_identical_hex
         assert cell.foreground().color().name().lower() == expected_pass_fg.lower()
         assert cell.font().bold() is True
         assert cell.data(Qt.ItemDataRole.UserRole)["tag"] == "pass"
 
-    # Motor-capability rows ARE flagged as differing and EVERY value cell in each differing row
-    # shares the exact same uniform slate-blue background tint (no mixed green/amber/red fills).
+    # Motor-capability rows ARE flagged as differing and EVERY cell (header + value cols) in each differing row
+    # shares the exact same uniform opaque slate-blue background (no mixed fills or alpha blending).
     diff_metrics = (
         "Motor Brand & Model",
         "Motor Rated Peak / Cont. Torque (N·m)",
@@ -452,9 +497,10 @@ def test_motor_capability_headroom_diff_highlighting_and_csv(
         meta = v_hdr.data(Qt.ItemDataRole.UserRole)
         assert meta["differs"] is True
         assert not v_hdr.icon().isNull()
-        bgs = [table.item(r, col).background().color().getRgb() for col in range(table.columnCount())]
-        assert len(set(bgs)) == 1, f"Row {diff_metric!r} has mixed cell backgrounds: {bgs}"
-        assert bgs[0] == expected_diff_rgba
+        bgs = [v_hdr.background().color()] + [table.item(r, col).background().color() for col in range(table.columnCount())]
+        assert all(c.alpha() == 255 for c in bgs)
+        hexes = {c.name().lower() for c in bgs}
+        assert hexes == {expected_diff_hex}, f"Row {diff_metric!r} has unexpected cell backgrounds: {hexes}"
 
     # Hard-failure numeric rows: failing cell has bold red text; passing cell stays neutral (not green/amber)
     spd_util_row = row_map["Peak Speed Utilization (%)"]
@@ -493,15 +539,20 @@ def test_motor_capability_headroom_diff_highlighting_and_csv(
             assert cell.foreground().color().name().lower() == expected_neutral_fg.lower()
             assert cell.font().bold() is False
 
-    # Unchecking Highlight Differences removes the uniform row tint & diamond icons,
-    # while keeping semantic green/red verdict & hard-failure text intact.
+    # Unchecking Highlight Differences sets all data rows to the single flat identical background
+    # and removes diamond icons, while keeping semantic green/red verdict & hard-failure text intact.
     tab.highlight_diff_checkbox.setChecked(False)
     qapp.processEvents()
     for diff_metric in diff_metrics:
         r = row_map[diff_metric]
-        assert table.verticalHeaderItem(r).icon().isNull()
+        v_hdr = table.verticalHeaderItem(r)
+        assert v_hdr.icon().isNull()
+        assert v_hdr.background().color().alpha() == 255
+        assert v_hdr.background().color().name().lower() == expected_identical_hex
         for col in range(table.columnCount()):
-            assert table.item(r, col).background().style() == Qt.BrushStyle.NoBrush
+            bg = table.item(r, col).background().color()
+            assert bg.alpha() == 255
+            assert bg.name().lower() == expected_identical_hex
     assert table.item(verdict_row, 0).foreground().color().name().lower() == expected_pass_fg.lower()
     assert table.item(verdict_row, 1).foreground().color().name().lower() == expected_fail_fg.lower()
     assert table.item(spd_util_row, 1).foreground().color().name().lower() == expected_fail_fg.lower()
@@ -539,3 +590,64 @@ def test_motor_capability_headroom_diff_highlighting_and_csv(
         "Motor Limit Verdict",
     ):
         assert expected in csv_metrics
+
+
+def test_dark_theme_strict_two_tone_opaque_table_rows(window: LegStudioWindow, qapp) -> None:
+    """Verify dark-theme Design Comparison table has no zebra stripes and strictly 2 opaque data-row colors."""
+    from leg_studio_v2.ui.theme import apply_theme, current_theme
+
+    prev_theme = current_theme()
+    try:
+        apply_theme(qapp, "dark")
+        tab = window.comparison_tab
+        tab.retheme()
+        qapp.processEvents()
+
+        # Design 1 vs Design 2: different load & speed (so Motor A/B Torque & Speed all differ),
+        # identical Material & Link Thickness / Geometry.
+        _prepare_feasible_window(window, motor_name="AK60-6 V3.0 KV80", load_n=80.0, speed_text="1.0x")
+        assert tab.add_current_design() is not None
+        window.load_single.setValue(140.0)
+        window.speed_combo.setCurrentText("2.0x")
+        qapp.processEvents()
+        assert tab.add_current_design() is not None
+
+        table = tab.comparison_table
+        assert table.objectName() == "comparisonTable"
+        assert table.alternatingRowColors() is False
+        assert "QTableWidget#comparisonTable" in qapp.styleSheet()
+        assert "alternate-background-color: #1b2028;" in qapp.styleSheet()
+
+        row_map = {table.verticalHeaderItem(r).text(): r for r in range(table.rowCount())}
+
+        # Consecutive differing operating-point rows share exact opaque #243247
+        for metric in (
+            "Motor A Peak / RMS Torque (N·m)",
+            "Motor A Peak Speed (RPM)",
+            "Motor B Peak / RMS Torque (N·m)",
+            "Motor B Peak Speed (RPM)",
+        ):
+            r = row_map[metric]
+            items = [table.verticalHeaderItem(r)] + [table.item(r, c) for c in range(table.columnCount())]
+            for item in items:
+                assert item.background().color().alpha() == 255
+                assert item.background().color().name().lower() == "#243247"
+
+        # Collect all data-row background hex colors across the entire table
+        data_bgs: set[str] = set()
+        for r in range(table.rowCount()):
+            v_hdr = table.verticalHeaderItem(r)
+            meta = v_hdr.data(Qt.ItemDataRole.UserRole)
+            if meta["kind"] != "metric":
+                continue
+            for item in [v_hdr] + [table.item(r, c) for c in range(table.columnCount())]:
+                c = item.background().color()
+                assert c.alpha() == 255
+                data_bgs.add(c.name().lower())
+
+        assert data_bgs == {"#1b2028", "#243247"}
+        assert len(data_bgs) <= 2
+    finally:
+        apply_theme(qapp, prev_theme)
+        window.comparison_tab.retheme()
+        qapp.processEvents()

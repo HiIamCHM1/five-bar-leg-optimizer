@@ -724,10 +724,11 @@ class DesignComparisonTab(QWidget):
         table_layout.addLayout(table_header)
 
         self.comparison_table = QTableWidget()
+        self.comparison_table.setObjectName("comparisonTable")
         self.comparison_table.setMinimumHeight(320)
         self.comparison_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.comparison_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.comparison_table.setAlternatingRowColors(True)
+        self.comparison_table.setAlternatingRowColors(False)
         self.comparison_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         h_header = self.comparison_table.horizontalHeader()
         h_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -949,16 +950,31 @@ class DesignComparisonTab(QWidget):
                 rows.append(("metric", spec.metric, spec, texts, differs))
 
         table.setRowCount(len(rows))
+        table.setAlternatingRowColors(False)
         dark = current_theme() == "dark"
 
-        # Unified palette: one subtle slate-blue tint for differing rows,
-        # neutral text for ordinary values, green/red strictly for pass/fail & hard violations.
-        diff_row_bg = QColor(74, 128, 209, 36) if dark else QColor(37, 99, 235, 22)
-        section_bg = QColor(COLORS.PANEL)
-        neutral_fg = QColor("#e6edf3") if dark else QColor(COLORS.TEXT)
-        muted_fg = QColor(COLORS.MUTED)
-        pass_fg = QColor("#34d399") if dark else QColor(COLORS.SUCCESS)
-        fail_fg = QColor("#f87171") if dark else QColor(COLORS.ERROR)
+        # Strict 2-tone solid opaque palette for data rows (no alpha blending or zebra stripes):
+        # one flat neutral background for identical rows, one flat highlight background for differing rows.
+        if dark:
+            identical_row_bg = QColor("#1b2028")
+            diff_row_bg = QColor("#243247")
+            section_bg = QColor("#14181f")
+            section_fg = QColor("#cfd8e3")
+            diff_fg = QColor("#e6edf3")
+            identical_fg = QColor("#b6c2cf")
+            na_fg = QColor("#8b949e")
+            pass_fg = QColor("#34d399")
+            fail_fg = QColor("#f87171")
+        else:
+            identical_row_bg = QColor("#ffffff")
+            diff_row_bg = QColor("#e8f0fe")
+            section_bg = QColor("#f1f5f9")
+            section_fg = QColor(COLORS.TEXT)
+            diff_fg = QColor(COLORS.TEXT)
+            identical_fg = QColor(COLORS.MUTED)
+            na_fg = QColor("#6b7280")
+            pass_fg = QColor(COLORS.SUCCESS)
+            fail_fg = QColor(COLORS.ERROR)
 
         section_font = QFont()
         section_font.setBold(True)
@@ -971,7 +987,7 @@ class DesignComparisonTab(QWidget):
                 v_item = QTableWidgetItem(f"▸ {title}")
                 v_item.setFont(section_font)
                 v_item.setBackground(QBrush(section_bg))
-                v_item.setForeground(QBrush(QColor(COLORS.TEXT)))
+                v_item.setForeground(QBrush(section_fg))
                 v_item.setFlags(v_item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
                 v_item.setData(Qt.ItemDataRole.UserRole, {"kind": "section", "section": title})
                 table.setVerticalHeaderItem(row_idx, v_item)
@@ -979,6 +995,7 @@ class DesignComparisonTab(QWidget):
                 for col_idx in range(len(designs)):
                     cell = QTableWidgetItem("")
                     cell.setBackground(QBrush(section_bg))
+                    cell.setForeground(QBrush(section_fg))
                     cell.setFont(section_font)
                     cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsSelectable)
                     cell.setData(Qt.ItemDataRole.UserRole, {"kind": "section"})
@@ -986,18 +1003,23 @@ class DesignComparisonTab(QWidget):
                 continue
 
             assert spec is not None
+            is_highlighted_diff = highlight_diff and differs
+            row_bg = diff_row_bg if is_highlighted_diff else identical_row_bg
+
             v_item = QTableWidgetItem(str(title))
+            v_item.setBackground(QBrush(row_bg))
             v_item.setData(
                 Qt.ItemDataRole.UserRole,
                 {"kind": "metric", "metric": spec.metric, "differs": differs},
             )
-            if highlight_diff and differs:
+            if is_highlighted_diff:
                 v_item.setFont(bold_font)
                 v_item.setForeground(QBrush(QColor(COLORS.INFO if dark else COLORS.TEXT)))
-                v_item.setBackground(QBrush(diff_row_bg))
                 v_item.setIcon(diamond_icon)
             elif highlight_diff and can_compare and not differs:
-                v_item.setForeground(QBrush(muted_fg))
+                v_item.setForeground(QBrush(identical_fg))
+            else:
+                v_item.setForeground(QBrush(diff_fg))
             table.setVerticalHeaderItem(row_idx, v_item)
 
             for col_idx, design in enumerate(designs):
@@ -1008,9 +1030,8 @@ class DesignComparisonTab(QWidget):
                 is_na = text in ("N/A", "No Motor Selected", "NO MOTOR")
                 over_limit = bool(spec.over_limit_checker(design)) if spec.over_limit_checker else False
 
-                # Uniform row background: all value cells in a differing row share the exact same tint.
-                if highlight_diff and differs:
-                    cell.setBackground(QBrush(diff_row_bg))
+                # Uniform opaque row background: every cell in the row shares the exact same solid fill.
+                cell.setBackground(QBrush(row_bg))
 
                 if spec.direction == "verdict":
                     if upper in ("FEASIBLE", "PASS"):
@@ -1022,29 +1043,29 @@ class DesignComparisonTab(QWidget):
                         cell.setFont(bold_font)
                         tag = "over_limit"
                     elif is_na:
-                        cell.setForeground(QBrush(muted_fg))
+                        cell.setForeground(QBrush(na_fg))
                         tag = "muted"
                     elif highlight_diff and can_compare and not differs:
-                        cell.setForeground(QBrush(muted_fg))
+                        cell.setForeground(QBrush(identical_fg))
                         tag = "identical"
                     else:
-                        cell.setForeground(QBrush(neutral_fg))
-                        tag = "diff" if (highlight_diff and differs) else "neutral"
+                        cell.setForeground(QBrush(diff_fg))
+                        tag = "diff" if is_highlighted_diff else "neutral"
                 elif over_limit:
                     cell.setForeground(QBrush(fail_fg))
                     cell.setFont(bold_font)
                     tag = "over_limit"
                 elif is_na:
-                    cell.setForeground(QBrush(muted_fg))
+                    cell.setForeground(QBrush(na_fg))
                     tag = "muted"
                 elif highlight_diff and can_compare and not differs:
-                    cell.setForeground(QBrush(muted_fg))
+                    cell.setForeground(QBrush(identical_fg))
                     tag = "identical"
-                elif highlight_diff and differs:
-                    cell.setForeground(QBrush(neutral_fg))
+                elif is_highlighted_diff:
+                    cell.setForeground(QBrush(diff_fg))
                     tag = "diff"
                 else:
-                    cell.setForeground(QBrush(neutral_fg))
+                    cell.setForeground(QBrush(diff_fg))
                     tag = "neutral"
 
                 cell.setData(
