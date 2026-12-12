@@ -1,0 +1,34 @@
+{
+  "default": "PLA",
+  "units": {
+    "strength": "MPa",
+    "youngs_modulus": "MPa",
+    "density": "kg/m^3"
+  },
+  "materials": {
+    "PLA": {
+      "tensile_yield_mpa": 50.0,
+      "compressive_strength_mpa": 60.0,
+      "shear_strength_mpa": 30.0,
+      "youngs_modulus_mpa": 3500.0,
+      "density_kg_m3": 1240.0,
+      "note": "Placeholder bulk properties. Print orientation, layer adhesion, and infill require test coupons."
+    },
+    "PETG": {
+      "tensile_yield_mpa": 50.0,
+      "compressive_strength_mpa": 55.0,
+      "shear_strength_mpa": 28.0,
+      "youngs_modulus_mpa": 2100.0,
+      "density_kg_m3": 1270.0,
+      "note": "Editable placeholder for initial sizing only."
+    },
+    "Aluminum 6061-T6": {
+      "tensile_yield_mpa": 276.0,
+      "compressive_strength_mpa": 276.0,
+      "shear_strength_mpa": 207.0,
+      "youngs_modulus_mpa": 68900.0,
+      "density_kg_m3": 2700.0,
+      "note": "Typical wrought material properties; verify the supplied temper and certificate."
+    }
+  }
+}

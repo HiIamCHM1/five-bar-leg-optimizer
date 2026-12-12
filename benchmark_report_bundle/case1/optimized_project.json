@@ -1,0 +1,137 @@
+{
+  "schema": "five-bar-leg-studio/project/2.0",
+  "paths": [
+    {
+      "name": "Reference Triangle",
+      "closed": true,
+      "points": [
+        [
+          90.0,
+          0.0
+        ],
+        [
+          94.0,
+          0.0
+        ],
+        [
+          90.0,
+          3.0
+        ]
+      ]
+    }
+  ],
+  "box": {
+    "width_mm": 180.0,
+    "height_mm": 120.0,
+    "wall_margin_mm": 10.0,
+    "x_center_mm": 90.0,
+    "y_min_mm": 0.0
+  },
+  "mount": {
+    "motor_a": [
+      50.0,
+      80.0
+    ],
+    "motor_b": [
+      130.0,
+      80.0
+    ]
+  },
+  "links": {
+    "a_mm": 71.325,
+    "b_mm": 20.0,
+    "lock_a": false,
+    "lock_b": false
+  },
+  "motor": {
+    "name": "No motor selected",
+    "motor_id": null,
+    "kv": null,
+    "diameter_mm": null,
+    "size_mm": "N/A",
+    "peak_torque_nm": null,
+    "continuous_torque_nm": null,
+    "max_speed_rpm": null,
+    "custom": false
+  },
+  "load": {
+    "mode": "single",
+    "value_n": 40.0,
+    "minimum_n": 20.0,
+    "maximum_n": 60.0,
+    "landing_multiplier": 2.0,
+    "target_safety_factor": 2.0
+  },
+  "manufacturing": {
+    "material": "PLA",
+    "auto_thickness": true,
+    "thickness_mm": null,
+    "link_width_mm": 20.0,
+    "bore_diameter_mm": 5.0,
+    "auto_width": false,
+    "fastener_size": null,
+    "pocket_cutout": false
+  },
+  "eval_config": {
+    "a_bounds": [
+      20.0,
+      100.0
+    ],
+    "b_bounds": [
+      20.0,
+      100.0
+    ],
+    "sample_spacing_mm": 4.0,
+    "mu1_min": 0.05,
+    "mu2_min": 0.05,
+    "max_step_deg": 60.0,
+    "verify_density_factor": 5.0,
+    "joint_limits_rad": null,
+    "fabrication_tolerance_mm": 0.5,
+    "packaging_box": {
+      "width_mm": 180.0,
+      "height_mm": 120.0,
+      "wall_margin_mm": 10.0,
+      "x_center_mm": 90.0,
+      "y_min_mm": 0.0
+    }
+  },
+  "optimization_results": {
+    "minimize_size": {
+      "goal": "minimize_size",
+      "success": true,
+      "found_feasible": true,
+      "verified_feasible": true,
+      "objective": 182.65,
+      "n_evaluations": 1695,
+      "runtime_s": 0.4775175419636071,
+      "lock_a": false,
+      "lock_b": false,
+      "tolerance": null,
+      "params": {
+        "d_mm": 80.0,
+        "a_mm": 71.325,
+        "b_mm": 20.0,
+        "motor_a": [
+          50.0,
+          80.0
+        ],
+        "motor_b": [
+          130.0,
+          80.0
+        ]
+      },
+      "paths": [
+        {
+          "name": "Reference Triangle",
+          "feasible": true,
+          "rejection_reasons": [],
+          "obs_mu1_min": 0.05459888521584778,
+          "obs_mu2_min": 0.828670077484404,
+          "min_knee_clearance_mm": 9.31959604491331,
+          "n_samples": 15
+        }
+      ]
+    }
+  }
+}

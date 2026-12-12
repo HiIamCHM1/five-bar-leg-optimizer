@@ -1,0 +1,14 @@
+check_id,run_id,quantity,expected,observed,absolute_error,unit,tolerance,pass
+SCALE-1,C2C-S2,hole_bearing_mpa_ratio_S2_over_S1,1.5,1.5,0.0,ratio,1e-09,true
+SCALE-2,C2C-S2,tear_out_mpa_ratio_S2_over_S1,1.5,1.5,0.0,ratio,1e-09,true
+SCALE-3,C2C-S2,pin_shear_mpa_ratio_S2_over_S1,1.5,1.5,0.0,ratio,1e-09,true
+SCALE-4,C2C-S2,proximal_bending_mpa_ratio_S2_over_S1,1.5,1.5,0.0,ratio,1e-09,true
+SCALE-5,C2C-S2,overall_sf_ratio_S2_over_S1,0.6666666666666666,0.6666666666666667,1.1102230246251565e-16,ratio,1e-09,true
+GOV-S1,C2C-S1,independent_buckling_b_sf,2.3194275690421415,2.3194275690421415,0.0,SF,1e-09,true
+CAP-S1,C2C-S1,stance_load_capacity_sf1_n,23.194275690421414,23.194275690421414,0.0,N,1e-09,true
+GOV-S2,C2C-S2,independent_buckling_b_sf,1.5462850460280946,1.5462850460280946,0.0,SF,1e-09,true
+CAP-S2,C2C-S2,stance_load_capacity_sf1_n,23.194275690421417,23.194275690421417,0.0,N,1e-09,true
+GOV-S3,C2C-S3,independent_buckling_b_sf,2.6719805595365473,2.6719805595365473,0.0,SF,1e-09,true
+CAP-S3,C2C-S3,stance_load_capacity_sf1_n,40.07970839304821,40.07970839304821,0.0,N,1e-09,true
+GOV-S4,C2C-S4,independent_buckling_b_sf,1.5462850460280946,1.5462850460280946,0.0,SF,1e-09,true
+CAP-S4,C2C-S4,stance_load_capacity_sf1_n,23.194275690421417,23.194275690421417,0.0,N,1e-09,true

@@ -1,0 +1,12 @@
+{
+  "source_balanced_run_id": "C2A-BAL-S1",
+  "transferred_a_mm": 86.91029227601601,
+  "transferred_b_mm": 143.79005024351136,
+  "transferred_L_mm": 461.40068503905474,
+  "transferred_x_max_coarse_mm": 255.05131906004192,
+  "transferred_x_max_dense_mm": 255.05131906004192,
+  "nominal_width_mm": 300.0,
+  "passing_control_width_mm": 258.0,
+  "redesign_width_mm": 240.0,
+  "hard_limit_control_width_mm": 199.0
+}
