@@ -159,6 +159,11 @@ This example reuses the *Balanced* linkage from Example 1 in a narrower box.
 
 *(This screenshot was taken in an offscreen session, so the 3D panel shows the “OpenGL unavailable” notice. In a normal desktop session the Z-stacked 3D assembly renders in that area.)*
 
+Sample SolidWorks verification of the exported STEP assembly ([`docs/cad/five_bar_leg_assembly.step`](docs/cad/five_bar_leg_assembly.step) and [`docs/cad/five_bar_leg_assembly.SLDASM`](docs/cad/five_bar_leg_assembly.SLDASM)):
+
+![SolidWorks Trimetric view of exported five-bar leg STEP assembly](docs/figures/06_solidworks_trimetric.jpg)
+![SolidWorks Right (Z-stack) view of exported five-bar leg STEP assembly](docs/figures/07_solidworks_side_zstack.jpg)
+
 ### Example 4 — Side-by-side design comparison
 
 1. Complete Example 1. Set **Active detail = balanced**, open **Tab 6 — Design Comparison**, and click **Add Current Design**.
@@ -195,6 +200,11 @@ This example reuses the *Balanced* linkage from Example 1 in a narrower box.
   - **Appendix B — Motor Catalog & Datasheet Provenance (`leg_studio_v2/data/motor_catalog.csv`):** Complete 66-motor table with manufacturer, model, gear ratio, torque/speed ratings, dimensions, mass, and source/datasheet URLs.
   - **Appendix C — Hardware Library & Level 2C (Run S3) Assembly BOM:** M2–M8 nominal hardware library specifications and the complete Run S3 assembly BOM with the motor-joint pin-length check.
 
+### Sample Exported CAD Assembly (`docs/cad/`)
+
+- [`docs/cad/five_bar_leg_assembly.step`](docs/cad/five_bar_leg_assembly.step) — Multi-body STEP assembly exported directly from Five-Bar Leg Studio V2.
+- [`docs/cad/five_bar_leg_assembly.SLDASM`](docs/cad/five_bar_leg_assembly.SLDASM) — SolidWorks assembly file verified in SolidWorks (shown above in Trimetric and Right Z-stack views).
+
 ### Benchmark Evidence (`benchmark_report_bundle/`)
 
 [`benchmark_report_bundle/`](benchmark_report_bundle/) is a code-free archive of the standalone report benchmark results, figures, and verification summaries. It holds only data, figures, and summaries:
@@ -223,12 +233,17 @@ five-bar-leg-studio-v2/
 │   ├── appendices/               # Report appendices (Materials, 66-Motor Catalog, Hardware & Run S3 BOM)
 │   │   ├── REPORT_APPENDICES.md
 │   │   └── REPORT_APPENDICES.html
+│   ├── cad/                      # Sample exported CAD assembly (STEP + SolidWorks .SLDASM)
+│   │   ├── five_bar_leg_assembly.step
+│   │   └── five_bar_leg_assembly.SLDASM
 │   └── figures/                  # Screenshots and figures used in this README
 │       ├── 01_design_and_motion.png
 │       ├── 02_violations_failed_frames.png
 │       ├── 03_structural_bom_assembly.png
 │       ├── 04_design_comparison.png
-│       └── 05_benchmark_tradeoff.png
+│       ├── 05_benchmark_tradeoff.png
+│       ├── 06_solidworks_trimetric.jpg
+│       └── 07_solidworks_side_zstack.jpg
 ├── benchmark_report_bundle/      # Archived benchmark data (CSV / JSON / PNG / MD only)
 │   ├── README.md  summary.md  run_manifest.json  issues.csv
 │   ├── inputs/  case1/  case2/  case3/
