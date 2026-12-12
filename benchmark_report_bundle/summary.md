@@ -53,6 +53,14 @@ Evaluated on the selected Balanced linkage `C2A-BAL-S1` (`case2/structural_runs.
 - **3B Formal Redesign at `W = 240.0 mm` (`case3/redesign_runs.csv`):** **10/10** Balanced seeds passed. Winner `C3B-REDESIGN-BAL-S8` (`seed 8`) shifted link lengths from `(86.910, 143.790)` to **`(39.751, 185.863) mm`** (`Δa = -47.160 mm`, `Δb = +42.073 mm`, `ΔL = -10.174 mm`), pulling the right knee inside `x ≤ 240.0 mm` (`+0.2496 mm` clearance, vs `-15.051 mm` before redesign) while maintaining `μ₁_min = 0.1921` and `μ₂_min = 0.7242`.
 - **Finer-Grid Sampling Sensitivity (`case3/sampling_sensitivity_0p4mm.csv`):** Because `C3B-REDESIGN-BAL-S8` sits within `1.0 mm` of the right wall, a `0.4 mm` spacing check (`536` samples) was executed and **passed** (`min_right_wall_clearance = 0.2495 mm`, `n_valid == n_samples`).
 
+### Case 3 Addendum (240 mm Reuse vs. Redesign)
+
+*Note: This is a **post-benchmark fixed-geometry comparison** (two fixed-geometry evaluations only, no optimization sweep), not part of the original 10-seed Case 3 search.*
+
+- **Direct Reuse Verdict (`case3/reuse_minimize_size_checks.csv`):** Evaluating the existing Case 2 Minimize Size winner `C2A-MS-S1` (`a = 39.035 mm`, `b = 186.014 mm`, `L = 450.098 mm`) directly at `W = 240.0 mm` **passes both grids** (`C3C-XFER-MS-W240-COARSE`: `54/54` valid, `C3C-XFER-MS-W240-DENSE`: `268/268` valid; `both_grids_accepted = true`, no rejection reasons).
+- **Right-Wall Clearance Prediction Check:** Observed dense right-wall clearance is `0.965235 mm` (`0.966055 mm` on coarse), matching the `60.965235 - 60.0 = 0.965235 mm` prediction from the Case 2 `300 mm` record with `0.0 mm` absolute error (coarse right-wall clearance was not archived separately in Case 2 CSVs, so the coarse prediction cell is left blank).
+- **Reuse vs. Redesign Trade-Off (`case3/comparison_at_240mm.csv`):** Compared to reusing `C2A-MS-S1` without search, the Case 3 Balanced redesign (`C3B-REDESIGN-BAL-S8`) substantially improves **singularity margins** (`μ₁_min = 0.1921` vs. `0.0540`, `3.56×` higher; `μ₂_min = 0.7242` vs. `0.7041`) and the **Balanced objective** (`400.410` vs. `407.189`, `-6.779` improvement), while giving up a small amount of **total link length** (`L = 451.226 mm` vs. `450.098 mm`, `+1.129 mm`) and **right-wall / three-wall clearance** (`0.250 mm` vs. `0.965 mm`, `-0.716 mm`). Meanwhile, the unchanged Case 2 Balanced winner (`C2A-BAL-S1`) fails `box_wall` at `240 mm` (`-15.051 mm` clearance).
+
 ---
 
 ## Explicit Traceability Audit

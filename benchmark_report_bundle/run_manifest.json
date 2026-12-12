@@ -166,5 +166,27 @@
       "tab": "Load Capacity, Assembly BOM & Exports",
       "inputs": "Balanced winner C2A-BAL-S1 (a=86.9103, b=143.7901 mm), PLA, 15 N stance (30 N landing), width=20.0 mm, M4 bore (4.0 mm), thickness=3.0 mm, pocket_cutout=False"
     }
-  ]
+  ],
+  "post_benchmark_fixed_geometry_comparison": {
+    "case": "case3_addendum",
+    "label": "post_benchmark_fixed_geometry_comparison",
+    "description": "Fixed-geometry evaluation (coarse 4.0 mm and dense 0.8 mm only, no optimization sweep) of Case 2 Minimize Size winner C2A-MS-S1 at W = 240.0 mm, compared against existing Case 3 Balanced transfer and redesign records.",
+    "runner_script": "leg_studio_v2/benchmarks_v2_runner/run_case3_addendum.py",
+    "git_commit_sha": "b15519f2fafe114e63fcedca00c424335e2b0197",
+    "software_code_unchanged_since_manifest_commit": true,
+    "new_run_ids": [
+      "C3C-XFER-MS-W240-COARSE",
+      "C3C-XFER-MS-W240-DENSE"
+    ],
+    "source_run_ids": [
+      "C2A-MS-S1",
+      "C3B-XFER-REDESIGN-COARSE",
+      "C3B-XFER-REDESIGN-DENSE",
+      "C3B-REDESIGN-BAL-S8"
+    ],
+    "artifacts": [
+      "case3/reuse_minimize_size_checks.csv",
+      "case3/comparison_at_240mm.csv"
+    ]
+  }
 }

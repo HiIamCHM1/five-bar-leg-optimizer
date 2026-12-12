@@ -11,6 +11,7 @@ Per the zero-code bundle rule, **no Python scripts or cache files reside in `ben
   - `run_case1.py` — Level 1 (1A analytical checks, 1B optimization & roundtrip, 1C failure diagnostics & GUI checks)
   - `run_case2.py` — Level 2 (2A 30 Flat Walk searches, 2B ±0.5 mm tolerance corners, 2C structural screening S1–S4 & GUI screenshot)
   - `run_case3.py` — Level 3 (3A pilot & width freeze, 3B formal transfer checks, 10 Balanced redesigns, 0.4 mm sensitivity, figures)
+  - `run_case3_addendum.py` — Case 3 Addendum (post-benchmark fixed-geometry comparison of `C2A-MS-S1` at `W = 240.0 mm`; coarse and dense evaluations only, no optimization sweep)
   - `build_handoff.py` — generates `run_manifest.json`, `issues.csv`, `README.md`, and `summary.md`
 
 ### Exact Execution Commands (in Case Order)
@@ -24,15 +25,21 @@ QT_QPA_PLATFORM=offscreen python3 -m leg_studio_v2.benchmarks_v2_runner.run_case
 python3 -m leg_studio_v2.benchmarks_v2_runner.build_handoff
 ```
 
+To reproduce the **Case 3 Addendum** (post-benchmark fixed-geometry comparison at `W = 240.0 mm`, generating `case3/reuse_minimize_size_checks.csv` and `case3/comparison_at_240mm.csv` without modifying existing Case 1–3 artifacts):
+
+```bash
+python3 leg_studio_v2/benchmarks_v2_runner/run_case3_addendum.py
+```
+
 ## Directory Contents
 
-- `run_manifest.json` — pinned Git/environment metadata, frozen settings, pilot vs. formal labels, and screenshot provenance.
+- `run_manifest.json` — pinned Git/environment metadata, frozen settings, pilot vs. formal labels, screenshot provenance, and post-benchmark addendum registry.
 - `issues.csv` — structured log of expected design failures and software discrepancies (`5` total entries).
 - `summary.md` — concise publication-ready engineering conclusions with full traceability to raw files and `run_id`s.
 - `inputs/` — exact runtime copies of `materials.json` and `hardware_library.json`.
 - `case1/` — Level 1 Basic verification, optimization roundtrip, and Violations tab GUI integration.
 - `case2/` — Level 2 Flat Walk three-goal optimization (30 runs), fabrication-tolerance corners, and structural screening (`S1`–`S4`).
-- `case3/` — Level 3 tighter right-side envelope transfer checks, formal redesign at `W = 240.0 mm`, and `0.4 mm` sampling-sensitivity check.
+- `case3/` — Level 3 tighter right-side envelope transfer checks, formal redesign at `W = 240.0 mm`, `0.4 mm` sampling-sensitivity check, and the post-benchmark fixed-geometry addendum CSVs (`reuse_minimize_size_checks.csv` and `comparison_at_240mm.csv`).
 
 ## Screenshot Provenance & Run IDs
 
