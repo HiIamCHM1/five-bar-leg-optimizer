@@ -240,6 +240,8 @@ def build_stylesheet() -> str:
     # the native toolbox button's smaller, descender-clipping default.
     toolbox_min_height = metrics.height()
     group_title_margin = metrics.height() + 6
+    comp_bg = "#1b2028" if current_theme() == "dark" else "#ffffff"
+    comp_grid = "#2c3442" if current_theme() == "dark" else "#d0d7de"
     return f"""
         QMainWindow, QDialog {{ background-color: {c.WINDOW}; }}
         QWidget {{ color: {c.TEXT}; selection-background-color: {c.HIGHLIGHT}; }}
@@ -364,6 +366,14 @@ def build_stylesheet() -> str:
             gridline-color: {c.BORDER};
             selection-background-color: {c.HIGHLIGHT};
             selection-color: {c.HIGHLIGHTED_TEXT};
+        }}
+        QTableWidget#comparisonTable {{
+            background-color: {comp_bg};
+            alternate-background-color: {comp_bg};
+            gridline-color: {comp_grid};
+        }}
+        QTableWidget#comparisonTable::item:alternate {{
+            background-color: {comp_bg};
         }}
         QListWidget::item {{ padding: 4px; }}
         QHeaderView::section {{
