@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -952,13 +951,14 @@ class DesignComparisonTab(QWidget):
         table.setRowCount(len(rows))
         dark = current_theme() == "dark"
 
-        # Palette for contrast highlighting
-        green_bg = QColor(74, 222, 128, 48) if dark else QColor(21, 128, 61, 30)
-        red_bg = QColor(251, 113, 133, 56) if dark else QColor(185, 28, 28, 30)
-        amber_bg = QColor(251, 191, 36, 46) if dark else QColor(180, 83, 9, 30)
-        qual_bg = QColor(59, 130, 246, 38) if dark else QColor(37, 99, 235, 22)
-        diff_label_bg = QColor(56, 189, 248, 34) if dark else QColor(2, 132, 199, 24)
+        # Unified palette: one subtle slate-blue tint for differing rows,
+        # neutral text for ordinary values, green/red strictly for pass/fail & hard violations.
+        diff_row_bg = QColor(74, 128, 209, 36) if dark else QColor(37, 99, 235, 22)
         section_bg = QColor(COLORS.PANEL)
+        neutral_fg = QColor("#e6edf3") if dark else QColor(COLORS.TEXT)
+        muted_fg = QColor(COLORS.MUTED)
+        pass_fg = QColor("#34d399") if dark else QColor(COLORS.SUCCESS)
+        fail_fg = QColor("#f87171") if dark else QColor(COLORS.ERROR)
 
         section_font = QFont()
         section_font.setBold(True)
@@ -994,26 +994,11 @@ class DesignComparisonTab(QWidget):
             if highlight_diff and differs:
                 v_item.setFont(bold_font)
                 v_item.setForeground(QBrush(QColor(COLORS.INFO if dark else COLORS.TEXT)))
-                v_item.setBackground(QBrush(diff_label_bg))
+                v_item.setBackground(QBrush(diff_row_bg))
                 v_item.setIcon(diamond_icon)
             elif highlight_diff and can_compare and not differs:
-                v_item.setForeground(QBrush(QColor(COLORS.MUTED)))
+                v_item.setForeground(QBrush(muted_fg))
             table.setVerticalHeaderItem(row_idx, v_item)
-
-            # Determine best/worst numeric bounds when applicable
-            best_val: float | None = None
-            worst_val: float | None = None
-            num_vals: list[float | None] = [None] * len(designs)
-            if spec.direction in ("lower", "higher") and spec.numeric_extractor is not None:
-                num_vals = [spec.numeric_extractor(d) for d in designs]
-                finite_vals = [v for v in num_vals if v is not None and math.isfinite(v)]
-                if len(finite_vals) >= 2:
-                    min_v, max_v = min(finite_vals), max(finite_vals)
-                    if not math.isclose(min_v, max_v, rel_tol=1e-9, abs_tol=1e-9):
-                        if spec.direction == "lower":
-                            best_val, worst_val = min_v, max_v
-                        else:
-                            best_val, worst_val = max_v, min_v
 
             for col_idx, design in enumerate(designs):
                 text = texts[col_idx] if col_idx < len(texts) else "N/A"
@@ -1022,51 +1007,45 @@ class DesignComparisonTab(QWidget):
                 upper = text.upper()
                 is_na = text in ("N/A", "No Motor Selected", "NO MOTOR")
                 over_limit = bool(spec.over_limit_checker(design)) if spec.over_limit_checker else False
-                tag = "neutral"
+
+                # Uniform row background: all value cells in a differing row share the exact same tint.
+                if highlight_diff and differs:
+                    cell.setBackground(QBrush(diff_row_bg))
 
                 if spec.direction == "verdict":
                     if upper in ("FEASIBLE", "PASS"):
-                        cell.setBackground(QBrush(green_bg))
-                        cell.setForeground(QBrush(QColor(COLORS.SUCCESS)))
+                        cell.setForeground(QBrush(pass_fg))
                         cell.setFont(bold_font)
-                        tag = "best"
+                        tag = "pass"
                     elif upper == "INFEASIBLE" or upper.startswith("EXCEEDS"):
-                        cell.setBackground(QBrush(red_bg))
-                        cell.setForeground(QBrush(QColor(COLORS.ERROR)))
+                        cell.setForeground(QBrush(fail_fg))
                         cell.setFont(bold_font)
                         tag = "over_limit"
                     elif is_na:
-                        cell.setForeground(QBrush(QColor(COLORS.MUTED)))
+                        cell.setForeground(QBrush(muted_fg))
                         tag = "muted"
+                    elif highlight_diff and can_compare and not differs:
+                        cell.setForeground(QBrush(muted_fg))
+                        tag = "identical"
+                    else:
+                        cell.setForeground(QBrush(neutral_fg))
+                        tag = "diff" if (highlight_diff and differs) else "neutral"
                 elif over_limit:
-                    cell.setBackground(QBrush(red_bg))
-                    cell.setForeground(QBrush(QColor(COLORS.ERROR)))
+                    cell.setForeground(QBrush(fail_fg))
                     cell.setFont(bold_font)
                     tag = "over_limit"
                 elif is_na:
-                    cell.setForeground(QBrush(QColor(COLORS.MUTED)))
+                    cell.setForeground(QBrush(muted_fg))
                     tag = "muted"
-                elif highlight_diff and differs:
-                    if spec.direction in ("lower", "higher") and best_val is not None and worst_val is not None:
-                        val = num_vals[col_idx]
-                        if val is not None:
-                            if math.isclose(val, best_val, rel_tol=1e-9, abs_tol=1e-9):
-                                cell.setBackground(QBrush(green_bg))
-                                cell.setForeground(QBrush(QColor(COLORS.SUCCESS)))
-                                cell.setFont(bold_font)
-                                tag = "best"
-                            elif math.isclose(val, worst_val, rel_tol=1e-9, abs_tol=1e-9):
-                                cell.setBackground(QBrush(amber_bg))
-                                cell.setForeground(QBrush(QColor(COLORS.WARNING)))
-                                cell.setFont(bold_font)
-                                tag = "worst"
-                    elif spec.direction == "qualitative":
-                        cell.setBackground(QBrush(qual_bg))
-                        cell.setForeground(QBrush(QColor(COLORS.TEXT)))
-                        tag = "diff"
                 elif highlight_diff and can_compare and not differs:
-                    cell.setForeground(QBrush(QColor(COLORS.MUTED)))
+                    cell.setForeground(QBrush(muted_fg))
                     tag = "identical"
+                elif highlight_diff and differs:
+                    cell.setForeground(QBrush(neutral_fg))
+                    tag = "diff"
+                else:
+                    cell.setForeground(QBrush(neutral_fg))
+                    tag = "neutral"
 
                 cell.setData(
                     Qt.ItemDataRole.UserRole,

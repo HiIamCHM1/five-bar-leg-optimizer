@@ -13,10 +13,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
-from leg_studio_v2.comparison import (
-    capture_current_design_for_comparison,
-    load_design_for_comparison,
-)
+from leg_studio_v2.comparison import load_design_for_comparison
 from leg_studio_v2.core.io_project import ProjectState, save_project
 from leg_studio_v2.core.optimizer import optimize_three_goals
 from leg_studio_v2.core.paths import get_preset
@@ -388,7 +385,7 @@ def test_motor_capability_headroom_diff_highlighting_and_csv(
         p_fast["speed_headroom_rpm"]
     )
 
-    # 2. Verify difference highlighting, best/worst tags, and non-selectable section rows
+    # 2. Verify unified diff highlighting, pass/fail semantics, and non-selectable section rows
     table = tab.comparison_table
     assert tab.highlight_diff_checkbox.isChecked() is True
     assert tab.show_diff_only_checkbox.isChecked() is False
@@ -406,46 +403,110 @@ def test_motor_capability_headroom_diff_highlighting_and_csv(
             assert cell is not None
             assert not (cell.flags() & Qt.ItemFlag.ItemIsSelectable)
 
-    # Identical rows are NOT flagged as differing
+    # Helper to resolve active theme expected foregrounds
+    from leg_studio_v2.ui.theme import COLORS, current_theme
+
+    dark = current_theme() == "dark"
+    expected_neutral_fg = "#e6edf3" if dark else COLORS.TEXT
+    expected_pass_fg = "#34d399" if dark else COLORS.SUCCESS
+    expected_fail_fg = "#f87171" if dark else COLORS.ERROR
+    expected_diff_rgba = (74, 128, 209, 36) if dark else (37, 99, 235, 22)
+
+    # Identical rows are NOT flagged as differing, keep neutral default background, and have no diamond icon
     for identical_metric in ("Total Moving Length L (mm)", "Min μ1", "Applied Load (N)", "Material"):
         r = row_map[identical_metric]
-        meta = table.verticalHeaderItem(r).data(Qt.ItemDataRole.UserRole)
+        v_hdr = table.verticalHeaderItem(r)
+        meta = v_hdr.data(Qt.ItemDataRole.UserRole)
         assert meta["differs"] is False
+        assert v_hdr.icon().isNull()
+        for col in range(table.columnCount()):
+            cell = table.item(r, col)
+            assert cell.background().style() == Qt.BrushStyle.NoBrush
+            assert cell.data(Qt.ItemDataRole.UserRole)["tag"] == "identical"
 
-    # Motor-capability rows ARE flagged as differing
-    for diff_metric in (
+    # Dense Verdict is identical (both FEASIBLE): neutral background, green bold text
+    dense_row = row_map["Dense Verdict"]
+    for col in range(table.columnCount()):
+        cell = table.item(dense_row, col)
+        assert cell.text() == "FEASIBLE"
+        assert cell.background().style() == Qt.BrushStyle.NoBrush
+        assert cell.foreground().color().name().lower() == expected_pass_fg.lower()
+        assert cell.font().bold() is True
+        assert cell.data(Qt.ItemDataRole.UserRole)["tag"] == "pass"
+
+    # Motor-capability rows ARE flagged as differing and EVERY value cell in each differing row
+    # shares the exact same uniform slate-blue background tint (no mixed green/amber/red fills).
+    diff_metrics = (
         "Motor Brand & Model",
+        "Motor Rated Peak / Cont. Torque (N·m)",
         "Motor Max Rated Speed (RPM)",
         "Peak Speed Utilization (%)",
         "Speed Headroom (RPM)",
         "Peak Torque Utilization (%)",
         "Torque Headroom (×)",
         "Motor Limit Verdict",
-    ):
+    )
+    for diff_metric in diff_metrics:
         r = row_map[diff_metric]
-        meta = table.verticalHeaderItem(r).data(Qt.ItemDataRole.UserRole)
+        v_hdr = table.verticalHeaderItem(r)
+        meta = v_hdr.data(Qt.ItemDataRole.UserRole)
         assert meta["differs"] is True
+        assert not v_hdr.icon().isNull()
+        bgs = [table.item(r, col).background().color().getRgb() for col in range(table.columnCount())]
+        assert len(set(bgs)) == 1, f"Row {diff_metric!r} has mixed cell backgrounds: {bgs}"
+        assert bgs[0] == expected_diff_rgba
 
-    # Best/worst/over-limit classification
+    # Hard-failure numeric rows: failing cell has bold red text; passing cell stays neutral (not green/amber)
     spd_util_row = row_map["Peak Speed Utilization (%)"]
-    assert table.item(spd_util_row, 0).data(Qt.ItemDataRole.UserRole)["tag"] == "best"
+    assert table.item(spd_util_row, 0).data(Qt.ItemDataRole.UserRole)["tag"] == "diff"
+    assert table.item(spd_util_row, 0).foreground().color().name().lower() == expected_neutral_fg.lower()
+    assert table.item(spd_util_row, 0).font().bold() is False
     assert table.item(spd_util_row, 1).data(Qt.ItemDataRole.UserRole)["tag"] == "over_limit"
+    assert table.item(spd_util_row, 1).foreground().color().name().lower() == expected_fail_fg.lower()
+    assert table.item(spd_util_row, 1).font().bold() is True
 
     spd_head_row = row_map["Speed Headroom (RPM)"]
-    assert table.item(spd_head_row, 0).data(Qt.ItemDataRole.UserRole)["tag"] == "best"
+    assert table.item(spd_head_row, 0).data(Qt.ItemDataRole.UserRole)["tag"] == "diff"
+    assert table.item(spd_head_row, 0).foreground().color().name().lower() == expected_neutral_fg.lower()
     assert table.item(spd_head_row, 1).data(Qt.ItemDataRole.UserRole)["tag"] == "over_limit"
+    assert table.item(spd_head_row, 1).foreground().color().name().lower() == expected_fail_fg.lower()
+    assert table.item(spd_head_row, 1).font().bold() is True
     assert table.item(spd_head_row, 1).text().startswith("-")
 
+    # Verdict row: PASS is bold green, EXCEEDS RPM is bold red, both on the same uniform row background
     verdict_row = row_map["Motor Limit Verdict"]
     assert table.item(verdict_row, 0).text() == "PASS"
-    assert table.item(verdict_row, 0).data(Qt.ItemDataRole.UserRole)["tag"] == "best"
+    assert table.item(verdict_row, 0).data(Qt.ItemDataRole.UserRole)["tag"] == "pass"
+    assert table.item(verdict_row, 0).foreground().color().name().lower() == expected_pass_fg.lower()
+    assert table.item(verdict_row, 0).font().bold() is True
     assert table.item(verdict_row, 1).text() == "EXCEEDS RPM"
     assert table.item(verdict_row, 1).data(Qt.ItemDataRole.UserRole)["tag"] == "over_limit"
+    assert table.item(verdict_row, 1).foreground().color().name().lower() == expected_fail_fg.lower()
+    assert table.item(verdict_row, 1).font().bold() is True
 
-    # Torque headroom: 24.517 Nm motor has higher torque headroom (best), 9.0 Nm has lower (worst)
-    tau_head_row = row_map["Torque Headroom (×)"]
-    assert table.item(tau_head_row, 0).data(Qt.ItemDataRole.UserRole)["tag"] == "worst"
-    assert table.item(tau_head_row, 1).data(Qt.ItemDataRole.UserRole)["tag"] == "best"
+    # Passing differing numeric rows (torque utilization & headroom): neutral foreground text (no amber/yellow or green)
+    for passing_diff_metric in ("Peak Torque Utilization (%)", "Torque Headroom (×)"):
+        r = row_map[passing_diff_metric]
+        for col in range(table.columnCount()):
+            cell = table.item(r, col)
+            assert cell.data(Qt.ItemDataRole.UserRole)["tag"] == "diff"
+            assert cell.foreground().color().name().lower() == expected_neutral_fg.lower()
+            assert cell.font().bold() is False
+
+    # Unchecking Highlight Differences removes the uniform row tint & diamond icons,
+    # while keeping semantic green/red verdict & hard-failure text intact.
+    tab.highlight_diff_checkbox.setChecked(False)
+    qapp.processEvents()
+    for diff_metric in diff_metrics:
+        r = row_map[diff_metric]
+        assert table.verticalHeaderItem(r).icon().isNull()
+        for col in range(table.columnCount()):
+            assert table.item(r, col).background().style() == Qt.BrushStyle.NoBrush
+    assert table.item(verdict_row, 0).foreground().color().name().lower() == expected_pass_fg.lower()
+    assert table.item(verdict_row, 1).foreground().color().name().lower() == expected_fail_fg.lower()
+    assert table.item(spd_util_row, 1).foreground().color().name().lower() == expected_fail_fg.lower()
+    tab.highlight_diff_checkbox.setChecked(True)
+    qapp.processEvents()
 
     # 3. Verify Show Differences Only hides identical rows & empty sections
     tab.show_diff_only_checkbox.setChecked(True)
