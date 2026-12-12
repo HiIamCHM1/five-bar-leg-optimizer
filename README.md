@@ -155,9 +155,7 @@ This example reuses the *Balanced* linkage from Example 1 in a narrower box.
    - **Export Sketch (.dxf)...**: an R12 DXF of the selected path or all checked paths, in millimetres, with optional reference geometry. In SolidWorks use *Insert → DXF/DWG (mm)* on the Front Plane.
    - **Export Motor Control (CSV/JSON)**: per-speed `motor_control_<speed>.csv` / `.json` profiles plus `multi_speed_summary.json`.
 
-![Tab 5 — Load capacity, assembly BOM, motor telemetry, and export controls](docs/figures/03_structural_bom_assembly.png)
-
-*(This screenshot was taken in an offscreen session, so the 3D panel shows the “OpenGL unavailable” notice. In a normal desktop session the Z-stacked 3D assembly renders in that area.)*
+![Tab 5 — Load capacity, assembly BOM, live 3D OpenGL Z-stack assembly, and motor telemetry](docs/figures/03_structural_bom_assembly.jpg)
 
 Sample SolidWorks verification of the exported STEP assembly ([`docs/cad/five_bar_leg_assembly.step`](docs/cad/five_bar_leg_assembly.step) and [`docs/cad/five_bar_leg_assembly.SLDASM`](docs/cad/five_bar_leg_assembly.SLDASM)):
 
@@ -239,7 +237,7 @@ five-bar-leg-studio-v2/
 │   └── figures/                  # Screenshots and figures used in this README
 │       ├── 01_design_and_motion.png
 │       ├── 02_violations_failed_frames.png
-│       ├── 03_structural_bom_assembly.png
+│       ├── 03_structural_bom_assembly.jpg
 │       ├── 04_design_comparison.png
 │       ├── 05_benchmark_tradeoff.png
 │       ├── 06_solidworks_trimetric.jpg
