@@ -1,0 +1,2 @@
+run_id,item_id,description,fastener_size,link_thickness_mm,computed_motor_pin_length_mm,catalog_m4_screw_length_mm,length_difference_mm,exceeds_catalog_length
+C2C-S3,m4_motor_pair_computed_pin,"M4 motor_a/b pin/screw, 26.7 mm including 3.2 mm nut",M4,3.0,26.7,20.0,6.699999999999999,true

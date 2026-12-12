@@ -1,0 +1,4 @@
+run_id,stage,a_mm,b_mm,L_mm,coarse_strictly_feasible,dense_strictly_feasible,software_pass,coarse_all_valid,dense_all_valid,benchmark_accepted,dense_objective,dense_mu1_min,dense_mu2_min,dense_min_knee_clearance_mm,runtime_s,n_evaluations,roundtrip_vertices_match,roundtrip_pivots_match,roundtrip_links_match,roundtrip_verdicts_match,roundtrip_pass
+C1B-BASE,baseline,50.0,50.0,200.0,true,true,true,true,true,true,200.0,0.7448786209846547,0.9121349761984673,27.1532991367755,,,,,,,
+C1B-OPT-S0,optimized,71.325,20.0,182.65,true,true,true,true,true,true,182.65,0.05459888521584778,0.828670077484404,9.31959604491331,0.4775175419636071,1695,,,,,
+C1B-RELOAD,reloaded,71.325,20.0,182.65,true,true,true,true,true,true,182.65,0.05459888521584778,0.828670077484404,9.31959604491331,,,true,true,true,true,true

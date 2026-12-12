@@ -1,0 +1,2 @@
+run_id,source_run_id,trigger_near_wall,trigger_near_margin,spacing_mm,n_samples,n_valid,all_samples_valid,software_strictly_feasible,benchmark_accepted,mu1_min,mu2_min,min_left_wall_clearance_mm,min_right_wall_clearance_mm,min_top_wall_clearance_mm,min_three_wall_clearance_mm,max_box_wall_overshoot_mm,rejection_reasons
+C3B-REDESIGN-BAL-S8-SENS0P4,C3B-REDESIGN-BAL-S8,true,false,0.4,536,536,true,true,true,0.19214859174918222,0.7241802301977898,40.24948747648427,0.24949085480938038,83.22931186414425,0.24949085480938038,0.0,

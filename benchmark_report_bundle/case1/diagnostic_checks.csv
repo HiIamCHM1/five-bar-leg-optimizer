@@ -1,0 +1,17 @@
+run_id,fixture,metric,expected,observed,absolute_error,tolerance,pass
+C1C-REACH,outer_reach,positive_frame_count,9,9,0.0,0.0,true
+C1C-REACH,outer_reach,exported_csv_row_count,9,9,0.0,0.0,true
+C1C-REACH,outer_reach,max_overshoot_mm,2.301697683106614,2.301697683106614,0.0,1e-06,true
+C1C-REACH,outer_reach,total_overshoot_mm,11.247782977701402,11.247782977701402,0.0,1e-06,true
+C1C-REACH,outer_reach,worst_frame,5,5,0.0,0.0,true
+C1C-REACH,outer_reach,worst_target_x_mm,94.0,94.0,0.0,1e-06,true
+C1C-REACH,outer_reach,worst_target_y_mm,0.0,0.0,0.0,1e-06,true
+C1C-REACH,outer_reach,unavailable_margins_blank_in_csv,true,true,,,true
+C1C-REACH,outer_reach,gui_jump_to_design_motion,true,true,,,true
+C1C-WALL,top_wall,violating_joint_samples,30,30,0.0,0.0,true
+C1C-WALL,top_wall,wall_failing_frames,15,15,0.0,0.0,true
+C1C-WALL,top_wall,exported_csv_row_count,15,15,0.0,0.0,true
+C1C-WALL,top_wall,max_overshoot_mm,5.0,5.0,0.0,1e-06,true
+C1C-WALL,top_wall,summed_overshoot_mm,150.0,150.0,0.0,1e-06,true
+C1C-WALL,top_wall,worst_frame_on_tie,0,0,0.0,0.0,true
+C1C-WALL,top_wall,gui_jump_to_design_motion,true,true,,,true
