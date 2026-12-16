@@ -2,7 +2,7 @@
 
 **Five-Bar Leg Studio V2** is a standalone desktop application for designing, verifying, and exporting planar five-bar robotic legs. Draw or import a foot trajectory, optimize link lengths across three design goals simultaneously, inspect constraint violations frame-by-frame, screen motors and quasi-static structural safety in a live 3D Z-stacked assembly, and export SolidWorks-ready STEP/DXF/STL files and motor-control profiles.
 
-> **About This Project:** This software was originally developed as a course project for **MECH 6910Y** at the **Hong Kong University of Science and Technology (HKUST)** by **Shirlythefox** and **HiIamCHM1**. Now that the course has concluded, we are open-sourcing it under the [MIT License](LICENSE) for students, researchers, and robotics builders.
+> **About This Project:** This software was originally developed as a course project for **MECH 6910Y** at the **Hong Kong University of Science and Technology (HKUST)** by **shirlythefox** and **HiIamCHM1**. Now that the course has concluded, we are open-sourcing it under the [MIT License](LICENSE) for students, researchers, and robotics builders.
 
 ![Five-Bar Leg Studio V2 — Design & Motion tab showing three optimized Flat Walk linkages](docs/figures/01_design_and_motion.png)
 
