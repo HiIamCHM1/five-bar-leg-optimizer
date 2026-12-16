@@ -20,14 +20,27 @@ from leg_studio_v2.core.types import (
     PathEvalReport,
     TaskPath,
 )
+from .theme import (
+    COLORS,
+    GOAL_COLOR_TOKENS,
+    configure_canvas,
+    goal_color,
+    path_color,
+    plot_font_size,
+    style_legend,
+)
 
 
-GOAL_COLORS = {
-    "minimize_size": "#2563eb",
-    "balanced": "#7c3aed",
-    "maximize_robustness": "#059669",
-}
-PATH_COLORS = ("#111827", "#0f766e", "#7c3aed", "#b45309")
+def _tick_step_for_span(span_mm: float) -> float:
+    if span_mm <= 180.0:
+        return 25.0
+    if span_mm <= 450.0:
+        return 50.0
+    if span_mm <= 900.0:
+        return 100.0
+    if span_mm <= 1800.0:
+        return 200.0
+    return 500.0
 EDITOR_MODES = ("view", "freehand", "waypoints", "move", "motor_pair", "motors")
 MIN_ZOOM_SPAN_MM = 5.0
 MAX_ZOOM_SPAN_MM = 5000.0
@@ -45,17 +58,18 @@ class LegCanvas(FigureCanvasQTAgg):
     status_message = Signal(str)
 
     def __init__(self, parent=None) -> None:
-        self.figure = Figure(figsize=(8, 6))
+        self.figure = Figure(figsize=(8, 6), constrained_layout=True)
         super().__init__(self.figure)
         self.ax = self.figure.add_subplot(111)
-        # Reserve a dedicated right-hand column for the enlarged legend and
-        # robustness card; neither artist overlaps the plotting axes.
-        self.figure.subplots_adjust(left=0.09, right=0.54, bottom=0.12, top=0.96)
-        self.ax.set_aspect("equal", adjustable="box")
+        # Expanding data limits, rather than shrinking the axes to a square,
+        # keeps equal-aspect engineering geometry large in a wide Qt widget.
+        self.ax.set_aspect("equal", adjustable="datalim")
         self.ax.set_xlabel("x (mm)")
         self.ax.set_ylabel("y (mm)")
-        self.ax.xaxis.set_major_locator(MultipleLocator(20.0))
-        self.ax.yaxis.set_major_locator(MultipleLocator(20.0))
+        # Fifty-millimetre ticks stay separated with both Segoe UI and the
+        # larger macOS system font at the compact canvas width.
+        self.ax.xaxis.set_major_locator(MultipleLocator(50.0))
+        self.ax.yaxis.set_major_locator(MultipleLocator(50.0))
         self.ax.grid(True, alpha=0.25)
 
         self.paths: tuple[TaskPath, ...] = ()
@@ -93,55 +107,63 @@ class LegCanvas(FigureCanvasQTAgg):
         self._visible_goals: set[str] = set()
         self._linkage_visible = False
         self._pose_assembled = False
+        self._legend_visible = True
+        self._toolbar_home_action = None
 
-        self._ground_artist = self.ax.plot([], [], color="#57534e", lw=1.6, label="Ground (y = 0 mm)")[0]
-        self._chassis_artist = self.ax.plot([], [], lw=3.0, ls="-", color="#4a4a4a")[0]
+        self._ground_artist = self.ax.plot([], [], color=COLORS.MUTED, lw=1.6, label="Ground (y = 0 mm)")[0]
+        self._chassis_artist = self.ax.plot([], [], lw=3.0, ls="-", color=COLORS.LIGHT)[0]
         bar_styles = (
-            ("#2563eb", "-"),
-            ("#f59e0b", "-"),
-            ("#2563eb", "--"),
-            ("#f59e0b", "--"),
+            (COLORS.BLUE, "-"),
+            (COLORS.AMBER, "-"),
+            (COLORS.BLUE, "--"),
+            (COLORS.AMBER, "--"),
         )
         self._bar_artists = [
             self.ax.plot([], [], lw=3.0, color=color, ls=linestyle)[0]
             for color, linestyle in bar_styles
         ]
-        self._joint_artist = self.ax.plot([], [], "o", ms=5, color="#202832")[0]
-        self._foot_artist = self.ax.plot([], [], "D", ms=7, color="#be123c", label="Foot/Toe")[0]
+        self._joint_artist = self.ax.plot([], [], "o", ms=5, color=COLORS.LIGHT)[0]
+        self._foot_artist = self.ax.plot([], [], "D", ms=7, color=COLORS.ERROR, label="Foot/Toe")[0]
         self._motor_artist = self.ax.plot(
-            [], [], linestyle="none", marker="s", ms=8, color="#4a4a4a", label="Motors A/B"
+            [], [], linestyle="none", marker="s", ms=8, color=COLORS.LIGHT, label="Motors A/B"
         )[0]
-        self._preview_line = self.ax.plot([], [], color="#7c3aed", lw=1.8, zorder=7)[0]
+        self._preview_line = self.ax.plot([], [], color=COLORS.PURPLE, lw=1.8, zorder=7)[0]
         self._preview_points = self.ax.plot(
-            [], [], "o", ms=4, color="#7c3aed", linestyle="none", zorder=8
+            [], [], "o", ms=4, color=COLORS.PURPLE, linestyle="none", zorder=8
         )[0]
         self._pending_motor_marker = self.ax.plot(
-            [], [], "o", ms=10, mfc="none", mec="#2563eb", mew=2.0, linestyle="none", zorder=9
+            [], [], "o", ms=10, mfc="none", mec=COLORS.BLUE, mew=2.0, linestyle="none", zorder=9
         )[0]
-        self._motor_rubber_band = self.ax.plot([], [], "--", color="#2563eb", lw=1.5, zorder=9)[0]
+        self._motor_rubber_band = self.ax.plot([], [], "--", color=COLORS.BLUE, lw=1.5, zorder=9)[0]
         self._violation_markers = self.ax.plot(
-            [], [], "x", color="red", ms=9, mew=2.0, linestyle="none", zorder=10
+            [], [], "x", color=COLORS.ERROR, ms=9, mew=2.0, linestyle="none", zorder=10
         )[0]
         self._bar_labels = {
             name: self.ax.text(
                 0.0,
                 0.0,
                 "",
-                fontsize=9,
-                color="#17202a",
-                bbox={"facecolor": "white", "alpha": 0.85, "edgecolor": "none", "pad": 1.5},
+                fontsize=plot_font_size("small"),
+                color=COLORS.TEXT,
+                bbox={"facecolor": COLORS.PANEL, "alpha": 0.90, "edgecolor": "none", "pad": 1.5},
             )
             for name in ("d", "a_left", "a_right", "b_left", "b_right")
         }
-        # Stationary figure-space card: outside the axes and below the legend.
-        self._summary = self.figure.text(
+        for artist in self._bar_labels.values():
+            artist.set_in_layout(False)
+        # Keep the engineering summary as a text artist, but anchor it inside
+        # the axes so it cannot reserve a second, mostly empty figure column.
+        self._summary = self.ax.text(
             0.985,
             0.02,
             "",
+            transform=self.ax.transAxes,
             ha="right",
             va="bottom",
-            fontsize=9,
-            bbox={"facecolor": "white", "alpha": 0.95, "edgecolor": "#aab2bd"},
+            fontsize=max(8.0, plot_font_size("legend") - 3.5),
+            color=COLORS.TEXT,
+            zorder=20,
+            bbox={"facecolor": COLORS.PANEL, "alpha": 0.88, "edgecolor": COLORS.BORDER},
         )
         self._status = self.ax.text(
             0.02,
@@ -149,16 +171,18 @@ class LegCanvas(FigureCanvasQTAgg):
             "",
             transform=self.ax.transAxes,
             va="top",
-            color="#9f1239",
-            bbox={"facecolor": "white", "alpha": 0.9, "edgecolor": "none"},
+            color=COLORS.ERROR,
+            bbox={"facecolor": COLORS.PANEL, "alpha": 0.96, "edgecolor": "none"},
         )
+        self._summary.set_in_layout(False)
+        self._status.set_in_layout(False)
         self._margin_artists = [
-            Rectangle((0, 0), 1, 1, facecolor="#ef4444", alpha=0.20, edgecolor="none")
+            Rectangle((0, 0), 1, 1, facecolor=COLORS.ERROR, alpha=0.16, edgecolor="none")
             for _ in range(3)
         ]
-        self._box_artist = Rectangle((0, 0), 1, 1, fill=False, lw=1.8, edgecolor="#000000")
+        self._box_artist = Rectangle((0, 0), 1, 1, fill=False, lw=1.8, edgecolor=COLORS.LIGHT)
         self._clearance_artist = Rectangle(
-            (0, 0), 1, 1, fill=False, ls="--", lw=1.0, edgecolor="#c23b3b"
+            (0, 0), 1, 1, fill=False, ls="--", lw=1.0, edgecolor=COLORS.ERROR
         )
         for artist in (*self._margin_artists, self._box_artist, self._clearance_artist):
             self.ax.add_patch(artist)
@@ -167,9 +191,10 @@ class LegCanvas(FigureCanvasQTAgg):
         self._motor_artist.set_visible(False)
         self._ground_artist.set_visible(False)
         self._clear_main_linkage()
-        self.ax.set_xlim(-15.0, 255.0)
-        self.ax.set_ylim(-15.0, 255.0)
+        self.ax.set_xlim(-12.0, 252.0)
+        self.ax.set_ylim(-12.0, 252.0)
         self._anchored_limits = (self.ax.get_xlim(), self.ax.get_ylim())
+        configure_canvas(self)
 
         self.mpl_connect("button_press_event", self._mouse_press)
         self.mpl_connect("motion_notify_event", self._mouse_move)
@@ -195,6 +220,106 @@ class LegCanvas(FigureCanvasQTAgg):
 
     def set_toolbar(self, toolbar) -> None:
         self.toolbar = toolbar
+        # NavigationToolbar2QT constructs its own Home action and connects the
+        # built-in handler first. Appending this adapter keeps that normal stack
+        # behavior, then replaces the restored startup view with the current fit.
+        # No method monkeypatching (or app-owned toolbar subclass) is required.
+        home_action = next((action for action in toolbar.actions() if action.text() == "Home"), None)
+        if home_action is not None and home_action is not self._toolbar_home_action:
+            home_action.triggered.connect(self._toolbar_home_requested)
+            self._toolbar_home_action = home_action
+
+    def _toolbar_home_requested(self, _checked: bool = False) -> None:
+        self.reset_view()
+
+    def _manually_positioned(self) -> bool:
+        current_limits = (self.ax.get_xlim(), self.ax.get_ylim())
+        return not all(
+            np.allclose(current, anchored, rtol=0.0, atol=1e-9)
+            for current, anchored in zip(current_limits, self._anchored_limits)
+        )
+
+    def _fit_view(self) -> None:
+        """Fit the packaging box with 5% minimum margins at equal scale."""
+        box = self.box
+        if box is None:
+            x_min, x_max, y_min, y_max = 0.0, 240.0, 0.0, 240.0
+        else:
+            x_min, x_max, y_min, y_max = box.x_min, box.x_max, box.y_min, box.y_max
+        base = np.array(
+            [
+                x_min - 0.05 * (x_max - x_min),
+                x_max + 0.05 * (x_max - x_min),
+                y_min - 0.05 * (y_max - y_min),
+                y_max + 0.05 * (y_max - y_min),
+            ],
+            dtype=float,
+        )
+        center_x = (x_min + x_max) / 2.0
+        center_y = (y_min + y_max) / 2.0
+        base_width = base[1] - base[0]
+        base_height = base[3] - base[2]
+        tick_step = _tick_step_for_span(max(base_width, base_height))
+        self.ax.xaxis.set_major_locator(MultipleLocator(tick_step))
+        self.ax.yaxis.set_major_locator(MultipleLocator(tick_step))
+
+        # Tick labels participate in constrained layout. Start each pass from
+        # the sane, unmagnified box so a previous manual zoom cannot create huge
+        # tick labels and feed back into a collapsed axes rectangle. One bounded
+        # correction compensates for Matplotlib's datalim adjustment heuristic.
+        scale = 1.0
+        for _ in range(2):
+            self.ax.set_aspect("auto")
+            self.ax.set_xlim(base[0], base[1])
+            self.ax.set_ylim(base[2], base[3])
+            self.ax.set_autoscale_on(False)
+            self.draw()
+            axes_width = float(self.ax.bbox.width)
+            axes_height = float(self.ax.bbox.height)
+            if axes_width <= 0.0 or axes_height <= 0.0:
+                self.ax.set_aspect("equal", adjustable="datalim")
+                return
+            axes_ratio = axes_width / axes_height
+            fit_width = base_width * scale
+            fit_height = base_height * scale
+            if fit_width / fit_height < axes_ratio:
+                fit_width = fit_height * axes_ratio
+            else:
+                fit_height = fit_width / axes_ratio
+            self.ax.set_aspect("equal", adjustable="datalim")
+            self.ax.set_xlim(center_x - fit_width / 2.0, center_x + fit_width / 2.0)
+            self.ax.set_ylim(center_y - fit_height / 2.0, center_y + fit_height / 2.0)
+            self.draw()
+
+            actual_x = self.ax.get_xlim()
+            actual_y = self.ax.get_ylim()
+            tolerance = 1e-8 * max(fit_width, fit_height)
+            corrections = []
+            if actual_x[0] > base[0] + tolerance or actual_x[1] < base[1] - tolerance:
+                corrections.append(fit_width / max(actual_x[1] - actual_x[0], 1e-12))
+            if actual_y[0] > base[2] + tolerance or actual_y[1] < base[3] - tolerance:
+                corrections.append(fit_height / max(actual_y[1] - actual_y[0], 1e-12))
+            if not corrections:
+                break
+            scale = min(1.15, scale * max(corrections))
+
+        self._anchored_limits = (self.ax.get_xlim(), self.ax.get_ylim())
+
+    def reset_view(self) -> None:
+        """Restore the automatic packaging fit after pan, zoom, or resize."""
+        self._fit_view()
+        self.draw_idle()
+
+    def set_legend_visible(self, visible: bool) -> None:
+        """Show or hide the in-axes legend without changing the axes layout."""
+        self._legend_visible = bool(visible)
+        legend = self.ax.get_legend()
+        if legend is None and self._legend_visible:
+            self._sync_legend()
+            legend = self.ax.get_legend()
+        if legend is not None:
+            legend.set_visible(self._legend_visible)
+        self.draw_idle()
 
     def set_design(
         self,
@@ -240,13 +365,14 @@ class LegCanvas(FigureCanvasQTAgg):
                 lw=2.8 if active else 1.0,
                 ls="-" if active else "--",
                 alpha=1.0 if active else 0.28,
-                color=PATH_COLORS[index % len(PATH_COLORS)],
+                color=path_color(index),
                 label=path.name if len(path.name) <= 24 else path.name[:21] + "...",
                 zorder=5 if active else 2,
             )[0]
             self._path_artists.append(artist)
 
-        scene_visible = bool(self.paths)
+        box_visible = box is not None
+        mount_visible = mount is not None
         self._box_artist.set_bounds(0.0, 0.0, box.width_mm, box.height_mm)
         self._clearance_artist.set_bounds(
             box.wall_margin_mm,
@@ -261,29 +387,20 @@ class LegCanvas(FigureCanvasQTAgg):
         )
         self._margin_artists[2].set_bounds(box.width_mm - margin, 0.0, margin, box.height_mm)
         for artist in (*self._margin_artists, self._box_artist, self._clearance_artist):
-            artist.set_visible(scene_visible)
-        self._motor_artist.set_visible(scene_visible)
-        self._chassis_artist.set_visible(scene_visible)
-        self._ground_artist.set_visible(scene_visible)
+            artist.set_visible(box_visible)
+        self._motor_artist.set_visible(mount_visible)
+        self._chassis_artist.set_visible(mount_visible)
+        self._ground_artist.set_visible(box_visible)
         self._ground_artist.set_data([0.0, box.width_mm], [0.0, 0.0])
         self._update_motor_artists()
-        if not scene_visible:
+        if not mount_visible:
             self._motor_artist.set_data([], [])
             self._chassis_artist.set_data([], [])
 
-        self._update_summary(resolved, feasibility_verdict)
-        self._sync_legend()
         # Re-anchor only while the viewport is at its previous automatic view.
         # Scroll, drag-pan, and navigation-toolbar changes are left untouched.
-        current_limits = (self.ax.get_xlim(), self.ax.get_ylim())
-        manually_positioned = not all(
-            np.allclose(current, anchored, rtol=0.0, atol=1e-9)
-            for current, anchored in zip(current_limits, self._anchored_limits)
-        )
-        if not manually_positioned:
-            self.ax.set_xlim(-15.0, box.width_mm + 15.0)
-            self.ax.set_ylim(-15.0, box.height_mm + 15.0)
-            self._anchored_limits = (self.ax.get_xlim(), self.ax.get_ylim())
+        if not self._manually_positioned():
+            self._fit_view()
         self.current_frame = min(self.current_frame, max(0, self.frame_count - 1))
         self._clear_main_linkage()
         self._update_label_visibility()
@@ -292,6 +409,8 @@ class LegCanvas(FigureCanvasQTAgg):
             self.show_pose(self.current_frame)
         else:
             self._update_overlay_poses()
+        self._update_summary(resolved, feasibility_verdict)
+        self._sync_legend()
         self.draw_idle()
 
     def _update_summary(
@@ -328,7 +447,7 @@ class LegCanvas(FigureCanvasQTAgg):
         self._bar_artists[3].set_label(f"Right distal b = {b} mm")
         if self._visible_goals:
             handles = [self._ground_artist, self._motor_artist]
-            for goal in GOAL_COLORS:
+            for goal in GOAL_COLOR_TOKENS:
                 artists = self._overlay_artists.get(goal)
                 if goal in self._visible_goals and artists:
                     artists[0].set_label(goal.replace("_", " ").title())
@@ -345,17 +464,82 @@ class LegCanvas(FigureCanvasQTAgg):
                     self._foot_artist,
                 ]
         handles.extend(self._path_artists)
-        self.ax.legend(
+        legend = self.ax.legend(
             handles=handles,
-            loc="upper left",
-            bbox_to_anchor=(1.03, 1.0),
-            fontsize=10.5,
-            handlelength=2.4,
-            markerscale=1.25,
-            labelspacing=0.6,
-            framealpha=0.95,
-            borderaxespad=0.4,
+            loc=self._least_crowded_legend_corner(),
+            fontsize=max(8.0, plot_font_size("legend") - 3.5),
+            handlelength=1.8,
+            markerscale=1.0,
+            labelspacing=0.35,
+            framealpha=0.88,
+            borderaxespad=0.35,
         )
+        style_legend(legend)
+        legend.get_frame().set_alpha(0.88)
+        legend.set_in_layout(False)
+        legend.set_visible(self._legend_visible)
+
+    def _least_crowded_legend_corner(self) -> str:
+        """Choose an inside corner using sampled scene geometry occupancy."""
+        corners = ("upper left", "upper right", "lower left", "lower right")
+        available = [
+            corner
+            for corner in corners
+            if not (corner == "upper left" and self._status.get_text())
+            and not (corner == "lower right" and self._summary.get_text())
+        ]
+        artists = [
+            self._ground_artist,
+            self._chassis_artist,
+            *self._bar_artists,
+            self._joint_artist,
+            self._foot_artist,
+            self._motor_artist,
+            *self._path_artists,
+        ]
+        for overlay in self._overlay_artists.values():
+            artists.extend(overlay)
+        samples = []
+        for artist in artists:
+            if not artist.get_visible():
+                continue
+            x, y = artist.get_data()
+            points = np.column_stack((np.asarray(x, dtype=float), np.asarray(y, dtype=float)))
+            if not len(points) or not np.all(np.isfinite(points)):
+                continue
+            if len(points) == 1:
+                samples.append(points)
+            else:
+                samples.extend(np.linspace(start, end, 8) for start, end in zip(points[:-1], points[1:]))
+        if self._box_artist.get_visible():
+            x0 = self._box_artist.get_x()
+            y0 = self._box_artist.get_y()
+            x1 = x0 + self._box_artist.get_width()
+            y1 = y0 + self._box_artist.get_height()
+            box_points = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]])
+            samples.extend(np.linspace(start, end, 12) for start, end in zip(box_points[:-1], box_points[1:]))
+        if not samples:
+            return "lower left"
+        display_points = self.ax.transData.transform(np.vstack(samples))
+        axes_points = self.ax.transAxes.inverted().transform(display_points)
+
+        def occupancy(corner: str) -> int:
+            in_x = axes_points[:, 0] >= 0.52 if "right" in corner else axes_points[:, 0] <= 0.48
+            in_y = axes_points[:, 1] >= 0.48 if "upper" in corner else axes_points[:, 1] <= 0.52
+            return int(np.count_nonzero(in_x & in_y))
+
+        return min(available, key=occupancy)
+
+    def resizeEvent(self, event) -> None:
+        if not hasattr(self, "_anchored_limits"):
+            super().resizeEvent(event)
+            return
+        manually_positioned = self._manually_positioned()
+        super().resizeEvent(event)
+        if not manually_positioned:
+            self._fit_view()
+        # A manual view deliberately retains Matplotlib's resize adjustment;
+        # most importantly, it is never replaced by the automatic box fit.
 
     @property
     def frame_count(self) -> int:
@@ -445,7 +629,7 @@ class LegCanvas(FigureCanvasQTAgg):
             result = results.get(goal)
             if result is None:
                 continue
-            color = GOAL_COLORS[goal]
+            color = goal_color(goal)
             self._overlay_artists[goal] = [
                 self.ax.plot([], [], lw=1.8, color=color, ls="-" if index < 2 else "--", alpha=0.85)[0]
                 for index in range(4)
@@ -661,8 +845,13 @@ class LegCanvas(FigureCanvasQTAgg):
         y_min, y_max = self.ax.get_ylim()
         x_span = x_max - x_min
         y_span = y_max - y_min
-        new_x_span = float(np.clip(x_span * factor, MIN_ZOOM_SPAN_MM, MAX_ZOOM_SPAN_MM))
-        new_y_span = float(np.clip(y_span * factor, MIN_ZOOM_SPAN_MM, MAX_ZOOM_SPAN_MM))
+        max_zoom = (
+            max(MAX_ZOOM_SPAN_MM, 5.0 * max(self.box.width_mm, self.box.height_mm))
+            if self.box is not None
+            else MAX_ZOOM_SPAN_MM
+        )
+        new_x_span = float(np.clip(x_span * factor, MIN_ZOOM_SPAN_MM, max_zoom))
+        new_y_span = float(np.clip(y_span * factor, MIN_ZOOM_SPAN_MM, max_zoom))
         # Keep the cursor at the same relative viewport position, including
         # when an axis reaches its zoom limit before the other axis.
         new_x_min = x - new_x_span * (x - x_min) / x_span

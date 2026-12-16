@@ -1,0 +1,192 @@
+{
+  "suite_name": "Five-Bar Leg Studio V2 Three-Level Standalone Benchmark Suite",
+  "generated_utc": "2026-12-12T04:47:09.495675+00:00",
+  "runner_code_directory": "leg_studio_v2/benchmarks_v2_runner/",
+  "environment": {
+    "git_branch": "v2-only",
+    "git_commit_sha": "7f133d08bce81cb35a5158b7139b2c12fc4073e2",
+    "working_tree_tracked_clean": true,
+    "working_tree_untracked_present": true,
+    "working_tree_status": "dirty",
+    "python_version": "3.14.6 | packaged by Anaconda, Inc. | (main, Jul  9 2026, 14:30:20) [Clang 20.1.8 ]",
+    "numpy_version": "2.4.6",
+    "scipy_version": "1.17.1",
+    "pyside6_version": "6.11.0",
+    "matplotlib_version": "3.11.0",
+    "os": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "cpu": "Apple M5 Pro"
+  },
+  "runtime_inputs_copied": {
+    "materials.json": "inputs/materials.json",
+    "hardware_library.json": "inputs/hardware_library.json"
+  },
+  "flat_walk_source": {
+    "requested_file": "10N real run.json",
+    "found_in_workspace": false,
+    "fallback_used": "leg_studio_v2.core.paths.flat_walk()",
+    "exported_vertices_csv": "case2/flat_walk.csv",
+    "clean_input_project_json": "case2/input_project.json"
+  },
+  "frozen_settings": {
+    "working_mode": [
+      -1,
+      1
+    ],
+    "coarse_spacing_mm": 4.0,
+    "dense_spacing_mm": 0.8,
+    "verify_density_factor": 5.0,
+    "mu1_min": 0.05,
+    "mu2_min": 0.05,
+    "fk_residual_tol_mm": 1e-06,
+    "loop_residual_tol_mm": 1e-06,
+    "max_step_deg": 60.0,
+    "joint_limits_rad": null,
+    "formal_seeds": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "max_iterations": 100,
+    "population_size": 15,
+    "tolerance": 1e-06,
+    "check_tolerance_during_search": false,
+    "wall_clock_cutoff_s": null
+  },
+  "acceptance_rule": {
+    "description": "Accept candidate iff BOTH final coarse and final dense reports are strictly_feasible AND n_valid == n_samples on every required path.",
+    "software_discrepancy_logged_when": "software_pass is true while n_valid < n_samples"
+  },
+  "run_phases": {
+    "pilot": [
+      {
+        "case": "case3a",
+        "description": "Transferred linkage max-x envelope scan (coarse/dense) and seed-0 Balanced pilot width probes prior to freezing formal_widths.json",
+        "artifact": "case3/pilot_widths.csv",
+        "frozen_output": "case3/formal_widths.json"
+      }
+    ],
+    "formal": [
+      {
+        "case": "case1a",
+        "description": "Analytical pose & quasi-static verification on closed 3-vertex path",
+        "artifacts": [
+          "case1/reference_path.csv",
+          "case1/reference_checks.csv",
+          "case1/reference_path_summary.csv"
+        ]
+      },
+      {
+        "case": "case1b",
+        "description": "Single-seed (seed 0) minimize_size optimization & save/reload roundtrip",
+        "artifacts": [
+          "case1/optimization_roundtrip.csv",
+          "case1/optimized_project.json"
+        ]
+      },
+      {
+        "case": "case1c",
+        "description": "Deliberate outer-reach & top-wall failures + offscreen PySide6 Violations tab CSV export & jump verification",
+        "artifacts": [
+          "case1/diagnostic_checks.csv",
+          "case1/failed_frames_reach.csv",
+          "case1/failed_frames_box_wall.csv",
+          "case1/fig_1c_reach_violations.png",
+          "case1/fig_1c_box_wall_violations.png"
+        ]
+      },
+      {
+        "case": "case2a",
+        "description": "30 independent Flat Walk searches (3 goals x seeds 0..9, one seed per optimize_design() call) + reference verification",
+        "artifacts": [
+          "case2/flat_walk.csv",
+          "case2/input_project.json",
+          "case2/runs.csv",
+          "case2/per_path.csv",
+          "case2/selected_designs.csv",
+          "case2/fig_2a_size_vs_margin.png"
+        ]
+      },
+      {
+        "case": "case2b",
+        "description": "Coupled \u00b10.5 mm fabrication-tolerance sensitivity on both grids for each selected goal winner",
+        "artifacts": [
+          "case2/tolerance_corners.csv"
+        ]
+      },
+      {
+        "case": "case2c",
+        "description": "Prototype structural screening S1..S4 (PLA, 20 mm width, M4 bore, pocket off), independent formula checks, BOM pin-length check, and GUI screenshot",
+        "artifacts": [
+          "case2/structural_runs.csv",
+          "case2/structural_reference_checks.csv",
+          "case2/bom_pin_length_check.csv",
+          "case2/fig_2c_load_capacity_bom.png"
+        ]
+      },
+      {
+        "case": "case3b",
+        "description": "Formal transfer checks at 4 frozen widths, 10 Balanced redesign searches (seeds 0..9) at W=240 mm, worst-joint check, failed-frame export, 0.4 mm sensitivity check, and 2 figures",
+        "artifacts": [
+          "case3/transfer_checks.csv",
+          "case3/redesign_runs.csv",
+          "case3/per_path.csv",
+          "case3/worst_joint_check.csv",
+          "case3/failed_frames_transfer_box_wall.csv",
+          "case3/sampling_sensitivity_0p4mm.csv",
+          "case3/fig_3b_transfer_failure_pose.png",
+          "case3/fig_3b_transfer_vs_redesign.png"
+        ]
+      }
+    ]
+  },
+  "screenshots": [
+    {
+      "file": "case1/fig_1c_reach_violations.png",
+      "run_id": "C1C-REACH",
+      "tab": "Violations (filtered: reach)",
+      "inputs": "a=40 mm, b=49 mm (locked), box=180x120 mm, margin=10 mm, 3-vertex reference path"
+    },
+    {
+      "file": "case1/fig_1c_box_wall_violations.png",
+      "run_id": "C1C-WALL",
+      "tab": "Violations (filtered: box_wall)",
+      "inputs": "a=50 mm, b=50 mm (locked), box=180x85 mm, margin=10 mm, 3-vertex reference path"
+    },
+    {
+      "file": "case2/fig_2c_load_capacity_bom.png",
+      "run_id": "C2C-S3",
+      "tab": "Load Capacity, Assembly BOM & Exports",
+      "inputs": "Balanced winner C2A-BAL-S1 (a=86.9103, b=143.7901 mm), PLA, 15 N stance (30 N landing), width=20.0 mm, M4 bore (4.0 mm), thickness=3.0 mm, pocket_cutout=False"
+    }
+  ],
+  "post_benchmark_fixed_geometry_comparison": {
+    "case": "case3_addendum",
+    "label": "post_benchmark_fixed_geometry_comparison",
+    "description": "Fixed-geometry evaluation (coarse 4.0 mm and dense 0.8 mm only, no optimization sweep) of Case 2 Minimize Size winner C2A-MS-S1 at W = 240.0 mm, compared against existing Case 3 Balanced transfer and redesign records.",
+    "runner_script": "leg_studio_v2/benchmarks_v2_runner/run_case3_addendum.py",
+    "git_commit_sha": "b15519f2fafe114e63fcedca00c424335e2b0197",
+    "software_code_unchanged_since_manifest_commit": true,
+    "new_run_ids": [
+      "C3C-XFER-MS-W240-COARSE",
+      "C3C-XFER-MS-W240-DENSE"
+    ],
+    "source_run_ids": [
+      "C2A-MS-S1",
+      "C3B-XFER-REDESIGN-COARSE",
+      "C3B-XFER-REDESIGN-DENSE",
+      "C3B-REDESIGN-BAL-S8"
+    ],
+    "artifacts": [
+      "case3/reuse_minimize_size_checks.csv",
+      "case3/comparison_at_240mm.csv"
+    ]
+  }
+}

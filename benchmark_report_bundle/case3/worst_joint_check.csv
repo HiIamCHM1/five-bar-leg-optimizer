@@ -1,0 +1,2 @@
+run_id,width_mm,worst_joint,wall_side,joint_x_mm,joint_y_mm,overshoot_mm,total_overshoot_mm,worst_frame,target_x_mm,target_y_mm,failed_frame_count,total_frames,violating_joint_sample_count
+C3B-XFER-REDESIGN-DENSE,240.0,right_knee,right,255.05131906004192,112.74859723952227,15.05131906004192,910.4628752926983,140,145.51548566476674,19.59560613653065,93,268,93

@@ -30,8 +30,11 @@ def rounded_dogbone_mesh(
     thickness_mm: float = 5.0,
     bore_diameter_mm: float = 5.0,
     segments_per_half: int = 32,
+    *,
+    pocket_length_mm: float = 0.0,
+    pocket_width_mm: float = 0.0,
 ) -> LinkMesh:
-    """Build a capsule link from annular end caps and four non-overlapping center patches."""
+    """Build a capsule link from annular end caps and non-overlapping center patches (with optional obround pocket)."""
     length = float(center_length_mm)
     width = float(width_mm)
     thickness = float(thickness_mm)
@@ -44,6 +47,15 @@ def rounded_dogbone_mesh(
     radius = width / 2.0
     hole = bore / 2.0
     midpoint = length / 2.0
+    p_len = float(pocket_length_mm)
+    p_wid = float(pocket_width_mm)
+    has_pocket = (
+        p_len > 0.0
+        and p_wid > 0.0
+        and p_wid < width - 1e-3
+        and p_len >= p_wid
+        and (midpoint - 0.5 * p_len) > hole + 1e-3
+    )
     triangles: list[np.ndarray] = []
 
     def triangle(a: np.ndarray, b: np.ndarray, c: np.ndarray, desired: np.ndarray) -> None:
@@ -118,11 +130,65 @@ def rounded_dogbone_mesh(
 
     annular_half(0.0, math.pi / 2.0, 3.0 * math.pi / 2.0)
     annular_half(length, -math.pi / 2.0, math.pi / 2.0)
-    for x0, x1 in ((0.0, midpoint), (midpoint, length)):
-        rectangle(x0, x1, hole, radius, 1)
-        rectangle(x0, x1, -radius, -hole, -1)
-    left_center_patch()
-    right_center_patch()
+    if not has_pocket:
+        for x0, x1 in ((0.0, midpoint), (midpoint, length)):
+            rectangle(x0, x1, hole, radius, 1)
+            rectangle(x0, x1, -radius, -hole, -1)
+        left_center_patch()
+        right_center_patch()
+    else:
+        r_p = 0.5 * p_wid
+        s_p = max(0.0, 0.5 * (p_len - p_wid))
+        x_pl = midpoint - s_p
+        x_pr = midpoint + s_p
+        angles = np.linspace(-math.pi / 2.0, math.pi / 2.0, segments + 1)
+
+        # Left bridge: bore semicircle (0,0) -> pocket left semicircle (x_pl, 0)
+        for t0, t1 in zip(angles[:-1], angles[1:]):
+            h0 = np.array([hole * math.cos(t0), hole * math.sin(t0)])
+            h1 = np.array([hole * math.cos(t1), hole * math.sin(t1)])
+            phi0 = math.pi - t0
+            phi1 = math.pi - t1
+            p0 = np.array([x_pl + r_p * math.cos(phi0), r_p * math.sin(phi0)])
+            p1 = np.array([x_pl + r_p * math.cos(phi1), r_p * math.sin(phi1)])
+            top_quad((h0, p0, p1, h1))
+            wall(h0, h1, -(h0 + h1) / 2.0)
+            wall(p0, p1, np.array([x_pl, 0.0]) - (p0 + p1) / 2.0)
+
+        # Left outer strips
+        top_quad((np.array([0.0, hole]), np.array([x_pl, r_p]), np.array([x_pl, radius]), np.array([0.0, radius])))
+        wall(np.array([0.0, radius]), np.array([x_pl, radius]), np.array([0.0, 1.0]))
+        top_quad((np.array([0.0, -radius]), np.array([x_pl, -radius]), np.array([x_pl, -r_p]), np.array([0.0, -hole])))
+        wall(np.array([0.0, -radius]), np.array([x_pl, -radius]), np.array([0.0, -1.0]))
+
+        # Middle top & bottom ribs alongside the straight pocket walls
+        if x_pr > x_pl + 1e-9:
+            top_quad((np.array([x_pl, r_p]), np.array([x_pr, r_p]), np.array([x_pr, radius]), np.array([x_pl, radius])))
+            wall(np.array([x_pl, radius]), np.array([x_pr, radius]), np.array([0.0, 1.0]))
+            wall(np.array([x_pl, r_p]), np.array([x_pr, r_p]), np.array([0.0, -1.0]))
+
+            top_quad((np.array([x_pl, -radius]), np.array([x_pr, -radius]), np.array([x_pr, -r_p]), np.array([x_pl, -r_p])))
+            wall(np.array([x_pl, -radius]), np.array([x_pr, -radius]), np.array([0.0, -1.0]))
+            wall(np.array([x_pl, -r_p]), np.array([x_pr, -r_p]), np.array([0.0, 1.0]))
+
+        # Right bridge: pocket right semicircle (x_pr, 0) -> right bore semicircle (length, 0)
+        for t0, t1 in zip(angles[:-1], angles[1:]):
+            p0 = np.array([x_pr + r_p * math.cos(t0), r_p * math.sin(t0)])
+            p1 = np.array([x_pr + r_p * math.cos(t1), r_p * math.sin(t1)])
+            phi0 = math.pi - t0
+            phi1 = math.pi - t1
+            h0 = np.array([length + hole * math.cos(phi0), hole * math.sin(phi0)])
+            h1 = np.array([length + hole * math.cos(phi1), hole * math.sin(phi1)])
+            top_quad((p0, h0, h1, p1))
+            wall(p0, p1, np.array([x_pr, 0.0]) - (p0 + p1) / 2.0)
+            wall(h0, h1, np.array([length, 0.0]) - (h0 + h1) / 2.0)
+
+        # Right outer strips
+        top_quad((np.array([x_pr, r_p]), np.array([length, hole]), np.array([length, radius]), np.array([x_pr, radius])))
+        wall(np.array([x_pr, radius]), np.array([length, radius]), np.array([0.0, 1.0]))
+        top_quad((np.array([x_pr, -radius]), np.array([length, -radius]), np.array([length, -hole]), np.array([x_pr, -r_p])))
+        wall(np.array([x_pr, -radius]), np.array([length, -radius]), np.array([0.0, -1.0]))
+
     array = np.asarray(triangles, dtype=np.float64)
     return LinkMesh(array, length, width, thickness, bore)
 
@@ -189,11 +255,21 @@ def export_link_stls(
     thickness_mm: float = 5.0,
     bore_diameter_mm: float = 5.0,
     binary: bool = True,
+    pocket_a_mm: tuple[float, float] | None = None,
+    pocket_b_mm: tuple[float, float] | None = None,
 ) -> dict[str, Path]:
     target = Path(directory)
+    pa_l, pa_w = pocket_a_mm if pocket_a_mm is not None else (0.0, 0.0)
+    pb_l, pb_w = pocket_b_mm if pocket_b_mm is not None else (0.0, 0.0)
     meshes = {
-        "link_a": rounded_dogbone_mesh(a_mm, width_mm, thickness_mm, bore_diameter_mm),
-        "link_b": rounded_dogbone_mesh(b_mm, width_mm, thickness_mm, bore_diameter_mm),
+        "link_a": rounded_dogbone_mesh(
+            a_mm, width_mm, thickness_mm, bore_diameter_mm,
+            pocket_length_mm=pa_l, pocket_width_mm=pa_w,
+        ),
+        "link_b": rounded_dogbone_mesh(
+            b_mm, width_mm, thickness_mm, bore_diameter_mm,
+            pocket_length_mm=pb_l, pocket_width_mm=pb_w,
+        ),
     }
     paths: dict[str, Path] = {}
     for name, mesh in meshes.items():
