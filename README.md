@@ -50,10 +50,14 @@ The interface is organized as a **3-level sidebar** on the left (inputs) and **6
 2. **Set the packaging box:** enter `Width W`, `Height H`, and `Left/top/right margin` (the bottom edge of the box is the ground plane at $y = 0$).
 3. **Place Motors A & B:** type exact `Motor A x/y` and `Motor B x/y` coordinates, click two points directly on the canvas with `Click 2 Points (Place A -> B)`, or drag them interactively with `Move Motors (Drag A / B)`.
 
+![Step 1 — Define a foot path, resize the packaging box, and place Motors A & B](docs/figures/step1_path_box_motors.gif)
+
 ### Step 2 — Optional Hardware & Load Constraints (Levels 2 & 3)
 
 - **Level 2 — Linkage & Motor:** inspect or override `Link a` (proximal) and `Link b` (distal), tick **Lock a** or **Lock b** to hold a length fixed during optimization (useful for evaluating existing hardware), and select a motor from the **66-motor catalog**, define a `User-Defined Motor` (name, kV, dimensions), or leave `No motor selected`.
 - **Level 3 — Structure, Load & Fabrication:** set the stance load as a `Single Value (N)` or `Load Range [Min, Max] (N)`, choose a **Material** (`PLA`, `PETG`, or `Aluminum 6061-T6`), leave **Auto-size link cross-section (width, thickness & screw)** enabled (or uncheck it to set width $w$, thickness $t$, `Joint fastener size` from `M2`–`M8`, and optional **Lightweight pocket cutout** manually), and set **Fabrication tolerance ±** ($\delta$) to verify the four coupled $(a \pm \delta,\; b \pm \delta)$ manufacturing corners. The landing-load multiplier ($2.0\times$) and target safety factor ($2.0$) are built-in defaults.
+
+![Step 2 — Optional link locks, 66-motor catalog, stance load, material, auto-sizing, and tolerance](docs/figures/step2_hardware_and_load.png)
 
 ### Step 3 — Run 3-Goal Optimization & Read the 2D Canvas (`Design & Motion` Tab)
 
@@ -67,6 +71,10 @@ In **Tab 1 — Design & Motion**:
 - Toggle goal checkboxes under **Compare Optimized Goals** to overlay all three linkages simultaneously on the 2D canvas.
 - Switch **Active detail** (`minimize_size`, `balanced`, `maximize_robustness`) to drive the sidebar **Summary Output** and all downstream tabs.
 - Scrub the **Pose** slider or click **Play** (and **Switch to Animation View**) to animate the leg along the target trajectory.
+
+![Step 3 — Run 3-Goal Optimize, overlay all 3 goals, and animate the gait cycle](docs/figures/step3_optimize_and_animate.gif)
+
+*Benchmark trade-off across 30 seeded runs (10 per goal):*
 
 ![Size vs. singularity margin trade-off across the three optimization goals](docs/figures/05_benchmark_tradeoff.png)
 
